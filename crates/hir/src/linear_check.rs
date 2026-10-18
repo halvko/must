@@ -108,20 +108,42 @@ impl LinearDiagnostic {
         )
     }
 
+    /// The binder parameter whose `forget` bound the message offers, when
+    /// it offers one: a LEAK whose value is linear only because that
+    /// parameter is (see [`Self::message`] for which arms say so).
+    pub fn forget_param(&self, db: &dyn Db, item: ItemId<'_>) -> Option<std::sync::Arc<str>> {
+        match self {
+            LinearDiagnostic::RestSkipsLinear { param, .. }
+            | LinearDiagnostic::WildcardSkipsLinear { param, .. } => param.clone(),
+            LinearDiagnostic::Discarded { expr }
+            | LinearDiagnostic::ConstBlockHoldsLinear { expr }
+            | LinearDiagnostic::AssignOverPlace { target: expr } => {
+                let ty = infer(db, item).type_of_expr.get(*expr)?;
+                crate::capability::blaming_param(db, ty)
+            }
+            // Duplication offers no bound (see [`Self::message`]), and an
+            // item's own value is never in a binder's scope. Listed, not
+            // `_`, so a new arm has to say whether it offers one.
+            LinearDiagnostic::BorrowedTemporary { .. }
+            | LinearDiagnostic::CopiedOut { .. }
+            | LinearDiagnostic::Repeated { .. }
+            | LinearDiagnostic::ItemHoldsLinear { .. } => None,
+        }
+    }
+
     /// The message as reported for a finding of `item`'s check: the
     /// blamed root read off its types.
     pub fn render(&self, db: &dyn Db, item: ItemId<'_>) -> String {
-        let types = infer(db, item);
-        let ty = self.expr().and_then(|expr| types.type_of_expr.get(expr));
         // Duplication and loss ask different questions of the type, so
-        // they blame different roots (see [`Self::about_duplication`]).
-        let root = ty.and_then(|ty| {
-            if self.about_duplication() {
-                crate::capability::affine_root(db, ty)
-            } else {
-                crate::capability::blaming_param(db, ty).map(Affine::Param)
-            }
-        });
+        // they blame different roots (see [`Self::about_duplication`]). A
+        // loss names the parameter whose bound the fix writes.
+        let root = if self.about_duplication() {
+            let types = infer(db, item);
+            let ty = self.expr().and_then(|expr| types.type_of_expr.get(expr));
+            ty.and_then(|ty| crate::capability::affine_root(db, ty))
+        } else {
+            self.forget_param(db, item).map(Affine::Param)
+        };
         self.message(root.as_ref())
     }
 

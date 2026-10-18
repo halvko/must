@@ -71,8 +71,9 @@ pub enum OutlivesDiagnostic {
         expr: crate::body::ExprId,
         /// The region that would have to be the longer one.
         longer: String,
-        /// The region it would have to cover.
-        shorter: String,
+        /// The region it would have to cover: one, or the members of an
+        /// overlap, any one of which would do.
+        shorter: Vec<String>,
         reason: RegionConstraintReason,
     },
 }
@@ -128,18 +129,20 @@ impl OutlivesDiagnostic {
                 // covered — it is the overlap of its members, so covering
                 // any of them covers it. Saying `add @a: @b + @c` would
                 // ask for more than the rule does.
-                if shorter.contains(" + ") {
+                let joined = shorter.join(" + ");
+                if shorter.len() > 1 {
                     let options = shorter
-                        .split(" + ")
+                        .iter()
                         .map(|member| format!("`{longer}: {member}`"))
                         .collect::<Vec<_>>()
                         .join(" or ");
                     return format!(
                         "{because} needs `{longer}` to outlive the overlap of \
-                         `{shorter}`, which this signature does not declare; \
+                         `{joined}`, which this signature does not declare; \
                          declaring {options} would be enough"
                     );
                 }
+                let shorter = joined;
                 format!(
                     "{because} needs `{longer}` to outlive `{shorter}`, \
                      which this signature does not declare; add `{longer}: {shorter}` \
@@ -607,7 +610,7 @@ pub fn outlives_check<'db>(db: &'db dyn Db, item: ItemId<'db>) -> Vec<OutlivesDi
             diagnostics.push(OutlivesDiagnostic::UndeclaredOutlives {
                 expr: origin,
                 longer: param_name(params, universal),
-                shorter: param_name(params, shorter),
+                shorter: vec![param_name(params, shorter)],
                 reason,
             });
         }
@@ -632,8 +635,7 @@ pub fn outlives_check<'db>(db: &'db dyn Db, item: ItemId<'db>) -> Vec<OutlivesDi
             .iter()
             .filter(|member| member.0 < solver.universal_count)
             .map(|member| param_name(params, member.0))
-            .collect::<Vec<_>>()
-            .join(" + ");
+            .collect::<Vec<_>>();
         if shorter.is_empty() {
             continue;
         }

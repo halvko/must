@@ -515,6 +515,44 @@ fn a_callees_declared_bound_still_binds_an_elided_call() {
 }
 
 #[test]
+fn an_undeclared_outlives_offers_the_clause() {
+    let fixed = apply_fix(
+        "static f = fn::<@a, @b>(x: usize.&::<@b>) -> usize.&::<@a> { x.*.& };",
+        "Declare `@b: @a`",
+    );
+    assert!(fixed.contains("fn::<@a, @b: @a>("), "fixed: {fixed}");
+    check_diagnostics(&fixed, expect![[r#""#]]);
+    // After a bound the region already has.
+    let fixed = apply_fix(
+        r#"
+static f = fn::<@a, @c, @b: @c>(x: usize.&::<@b>, y: usize.&::<@c>) -> usize.&::<@a> {
+    x.*.&
+};
+"#,
+        "Declare `@b: @a`",
+    );
+    assert!(
+        fixed.contains("fn::<@a, @c, @b: @c + @a>("),
+        "fixed: {fixed}"
+    );
+    check_diagnostics(&fixed, expect![[r#""#]]);
+}
+
+/// No clause is written for an overlap: any one member would do, so the
+/// choice is the user's.
+#[test]
+fn an_undeclared_outlives_into_an_overlap_has_no_fix() {
+    let source = "static f = fn::<@a, @b, @c>(x: usize.&::<@a>) -> usize.&::<@b + @c> { x };";
+    check_diagnostics(
+        source,
+        expect![[r#"
+        70..71: using this borrow where a longer-lived one is expected needs `@a` to outlive the overlap of `@b + @c`, which this signature does not declare; declaring `@a: @b` or `@a: @c` would be enough
+    "#]],
+    );
+    assert!(fixes_of(source).is_empty(), "{:?}", fixes_of(source));
+}
+
+#[test]
 fn an_explicit_shared_reborrow_needs_the_parents_region_to_outlive_it() {
     // `x.*.&` is a WRITTEN reborrow, not a use-site coercion — it must
     // incur the same outlives edge the implicit path does. Without it

@@ -1692,11 +1692,14 @@ pub fn file_diagnostics(db: &dyn Db, file: SourceFile) -> Vec<Diagnostic> {
             let Some(ptr) = source_map.node_for_expr(diag.expr()) else {
                 continue;
             };
+            let OutlivesDiagnostic::UndeclaredOutlives {
+                longer, shorter, ..
+            } = diag;
             diagnostics.push(Diagnostic {
                 range: ptr.text_range(),
                 severity: Severity::Error,
                 message: diag.message(),
-                fix: None,
+                fix: outlives_bound_fix(&ptr.to_node(&syntax_root), longer, shorter),
                 related: Vec::new(),
             });
         }
@@ -1706,6 +1709,9 @@ pub fn file_diagnostics(db: &dyn Db, file: SourceFile) -> Vec<Diagnostic> {
         // callee is an unsafe builtin, an `extern` item, or any value of
         // `unsafe fn` type. Messages render in
         // `UnsafeCheckDiagnostic::message` (shared with MIR's traps).
+        let unsafe_ranges: Vec<TextRange> = (unsafe_check.iter())
+            .filter_map(|diag| Some(source_map.node_for_expr(diag.expr())?.text_range()))
+            .collect();
         for diag in unsafe_check {
             let Some(ptr) = source_map.node_for_expr(diag.expr()) else {
                 continue;
@@ -1714,7 +1720,7 @@ pub fn file_diagnostics(db: &dyn Db, file: SourceFile) -> Vec<Diagnostic> {
                 range: ptr.text_range(),
                 severity: Severity::Error,
                 message: diag.message(),
-                fix: None,
+                fix: unsafe_block_fix(ptr.to_node(&syntax_root), &unsafe_ranges),
                 related: Vec::new(),
             });
         }
@@ -1790,19 +1796,25 @@ pub fn file_diagnostics(db: &dyn Db, file: SourceFile) -> Vec<Diagnostic> {
         // expression or pattern does. The path-sensitive half — leaks and
         // uses after a move — is `mir::moves`, reported by `ide`.
         for diag in linear {
-            let range = match (diag.expr(), diag.pat()) {
-                (Some(expr), _) => source_map.node_for_expr(expr).map(|p| p.text_range()),
-                (None, Some(pat)) => source_map.node_for_pat(pat).map(|p| p.text_range()),
+            let node = match (diag.expr(), diag.pat()) {
+                (Some(expr), _) => source_map
+                    .node_for_expr(expr)
+                    .map(|ptr| ptr.to_node(&syntax_root)),
+                (None, Some(pat)) => source_map
+                    .node_for_pat(pat)
+                    .map(|ptr| ptr.to_node(&syntax_root)),
                 _ => None,
             };
-            let Some(range) = range else {
+            let Some(node) = node else {
                 continue;
             };
+            let fix =
+                (diag.forget_param(db, item)).and_then(|param| forget_bound_fix(&node, &param));
             diagnostics.push(Diagnostic {
-                range,
+                range: node.text_range(),
                 severity: Severity::Error,
                 message: diag.render(db, item),
-                fix: None,
+                fix,
                 related: Vec::new(),
             });
         }
@@ -2560,6 +2572,196 @@ fn insert_before_dot(dot: &syntax::SyntaxToken, text: &str, name: &str) -> synta
         }],
         new_files: Vec::new(),
     }
+}
+
+/// The `param: forget` bound a leak's message offers, written into the
+/// binder of the enclosing `fn` that declares `param`, after any bounds it
+/// already has. None when no `fn` declares it (the owning `type` does) or
+/// the binder must match a trait's requirement.
+pub fn forget_bound_fix(node: &syntax::SyntaxNode, param: &str) -> Option<syntax::Fix> {
+    let declared = declaring_param(node, |generic| match generic {
+        ast::GenericParam::TypeParam(type_param)
+            if type_param.name().is_some_and(|name| name.text() == param) =>
+        {
+            Some(type_param)
+        }
+        _ => None,
+    })?;
+    append_bound(
+        declared
+            .bounds()
+            .last()
+            .map(|bound| bound.syntax().text_range()),
+        declared.name()?.syntax().text_range(),
+        "forget",
+        format!("Require `{param}: forget`"),
+    )
+}
+
+/// The `longer: shorter` clause an outlives error asks for, written into
+/// the binder of the enclosing `fn` that declares `longer`, after any
+/// bounds it already has. None for an overlap (any one member would do,
+/// so the choice is the user's), and where [`forget_bound_fix`] has none.
+fn outlives_bound_fix(
+    node: &syntax::SyntaxNode,
+    longer: &str,
+    shorter: &[String],
+) -> Option<syntax::Fix> {
+    let [shorter] = shorter else {
+        return None;
+    };
+    let declared = declaring_param(node, |generic| match generic {
+        ast::GenericParam::RegionParam(region) if region.name().as_deref() == Some(longer) => {
+            Some(region)
+        }
+        _ => None,
+    })?;
+    append_bound(
+        declared.bounds().last().map(|bound| bound.text_range()),
+        declared.region_token()?.text_range(),
+        shorter,
+        format!("Declare `{longer}: {shorter}`"),
+    )
+}
+
+/// The parameter `pick` accepts in the binder of the innermost `fn`
+/// around `node` that declares one. None when that `fn` is a trait-impl
+/// member: its binder must match the requirement's, so a bound written
+/// into it alone trades one error for another, and changing the trait's
+/// contract is the user's call.
+fn declaring_param<T>(
+    node: &syntax::SyntaxNode,
+    pick: impl Fn(ast::GenericParam) -> Option<T>,
+) -> Option<T> {
+    let (fn_lit, param) = node
+        .ancestors()
+        .filter_map(ast::FnLiteral::cast)
+        .find_map(|fn_lit| {
+            let param = fn_lit.generic_param_list()?.params().find_map(&pick)?;
+            Some((fn_lit, param))
+        })?;
+    let in_trait_impl = (fn_lit.syntax().parent())
+        .and_then(|member| member.parent())
+        .and_then(ast::ImplElement::cast)
+        .is_some_and(|impl_| !impl_.is_self_head());
+    (!in_trait_impl).then_some(param)
+}
+
+/// The child of `parent` that continues its place: a field's receiver, an
+/// index base, the operand of a deref, borrow, address-of or parentheses,
+/// or the callee of a dot-call. The unsafe wrap climbs and reads places
+/// through this one table.
+fn place_child(parent: &ast::Expr) -> Option<ast::Expr> {
+    match parent {
+        ast::Expr::FieldExpr(field) => field.receiver(),
+        ast::Expr::IndexExpr(index) => index.base(),
+        ast::Expr::DerefExpr(_)
+        | ast::Expr::BorrowExpr(_)
+        | ast::Expr::AddrOfExpr(_)
+        | ast::Expr::ParenExpr(_) => parent.syntax().children().find_map(ast::Expr::cast),
+        ast::Expr::CallExpr(call) => call
+            .callee()
+            .filter(|callee| matches!(callee, ast::Expr::FieldExpr(_))),
+        _ => None,
+    }
+}
+
+/// The ranges of the place expressions `expr` is built on, read down from
+/// it through `place_child`. A call at the top is the operation itself, and
+/// it reads its whole callee, however that is written; a call below the
+/// top ends the place, since its result is a new value. Calls themselves
+/// are left out.
+fn place_spine(expr: &ast::Expr) -> Vec<TextRange> {
+    std::iter::successors(Some(expr.clone()), |current| match current {
+        ast::Expr::CallExpr(call) if current == expr => call.callee(),
+        ast::Expr::CallExpr(_) => None,
+        _ => place_child(current),
+    })
+    .filter(|current| !matches!(current, ast::Expr::CallExpr(_)))
+    .map(|current| current.syntax().text_range())
+    .collect()
+}
+
+/// A fix adding `bound` to a binder parameter: ` + bound` after its last
+/// bound, else `: bound` after its name.
+fn append_bound(
+    last_bound: Option<TextRange>,
+    name: TextRange,
+    bound: &str,
+    label: String,
+) -> Option<syntax::Fix> {
+    let (at, insert) = match last_bound {
+        Some(last) => (last.end(), format!(" + {bound}")),
+        None => (name.end(), format!(": {bound}")),
+    };
+    Some(syntax::Fix {
+        label,
+        edits: vec![syntax::TextEdit {
+            range: TextRange::empty(at),
+            insert,
+        }],
+        new_files: Vec::new(),
+    })
+}
+
+/// The `unsafe { ... }` block the message asks for, around the operation
+/// at `node` and nothing else, so the block vouches for that operation
+/// alone. A place is wrapped whole, since a block's value would copy out of
+/// it; an assigned place is wrapped with its whole statement. None when
+/// that would also swallow another unsafe operation (`others`), which
+/// needs its own look.
+fn unsafe_block_fix(node: syntax::SyntaxNode, others: &[TextRange]) -> Option<syntax::Fix> {
+    let operation = node.text_range();
+    let mut expr = ast::Expr::cast(node)?;
+    // Climb while the operation is part of a place or the callee of a
+    // dot-call. A call's result is a value of its own, so the climb ends at
+    // the call: a deref above it is another operation.
+    while let Some(parent) = expr.syntax().parent().and_then(ast::Expr::cast) {
+        if matches!(expr, ast::Expr::CallExpr(_)) || place_child(&parent).as_ref() != Some(&expr) {
+            break;
+        }
+        expr = parent;
+    }
+    let assigned = (expr.syntax().parent())
+        .and_then(ast::AssignStmt::cast)
+        .filter(|stmt| stmt.lhs().as_ref() == Some(&expr));
+    let (wrapped, close) = match assigned {
+        Some(stmt) => {
+            let next =
+                std::iter::successors(stmt.syntax().last_token(), |token| token.next_token())
+                    .skip(1)
+                    .find(|token| !token.kind().is_trivia());
+            // A next statement that could continue the block needs a `;`.
+            let continues = next.is_some_and(|token| SplitPoint::Statement.could_begin_one(&token));
+            (stmt.syntax().clone(), if continues { " };" } else { " }" })
+        }
+        None => (expr.syntax().clone(), " }"),
+    };
+    let range = wrapped.text_range();
+    // The derefs along the wrapped place are this block's to vouch for;
+    // an unsafe call, an index operand, call arguments or a right-hand
+    // side are not, so another operation there withholds the fix.
+    let spine = place_spine(&expr);
+    if others
+        .iter()
+        .any(|other| *other != operation && range.contains_range(*other) && !spine.contains(other))
+    {
+        return None;
+    }
+    Some(syntax::Fix {
+        label: "Wrap in `unsafe { }`".to_owned(),
+        edits: vec![
+            syntax::TextEdit {
+                range: TextRange::empty(range.start()),
+                insert: "unsafe { ".to_owned(),
+            },
+            syntax::TextEdit {
+                range: TextRange::empty(range.end()),
+                insert: close.to_owned(),
+            },
+        ],
+        new_files: Vec::new(),
+    })
 }
 
 /// Moves a path's member turbofish onto its owner segment, `owner`.
