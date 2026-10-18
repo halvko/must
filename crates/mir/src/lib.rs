@@ -83,6 +83,26 @@ pub struct MirBody {
     /// written and minted at the call (G24). Static facts only: the loan
     /// check freezes each place over the window between.
     pub deferred_borrows: Vec<DeferredBorrow>,
+    /// Every `a[i]` lowered to a call of the prelude's `index` or
+    /// `index_mut` on a non-`static` array. The checks see through each to
+    /// the element the user named; a call the user writes is not one.
+    pub index_steps: Vec<IndexStep>,
+}
+
+/// One `a[i]` outside the prelude, as lowering spells it: `borrow =
+/// place.&` (or `.&mut`), `callee = index::<N>` (or `index_mut`), `dest =
+/// callee(borrow, i)`. The checks judge an access through `dest.*` as an
+/// access of `place[i]`, the element the user named, and the borrow handed
+/// to the call as no access of its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexStep {
+    /// The temp holding the borrow of the array.
+    pub borrow: LocalId,
+    /// The temp holding the borrow of the element.
+    pub dest: LocalId,
+    /// The array's place, as borrowed.
+    pub place: Place,
+    pub index: Operand,
 }
 
 /// One call's `.&mut` operand: its place is evaluated before

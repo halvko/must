@@ -146,8 +146,39 @@ struct LowerCtx<'db> {
 /// call has run (G24).
 struct PendingMint {
     dest: LocalId,
-    value: ValueExpr,
+    held: Held,
     origin: ExprId,
+}
+
+/// What a held mint makes at the call.
+enum Held {
+    /// A value lowered where the operand is written (a reborrow).
+    Value(ValueExpr),
+    /// `flavor`'s address of `root` extended by `steps`. An element step
+    /// is its `index_mut` call, made at the mint, so an `a[i]` operand does
+    /// not borrow `a` before the later operands run.
+    Place {
+        root: Place,
+        steps: Vec<PlaceStep>,
+        flavor: PtrFlavor,
+    },
+}
+
+/// One step of a place, its index value already evaluated; an element
+/// step's call is made when the steps are applied.
+enum PlaceStep {
+    Proj(crate::ProjElem),
+    Index(ElementStep),
+}
+
+/// An element step `a[i]` outside the prelude, its array's length
+/// resolved.
+struct ElementStep {
+    link: ExprId,
+    array: Ty,
+    elem: Ty,
+    len: Const,
+    index: Operand,
 }
 
 /// Where a borrow walk puts its mint: pushed where it is reached, or held
@@ -170,7 +201,7 @@ impl MintAt<'_> {
             MintAt::Call(slot) => {
                 *slot = Some(PendingMint {
                     dest,
-                    value,
+                    held: Held::Value(value),
                     origin,
                 })
             }
@@ -722,6 +753,7 @@ impl LowerCtx<'_> {
             params: b.params,
             entry: b.entry,
             deferred_borrows: b.deferred_borrows,
+            index_steps: b.index_steps,
         })
     }
 
@@ -1391,7 +1423,7 @@ impl LowerCtx<'_> {
                 Operand::Copy(dest.into())
             }
             // `a[i]`: base and index evaluate, then the element is read
-            // with a runtime bounds check (an ordinary trap, not UB). A
+            // through the prelude's `index` (see `Self::index_call`). A
             // diagnosed base (not an array / unknown type) or a
             // compile-time OOB is a pending value trap on this expression;
             // the placeholder is never observed.
@@ -1415,6 +1447,21 @@ impl LowerCtx<'_> {
                     return Operand::Const(Const::Unit);
                 }
                 match self.ty(*base) {
+                    // A value with no place of its own (a call's result, a
+                    // literal, an item's value) is stored in a temp the
+                    // prelude's `index` can borrow.
+                    array @ Ty::Array { .. } if hir::index_is_a_call(self.db, self.loc.file) => {
+                        let temp = b.temp(array.clone());
+                        b.push_assign(temp, ValueExpr::Use(base_op), *base);
+                        let base = PlaceBase::Place(temp.into());
+                        let Some(step) = self.element_step(expr, array, index_op) else {
+                            return Operand::Const(Const::Unit);
+                        };
+                        let place = self.index_call(b, step, base, false);
+                        let dest = b.temp(self.ty(expr));
+                        b.push_assign(dest, ValueExpr::Use(Operand::Copy(place)), expr);
+                        Operand::Copy(dest.into())
+                    }
                     Ty::Array { .. } => {
                         let dest = b.temp(self.ty(expr));
                         b.push_assign(
@@ -2784,12 +2831,15 @@ impl LowerCtx<'_> {
             // `{error}`-typed links skip the write silently, keeping
             // lowering total, like the name-rooted path's missing-index
             // case.
-            let Some(projection) =
-                self.lower_place_projection(b, &chain, Some(crate::ProjElem::Deref))
+            let root = PlaceBase::Place(Place {
+                local,
+                projection: vec![crate::ProjElem::Deref],
+            });
+            let Some(place) = self.lower_place_projection(b, &chain, root, ElementAccess::Write)
             else {
                 return;
             };
-            b.push_assign(Place { local, projection }, ValueExpr::Use(value_op), value);
+            b.push_assign(place.into_place(), ValueExpr::Use(value_op), value);
             return;
         }
         // Inference rejected the root as an assignment target (immutable
@@ -2828,38 +2878,17 @@ impl LowerCtx<'_> {
                     // `a`'s index in `p`, then `b`'s index in `p.a`.
                     // Element indices evaluate here, innermost first too —
                     // after the RHS (which the caller lowered), a fixed,
-                    // deterministic order.
-                    let mut projection = Vec::with_capacity(chain.len());
-                    for &link in chain.iter().rev() {
-                        match &self.body.exprs[link] {
-                            ExprData::Field { receiver, name, .. } => {
-                                match self.field_index(*receiver, name) {
-                                    Some(index) => projection.push(crate::ProjElem::Field(index)),
-                                    // No index and no diagnosed trap above:
-                                    // the receiver's type is `{error}`
-                                    // (infectious and silent), so the value
-                                    // the root would hold is already trapped
-                                    // upstream — skip the write, like the
-                                    // read path's never-observed
-                                    // placeholder, and keep lowering total.
-                                    None => return,
-                                }
-                            }
-                            ExprData::Index { base, index } => {
-                                // A non-array base was diagnosed (a pending
-                                // value trap on the link, handled above);
-                                // `{error}` bases skip the write silently,
-                                // like a missing field index.
-                                if !matches!(self.ty(*base), Ty::Array { .. }) {
-                                    return;
-                                }
-                                let index_op = self.lower_expr(b, *index);
-                                projection.push(crate::ProjElem::Index(index_op));
-                            }
-                            _ => unreachable!("chain holds only projection expressions"),
-                        }
-                    }
-                    b.push_assign(Place { local, projection }, ValueExpr::Use(value_op), value);
+                    // deterministic order. An `{error}`-typed link (no
+                    // diagnosed trap above, so the value the root would
+                    // hold is already trapped upstream) skips the write,
+                    // like the read path's never-observed placeholder.
+                    let root = PlaceBase::Place(local.into());
+                    let Some(place) =
+                        self.lower_place_projection(b, &chain, root, ElementAccess::Write)
+                    else {
+                        return;
+                    };
+                    b.push_assign(place.into_place(), ValueExpr::Use(value_op), value);
                 }
                 // A local of an enclosing function: the same unsupported
                 // capture the read path (`lower_name_ref`) reports.
@@ -3016,11 +3045,16 @@ impl LowerCtx<'_> {
         }
         let lead = matches!(&self.body.exprs[root], ExprData::Deref { .. })
             .then_some(crate::ProjElem::Deref);
+        let root = PlaceBase::Place(Place {
+            local,
+            projection: lead.into_iter().collect(),
+        });
         // `{error}`-typed links read as the never-observed placeholder,
         // like the general path's missing-field-index case.
-        let Some(projection) = self.lower_place_projection(b, &chain, lead) else {
+        let Some(place) = self.lower_place_projection(b, &chain, root, ElementAccess::Read) else {
             return Some(Operand::Const(Const::Unit));
         };
+        let place = place.into_place();
         if self.value_traps.contains_key(&expr) {
             return Some(Operand::Const(Const::Unit));
         }
@@ -3031,8 +3065,7 @@ impl LowerCtx<'_> {
         // A whole local of a type with no `forget` capability cannot be
         // duplicated, so its read is the last one: a MOVE (see
         // `Operand::Move`).
-        let moved = projection.is_empty() && !hir::capability::has_forget(self.db, &ty);
-        let place = Place { local, projection };
+        let moved = place.projection.is_empty() && !hir::capability::has_forget(self.db, &ty);
         let dest = b.temp(ty);
         let read = if moved {
             Operand::Move(place)
@@ -3060,15 +3093,16 @@ impl LowerCtx<'_> {
     ///   pointer — the ORIGINAL allocation's identity — with the extended
     ///   path: no intermediate materialization, no new allocation. Nothing
     ///   is promoted (the root local's *value* is read, not its slot
-    ///   addressed), and nothing is bounds-checked at minting — validity
-    ///   is a deref-time judgement, so an out-of-range address mints
-    ///   silently and every later deref of it is detected UB.
+    ///   addressed). An element step is bounds-checked by the prelude
+    ///   (`index` for `.&`, `check_index` for `.&raw`); past that, validity
+    ///   is a deref-time judgement.
     ///
     /// This is the ONE walk both `.&raw` and `.&` share. `flavor` decides
-    /// only which value expression is planted at the end; every place rule, every
-    /// trap and the `addressable` marking are identical, which is the
-    /// point: the two flavors differ in what they PROMISE, never in what
-    /// they compute.
+    /// the value expression planted at the end and how an element is
+    /// reached ([`ElementAccess`]: through `index`'s borrow, or checked by
+    /// `check_index` without a borrow);
+    /// every other place rule, every trap and the `addressable` marking are
+    /// identical.
     fn lower_addr_of_flavored(
         &mut self,
         b: &mut BodyBuilder,
@@ -3103,19 +3137,11 @@ impl LowerCtx<'_> {
             if let Some((link, messages)) = self.first_link_trap(chain.iter().rev().copied()) {
                 return self.trap(b, link, messages);
             }
-            let Some(projection) =
-                self.lower_place_projection(b, &chain, Some(crate::ProjElem::Deref))
-            else {
-                return Operand::Const(Const::Unit);
+            let root = Place {
+                local,
+                projection: vec![crate::ProjElem::Deref],
             };
-            let dest = b.temp(self.ty(expr));
-            at.mint(
-                b,
-                dest,
-                flavor.address_of(Place { local, projection }),
-                expr,
-            );
-            return Operand::Copy(dest.into());
+            return self.mint_place(b, flavor, root, &chain, expr, at);
         }
         // A broken link in the chain (unknown field, non-record receiver,
         // non-array base): pending value traps from the operand's
@@ -3182,21 +3208,29 @@ impl LowerCtx<'_> {
                     .unwrap_or(hir::Constness::Static);
                 match constness {
                     hir::Constness::Static => {
-                        let Some(projection) = self.lower_place_projection(b, &chain, None) else {
+                        let root = PlaceBase::Static {
+                            item: loc,
+                            projection: Vec::new(),
+                        };
+                        let Some(place) =
+                            self.lower_place_projection(b, &chain, root, flavor.element_access())
+                        else {
                             return Operand::Const(Const::Unit);
                         };
                         // Only a `.&` reaches here (`.&mut` of a static is a
                         // value trap), and a `.&` is minted where it is
                         // written.
+                        let value = match place {
+                            PlaceBase::Static { item, projection } => {
+                                ValueExpr::AddrOfStatic { item, projection }
+                            }
+                            // An element step went through `index`: the
+                            // address is the element's, behind the borrow
+                            // it returned.
+                            PlaceBase::Place(place) => flavor.address_of(place),
+                        };
                         let dest = b.temp(self.ty(expr));
-                        b.push_assign(
-                            dest,
-                            ValueExpr::AddrOfStatic {
-                                item: loc,
-                                projection,
-                            },
-                            expr,
-                        );
+                        b.push_assign(dest, value, expr);
                         Operand::Copy(dest.into())
                     }
                     hir::Constness::Const => {
@@ -3241,17 +3275,139 @@ impl LowerCtx<'_> {
         at: MintAt<'_>,
     ) -> Operand {
         b.locals[local].addressable = true;
-        let Some(projection) = self.lower_place_projection(b, chain, None) else {
-            return Operand::Const(Const::Unit);
+        self.mint_place(b, flavor, local.into(), chain, expr, at)
+    }
+
+    /// The address of `root` extended by `chain`, minted where `at` says.
+    /// A held mint evaluates the chain's index values here, in source
+    /// order, and leaves the element calls for the call (see [`Held`]).
+    fn mint_place(
+        &mut self,
+        b: &mut BodyBuilder,
+        flavor: PtrFlavor,
+        root: Place,
+        chain: &[ExprId],
+        expr: ExprId,
+        at: MintAt<'_>,
+    ) -> Operand {
+        let dest = match at {
+            MintAt::Now => {
+                let root = PlaceBase::Place(root);
+                let Some(place) =
+                    self.lower_place_projection(b, chain, root, flavor.element_access())
+                else {
+                    return Operand::Const(Const::Unit);
+                };
+                let dest = b.temp(self.ty(expr));
+                b.push_assign(dest, flavor.address_of(place.into_place()), expr);
+                dest
+            }
+            MintAt::Call(slot) => {
+                let Some(steps) = self.place_steps(b, chain) else {
+                    return Operand::Const(Const::Unit);
+                };
+                let dest = b.temp(self.ty(expr));
+                *slot = Some(PendingMint {
+                    dest,
+                    held: Held::Place {
+                        root,
+                        steps,
+                        flavor,
+                    },
+                    origin: expr,
+                });
+                dest
+            }
         };
-        let dest = b.temp(self.ty(expr));
-        at.mint(
-            b,
-            dest,
-            flavor.address_of(Place { local, projection }),
-            expr,
-        );
         Operand::Copy(dest.into())
+    }
+
+    /// `chain`'s steps, every index value evaluated, innermost first,
+    /// before any element call is made: an index expression never runs
+    /// while an element borrow of the same place is held. `None` for a
+    /// broken link or a diagnosed step, whose trap fires instead.
+    fn place_steps(&mut self, b: &mut BodyBuilder, chain: &[ExprId]) -> Option<Vec<PlaceStep>> {
+        let mut steps = Vec::with_capacity(chain.len());
+        for &link in chain.iter().rev() {
+            match &self.body.exprs[link] {
+                ExprData::Field { receiver, name, .. } => {
+                    let index = self.field_index(*receiver, name)?;
+                    steps.push(PlaceStep::Proj(crate::ProjElem::Field(index)));
+                }
+                ExprData::Index { base: array, index } => {
+                    let (array, index) = (*array, *index);
+                    let array_ty = self.ty(array);
+                    if !matches!(array_ty, Ty::Array { .. }) {
+                        return None;
+                    }
+                    let index_op = self.lower_expr(b, index);
+                    // A diagnosed step (a compile-time out-of-bounds
+                    // index): its trap fires instead of the access, so the
+                    // call must not run.
+                    if self.value_traps.contains_key(&link) {
+                        return None;
+                    }
+                    // Inside the prelude `[i]` is the element step itself.
+                    if !hir::index_is_a_call(self.db, self.loc.file) {
+                        steps.push(PlaceStep::Proj(crate::ProjElem::Index(index_op)));
+                        continue;
+                    }
+                    steps.push(PlaceStep::Index(
+                        self.element_step(link, array_ty, index_op)?,
+                    ));
+                }
+                _ => unreachable!("chain holds only projection expressions"),
+            }
+        }
+        Some(steps)
+    }
+
+    /// `base` extended by `steps`, each element step reached for `access`:
+    /// a call of `index` or `index_mut`, or for a raw pointer
+    /// `check_index` and the element's address, borrowing nothing.
+    fn apply_steps(
+        &mut self,
+        b: &mut BodyBuilder,
+        mut base: PlaceBase,
+        steps: Vec<PlaceStep>,
+        access: ElementAccess,
+    ) -> PlaceBase {
+        for step in steps {
+            match step {
+                PlaceStep::Proj(elem) => base.projection_mut().push(elem),
+                PlaceStep::Index(step) => {
+                    let mutable = match access {
+                        ElementAccess::Read => false,
+                        ElementAccess::Write => true,
+                        ElementAccess::Raw => {
+                            self.check_index_call(b, &step);
+                            base.projection_mut()
+                                .push(crate::ProjElem::Index(step.index));
+                            continue;
+                        }
+                    };
+                    let referent = self.index_call(b, step, base, mutable);
+                    base = PlaceBase::Place(referent);
+                }
+            }
+        }
+        base
+    }
+
+    /// A held mint's value, with its element calls made.
+    fn held_value(&mut self, b: &mut BodyBuilder, held: Held) -> ValueExpr {
+        match held {
+            Held::Value(value) => value,
+            Held::Place {
+                root,
+                steps,
+                flavor,
+            } => {
+                let root = PlaceBase::Place(root);
+                let place = self.apply_steps(b, root, steps, flavor.element_access());
+                flavor.address_of(place.into_place())
+            }
+        }
     }
 
     /// Lower a call's operands left to right (G24), holding each `.&mut`
@@ -3277,15 +3433,8 @@ impl LowerCtx<'_> {
         }
 
         let call = b.point();
-        for (
-            placed,
-            PendingMint {
-                dest,
-                value,
-                origin,
-            },
-        ) in mints
-        {
+        for (placed, PendingMint { dest, held, origin }) in mints {
+            let value = self.held_value(b, held);
             b.deferred_borrows.push(DeferredBorrow {
                 placed,
                 call,
@@ -3429,37 +3578,170 @@ impl LowerCtx<'_> {
     }
 
     /// Resolve a place chain's links (outermost first, as the target/place
-    /// walks collect them) into projection elements, innermost first —
-    /// field names to canonical indices, index expressions to operands
-    /// (evaluated here, innermost first). `lead` prepends a
-    /// [`crate::ProjElem::Deref`] for pointer-rooted places. `None` when a
-    /// link is `{error}`-typed (silently broken upstream): the caller
-    /// skips the operation and keeps lowering total.
+    /// walks collect them) onto `base`, innermost first: field names to
+    /// canonical indices, element steps as `access` picks
+    /// ([`Self::apply_steps`]), after every index operand is evaluated.
+    /// `None` when a link is `{error}`-typed (silently broken upstream):
+    /// the caller skips the operation and keeps lowering total.
     fn lower_place_projection(
         &mut self,
         b: &mut BodyBuilder,
         chain: &[ExprId],
-        lead: Option<crate::ProjElem>,
-    ) -> Option<Vec<crate::ProjElem>> {
-        let mut projection = Vec::with_capacity(chain.len() + lead.is_some() as usize);
-        projection.extend(lead);
-        for &link in chain.iter().rev() {
-            match &self.body.exprs[link] {
-                ExprData::Field { receiver, name, .. } => {
-                    let index = self.field_index(*receiver, name)?;
-                    projection.push(crate::ProjElem::Field(index));
-                }
-                ExprData::Index { base, index } => {
-                    if !matches!(self.ty(*base), Ty::Array { .. }) {
-                        return None;
-                    }
-                    let index_op = self.lower_expr(b, *index);
-                    projection.push(crate::ProjElem::Index(index_op));
-                }
-                _ => unreachable!("chain holds only projection expressions"),
+        base: PlaceBase,
+        access: ElementAccess,
+    ) -> Option<PlaceBase> {
+        let steps = self.place_steps(b, chain)?;
+        Some(self.apply_steps(b, base, steps, access))
+    }
+
+    /// A place's element step into `array`; `None` for a length this body
+    /// cannot name.
+    fn element_step(&self, link: ExprId, array: Ty, index: Operand) -> Option<ElementStep> {
+        let Ty::Array { elem, len } = &array else {
+            return None;
+        };
+        let len = self.array_len_const(len)?;
+        let elem = (**elem).clone();
+        Some(ElementStep {
+            link,
+            array,
+            elem,
+            len,
+            index,
+        })
+    }
+
+    /// An array length as the const argument the prelude's element
+    /// functions take; `None` for a length this body cannot name (broken
+    /// upstream).
+    fn array_len_const(&self, len: &hir::ConstArgValue) -> Option<Const> {
+        match len {
+            hir::ConstArgValue::Int(len) => {
+                Some(Const::Int(i128::try_from(*len).ok().and_then(|len| {
+                    hir::IntValue::new(hir::IntKind::Usize, len)
+                })?))
             }
+            hir::ConstArgValue::Param { item, index, .. } if *item == self.loc => {
+                Some(Const::ConstParam(self.const_param_index(*index)))
+            }
+            _ => None,
         }
-        Some(projection)
+    }
+
+    /// `a[i].&raw` outside the prelude: `check_index::<N>(i)`, then the
+    /// element step itself. The index is checked like any other `a[i]`,
+    /// but the array is not borrowed, so taking one element's raw pointer
+    /// leaves the others' valid.
+    fn check_index_call(&mut self, b: &mut BodyBuilder, step: &ElementStep) {
+        let ElementStep {
+            link, len, index, ..
+        } = step;
+        let link = *link;
+        let callee = b.temp(Ty::fn_type(vec![Ty::Int(hir::IntKind::Usize)], Ty::Unit));
+        b.push_assign(
+            callee,
+            ValueExpr::Instantiate {
+                item: hir::prelude_check_index_loc(self.db),
+                const_args: vec![Operand::Const(len.clone())],
+            },
+            link,
+        );
+        let dest = b.temp(Ty::Unit);
+        let next = b.new_block();
+        b.terminate(
+            TerminatorKind::Call {
+                callee: Operand::Copy(callee.into()),
+                args: vec![index.clone()],
+                dest,
+                target: Some(next),
+            },
+            link,
+        );
+        b.current = next;
+    }
+
+    /// `a[i]` outside the prelude: `index(a.&, i).*`, or
+    /// `index_mut(a.&mut, i).*` when `mutable`. The bounds check is the
+    /// prelude's, so an index out of range panics with its message.
+    /// Returns the element's place, through the returned borrow.
+    ///
+    /// The checks over MIR see through the call to `a`'s element step
+    /// ([`MirBody::index_steps`]): what the user wrote is an access of the
+    /// element, and that is the access they judge.
+    fn index_call(
+        &mut self,
+        b: &mut BodyBuilder,
+        step: ElementStep,
+        base: PlaceBase,
+        mutable: bool,
+    ) -> Place {
+        let ElementStep {
+            link,
+            array,
+            elem,
+            len,
+            index,
+        } = step;
+        let (borrow, mutable, array_place) = match base {
+            PlaceBase::Place(place) => {
+                // A deref-led place reads its root's pointer; anything
+                // else borrows the root's own storage.
+                if place.projection.first() != Some(&crate::ProjElem::Deref) {
+                    b.locals[place.local].addressable = true;
+                }
+                let array_place = place.clone();
+                (
+                    ValueExpr::Borrow { mutable, place },
+                    mutable,
+                    Some(array_place),
+                )
+            }
+            // A static is read-only, so its elements are only ever read,
+            // and the checks have nothing to see through to.
+            PlaceBase::Static { item, projection } => {
+                (ValueExpr::AddrOfStatic { item, projection }, false, None)
+            }
+        };
+        let borrowed_ty = Ty::borrow(mutable, hir::ty::Region::Erased, array.clone());
+        let referent_ty = Ty::borrow(mutable, hir::ty::Region::Erased, elem);
+        let borrowed = b.temp(borrowed_ty.clone());
+        b.push_assign(borrowed, borrow, link);
+        let callee = b.temp(Ty::fn_type(
+            vec![borrowed_ty, Ty::Int(hir::IntKind::Usize)],
+            referent_ty.clone(),
+        ));
+        b.push_assign(
+            callee,
+            ValueExpr::Instantiate {
+                item: hir::prelude_index_loc(self.db, mutable),
+                const_args: vec![Operand::Const(len)],
+            },
+            link,
+        );
+        let dest = b.temp(referent_ty);
+        let next = b.new_block();
+        b.terminate(
+            TerminatorKind::Call {
+                callee: Operand::Copy(callee.into()),
+                args: vec![Operand::Copy(borrowed.into()), index.clone()],
+                dest,
+                target: Some(next),
+            },
+            link,
+        );
+        b.current = next;
+        if let Some(place) = array_place {
+            b.index_steps.push(crate::IndexStep {
+                borrow: borrowed,
+                dest,
+                place,
+                index,
+            });
+        }
+        Place {
+            local: dest,
+            projection: vec![crate::ProjElem::Deref],
+        }
     }
 
     /// A resolved variant mention's value, whichever spelling reached it:
@@ -3526,6 +3808,7 @@ impl LowerCtx<'_> {
             params: b.params,
             entry: b.entry,
             deferred_borrows: b.deferred_borrows,
+            index_steps: b.index_steps,
         })
     }
 
@@ -3882,6 +4165,34 @@ impl LowerCtx<'_> {
     }
 }
 
+/// Where a place walk stands ([`LowerCtx::lower_place_projection`]): a
+/// MIR place, or a path inside a `static`'s one allocation, which only
+/// [`ValueExpr::AddrOfStatic`] names.
+enum PlaceBase {
+    Place(Place),
+    Static {
+        item: ItemLoc,
+        projection: Vec<crate::ProjElem>,
+    },
+}
+
+impl PlaceBase {
+    fn projection_mut(&mut self) -> &mut Vec<crate::ProjElem> {
+        match self {
+            PlaceBase::Place(place) => &mut place.projection,
+            PlaceBase::Static { projection, .. } => projection,
+        }
+    }
+
+    /// The MIR place, for a walk that started at one.
+    fn into_place(self) -> Place {
+        match self {
+            PlaceBase::Place(place) => place,
+            PlaceBase::Static { .. } => unreachable!("a static-rooted walk ends as a static"),
+        }
+    }
+}
+
 /// What a deref-rooted place chain resolved to — see
 /// [`LowerCtx::lower_deref_root`].
 enum DerefRoot {
@@ -4004,6 +4315,8 @@ struct BodyBuilder {
     fallback_origin: ExprId,
     /// See [`MirBody::deferred_borrows`].
     deferred_borrows: Vec<DeferredBorrow>,
+    /// See [`MirBody::index_steps`].
+    index_steps: Vec<crate::IndexStep>,
 }
 
 /// Every parameter pattern of `body`'s `fn` literals, nested ones included,
@@ -4095,6 +4408,7 @@ impl BodyBuilder {
             scopes: Vec::new(),
             fallback_origin: origin,
             deferred_borrows: Vec::new(),
+            index_steps: Vec::new(),
         }
     }
 
@@ -4193,7 +4507,25 @@ enum PtrFlavor {
     Borrow { mutable: bool },
 }
 
+/// What an element step `a[i]` is reached for, which decides how it is
+/// checked: through `index`, through `index_mut`, or, for a raw pointer,
+/// a bounds check that borrows nothing.
+#[derive(Clone, Copy)]
+enum ElementAccess {
+    Read,
+    Write,
+    Raw,
+}
+
 impl PtrFlavor {
+    fn element_access(self) -> ElementAccess {
+        match self {
+            PtrFlavor::Raw => ElementAccess::Raw,
+            PtrFlavor::Borrow { mutable: false } => ElementAccess::Read,
+            PtrFlavor::Borrow { mutable: true } => ElementAccess::Write,
+        }
+    }
+
     fn address_of(self, place: Place) -> ValueExpr {
         match self {
             PtrFlavor::Raw => ValueExpr::AddrOf { place },

@@ -28,8 +28,8 @@
   the enum to write instead, and a `let` pattern naming one variant of a multi-variant enum is
   refutable. A variant's precision is flow narrowing's job (halvko/must#125).
 - **T23** The compiler-provided enums (`AllocResult`, `ReadLineResult`, `NextChar`,
-  `Utf8Result`) are the prelude Must cannot write yet: ordinary declarations in the one prelude
-  file, minted from one table, user-shadowable and never duplicate-flagged; the table's order is the
+  `Utf8Result`) are the part of the prelude (M03) Must cannot write yet: ordinary declarations
+  in the one prelude file, minted from one table, user-shadowable and never duplicate-flagged; the table's order is the
   variant index. It goes away when modules land.
 - **T07** Mutability. `let mut` declares a mutable binding, with or without an initializer
   (`let mut x;` starts uninitialized, M21); its type is the annotation's or the assignments';

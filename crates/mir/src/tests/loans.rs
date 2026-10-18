@@ -1783,9 +1783,9 @@ static double = fn() -> usize {
             194..195: writing to `p` here replaces a pointer the place around it has already been read through: the access that place makes afterwards would go through the old pointer
               note at 184..201: the place is accessed here, through the old pointer
             411..412: writing to `p` here replaces a pointer the place around it has already been read through: the access that place makes afterwards would go through the old pointer
-              note at 421..422: the place is accessed here, through the old pointer
+              note at 401..418: the place is accessed here, through the old pointer
             644..645: writing to `p` here replaces a pointer the place around it has already been read through: the access that place makes afterwards would go through the old pointer
-              note at 634..656: the place is accessed here, through the old pointer
+              note at 634..651: the place is accessed here, through the old pointer
             901..907: writing to `bb.*` here replaces a pointer the place around it has already been read through: the access that place makes afterwards would go through the old pointer
               note at 885..913: the place is accessed here, through the old pointer
         "#]],
@@ -1990,6 +1990,29 @@ static main = fn () -> usize {
 "#,
         expect![[r#"
             Some(84..87) statement: borrowed value does not live long enough: this borrows a local, but the borrow is still live when the body returns and the local is gone by then
+        "#]],
+    );
+}
+
+/// `index_mut` called by name is an ordinary call: its `a.&mut` is a loan,
+/// and the element borrow it returns keeps it live.
+#[test]
+fn a_named_index_mut_call_holds_its_loan() {
+    check_loans(
+        r#"
+static f = fn() -> usize {
+    let mut a: [usize; 2] = [1, 2];
+    let r = index_mut::<usize, 2>(a.&mut, 0);
+    let s = index_mut::<usize, 2>(a.&mut, 1);
+    s.* = 3;
+    r.* = 1;
+    a[0]
+};
+"#,
+        expect![[r#"
+            144..150: using `a` mutably here invalidates a borrow of it that is still live: the borrow is used after this point, and reading through it then would read through an invalidated borrow
+              note at 98..104: this borrow was created here
+              note at 173..174: and it is still used here
         "#]],
     );
 }
