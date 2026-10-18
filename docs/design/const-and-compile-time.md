@@ -11,7 +11,9 @@
   `const fn` marker, and a call whose value is not provably const is rejected rather than
   speculatively evaluated.
 - **C03** Const evaluation runs on a fuel budget, per item and with failures memoized, so
-  a runaway item costs its own budget once; run mode is unfueled. Const blocks and const
+  a runaway item costs its own budget once; run mode is unfueled. A call into the prelude is
+  one step of its caller and its body is unfueled, so prelude code never loops or recurses
+  (M03). Const blocks and const
   arguments inside uncalled functions are forced at check time, so their fuel-outs and
   traps are editor diagnostics rather than latent runtime crashes; dead code can emit
   const-eval errors. A compile-time-known out-of-bounds index becomes a value trap at

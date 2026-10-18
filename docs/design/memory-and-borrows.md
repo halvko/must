@@ -172,6 +172,22 @@
   call's `.&mut` operand the access is the call (G24), so the pin lasts across every later
   operand, and the place itself is frozen there: a static shared loan from where the operand
   is written to the call, with nothing minted at runtime.
+- **M24** Indexing is a call. Outside the prelude, `a[i]` is `index(a.&, i).*`, and an element
+  written or borrowed `.&mut` is `index_mut(a.&mut, i).*`: `const fn`s written in Must in the
+  prelude, which panic when `i >= N`. Every index in a place runs before any element is
+  borrowed, so its bounds checks all come after its index expressions (as G24's late mint); for
+  a call's `.&mut` operand, `index_mut` runs at the call, as part of the mint (M22). So every
+  element a program reaches is bounds-checked where it is reached (issue #184), a const context
+  can index, and an index out of range there is a compile error. The call borrows the whole
+  array, which is why any two element steps overlap (Rust's `IndexMut` rule), why reading
+  `a[0].x` conflicts with a live `a[0].y.&mut`, and why an element that cannot be copied cannot
+  be read out. The checks over MIR see through the call to the element the user named.
+  `a[i].&raw` is checked by the prelude's `check_index::<N>(i)` and then takes the element's
+  address directly, borrowing nothing, so raw pointers to two elements of one array coexist (one
+  `T.&raw` takes its permission from provenance, M23, and a whole-array borrow per pointer would
+  invalidate the earlier ones). There is no unchecked element step; an address past the end is
+  `add`'s or `offset`'s job. Inside the prelude `[i]` is the element step itself, which `index`
+  is written with.
 
 ### Ruled, not built
 

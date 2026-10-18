@@ -252,6 +252,10 @@ pub struct Frame {
     /// the caller resumes at (`None` = the callee's type promised to
     /// diverge). `None` overall marks the bottom frame of an execution.
     return_to: Option<(LocalId, Option<mir::BlockId>)>,
+    /// For a frame of a prelude item, the site errors, borrows and accesses
+    /// made in it are reported at: the call in the innermost frame outside
+    /// the prelude.
+    prelude_caller: Option<(ItemLoc, ExprId)>,
 }
 
 /// What one [`Machine::step`] did.
@@ -784,6 +788,17 @@ impl<'db, M: Mode> Machine<'db, M> {
         for (&param, arg) in body.params.iter().zip(args) {
             locals.insert(param, arg);
         }
+        let prelude_caller = (loc.file == base_db::prelude_file(self.db))
+            .then(|| {
+                let caller = self.frames.last()?;
+                if let Some(site) = &caller.prelude_caller {
+                    return Some(site.clone());
+                }
+                let body = &self.lowered(&caller.loc).bodies[caller.body];
+                let origin = body.blocks[caller.block].terminator.origin;
+                Some((caller.loc.clone(), origin))
+            })
+            .flatten();
         self.next_frame_serial += 1;
         self.frames.push(Frame {
             loc,
@@ -795,6 +810,7 @@ impl<'db, M: Mode> Machine<'db, M> {
             locals,
             promoted: FxHashMap::default(),
             return_to,
+            prelude_caller,
         });
         Ok(())
     }
@@ -810,24 +826,25 @@ impl<'db, M: Mode> Machine<'db, M> {
     /// the innermost frame outside the prelude: the program's `a[i]`, not
     /// the line of `index` that panicked.
     fn blame_caller_of_prelude(&self, mut err: EvalError) -> EvalError {
-        let prelude = base_db::prelude_file(self.db);
-        let Some((loc, _)) = &err.origin else {
-            return err;
-        };
-        if loc.file != prelude {
-            return err;
-        }
-        let caller = self
-            .frames
-            .iter()
-            .rev()
-            .find(|frame| frame.loc.file != prelude);
-        if let Some(frame) = caller {
-            let body = &self.lowered(&frame.loc).bodies[frame.body];
-            let origin = body.blocks[frame.block].terminator.origin;
-            err.origin = Some((frame.loc.clone(), origin));
+        if let Some((loc, origin)) = &err.origin {
+            err.origin = Some(self.user_site(loc, *origin));
         }
         err
+    }
+
+    /// The site to report for `origin` in `loc`: itself, or, inside a
+    /// prelude item, the call in the innermost frame outside the prelude.
+    /// Borrows minted and accesses made while a prelude body runs are
+    /// recorded this way too, so their notes name the program's `a[i]`.
+    fn user_site(&self, loc: &ItemLoc, origin: ExprId) -> (ItemLoc, ExprId) {
+        match self.frames.last() {
+            Some(Frame {
+                loc: top,
+                prelude_caller: Some(site),
+                ..
+            }) if top.file == loc.file => site.clone(),
+            _ => (loc.clone(), origin),
+        }
     }
 
     fn step_frame(&mut self) -> Result<StepEvent, EvalError> {
@@ -836,7 +853,13 @@ impl<'db, M: Mode> Machine<'db, M> {
         };
         let loc = frame.loc.clone();
         let (body_id, block_id, statement) = (frame.body, frame.block, frame.statement);
-        self.spend_fuel(&loc)?;
+        let in_prelude = frame.prelude_caller.is_some();
+        // A prelude call (`a[i]`'s `index`) is one step of the user's
+        // program: the caller's call pays for it and the prelude body is
+        // free (C03).
+        if !in_prelude {
+            self.spend_fuel(&loc)?;
+        }
         let body = &self.lowered(&loc).bodies[body_id];
         let block = &body.blocks[block_id];
 
@@ -3920,7 +3943,7 @@ enum Access {
     Write,
 }
 
-impl<M> Machine<'_, M> {
+impl<M: Mode> Machine<'_, M> {
     /// The root node of `alloc`, created on first use.
     fn borrow_root(&mut self, alloc: AllocId) -> BorrowTag {
         if let Some(&tag) = self.borrow_roots.get(&alloc) {
@@ -4076,6 +4099,8 @@ impl<M> Machine<'_, M> {
             },
         };
         self.borrow_nodes_scanned += scan.len() as u64;
+        // Only a node that changes state records the site.
+        let mut site = None;
         let mut touched = false;
         for other in scan {
             if other == tag {
@@ -4092,18 +4117,21 @@ impl<M> Machine<'_, M> {
                 continue;
             }
             touched = true;
+            let site = site
+                .get_or_insert_with(|| self.user_site(loc, origin))
+                .clone();
             let victim = &mut self.borrow_nodes[other.0 as usize];
             match access {
                 Access::Write => {
                     if victim.state != NodeState::Disabled {
-                        victim.invalidated = Some((loc.clone(), origin));
+                        victim.invalidated = Some(site.clone());
                     }
                     victim.state = NodeState::Disabled;
                 }
                 Access::Read => {
                     if victim.state == NodeState::Unique {
                         victim.state = NodeState::Frozen;
-                        victim.invalidated = Some((loc.clone(), origin));
+                        victim.invalidated = Some(site.clone());
                     }
                 }
             }
@@ -4212,7 +4240,7 @@ impl<M> Machine<'_, M> {
             } else {
                 NodeState::Frozen
             },
-            born: Some((loc.clone(), origin)),
+            born: Some(self.user_site(loc, origin)),
             invalidated: None,
         });
         let list = self.borrow_nodes_of.entry(alloc).or_default();

@@ -993,3 +993,48 @@ fn the_prelude_has_no_diagnostics() {
     let prelude = base_db::prelude_file(&analysis.db);
     assert_eq!(analysis.diagnostics(prelude), Vec::new());
 }
+
+#[test]
+fn check_index_does_not_resolve_in_user_code() {
+    // `a[i].&raw` calls it by location; the name stays the user's.
+    let src = "static f = fn () { check_index(2) };";
+    let (analysis, file, _pos) = fixture(&format!("{src}$0"));
+    let messages: Vec<_> = analysis
+        .diagnostics(file)
+        .into_iter()
+        .map(|d| d.message)
+        .collect();
+    assert_eq!(messages, ["unresolved name `check_index`"]);
+}
+
+#[test]
+fn index_out_of_bounds_does_not_resolve_in_user_code() {
+    // The prelude's `index` panics through it; anywhere else the name is
+    // the user's own, free like any other.
+    let src = "static f = fn () { index_out_of_bounds(1, 2) };";
+    let (analysis, file, _pos) = fixture(&format!("{src}$0"));
+    let messages: Vec<_> = analysis
+        .diagnostics(file)
+        .into_iter()
+        .map(|d| d.message)
+        .collect();
+    assert_eq!(messages.len(), 1, "diagnostics: {messages:?}");
+    assert_eq!(messages[0], "unresolved name `index_out_of_bounds`");
+}
+
+#[test]
+fn diagnostics_report_an_index_out_of_bounds_in_a_const_context() {
+    // `a[i]` calls the prelude's `index`, a const fn, so a const context
+    // may index, and an index out of range there is a compile error.
+    let src = r#"
+static pick = const fn (a: [usize; 3], i: usize) -> usize { a[i] };
+static bad: usize = pick([7, 8, 9], 3);"#;
+    let (analysis, file, _pos) = fixture(&format!("{src}$0"));
+    let diagnostics = analysis.diagnostics(file);
+    assert_eq!(diagnostics.len(), 1, "diagnostics: {diagnostics:?}");
+    assert_eq!(
+        diagnostics[0].message,
+        "constant evaluation panicked: index out of bounds: the length is 3 but the index is 3"
+    );
+    assert_eq!(&src[diagnostics[0].range], "a[i]");
+}

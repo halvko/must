@@ -37,8 +37,11 @@
   that names nothing there. An error outside
   every item traps every item of its file, and another file's code where it names one of that file's
   items.
-- **M03** The compiler-provided declarations (T23) live in one prelude file per database, so
-  every module names the same `ReadLineResult`.
+- **M03** The compiler-provided declarations live in one prelude file per database, so
+  every module names the same `ReadLineResult`. It holds the enums of T23 and Must source:
+  `index` and `index_mut` (M24 in memory-and-borrows.md). A file's own item of the same name wins;
+  `a[i]` still reaches the prelude's. Prelude code never loops or recurses: its calls cost
+  no const fuel (C03).
 - **M04** References are indexed eagerly: as files are analysed, each records what it refers
   to, and the reverse map answers "who refers to this" (ruled, not built). Find-references,
   rename and unused-item diagnostics read it, and a library can ship its index precomputed.

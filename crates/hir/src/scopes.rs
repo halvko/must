@@ -306,8 +306,8 @@ pub enum Builtin {
     Print,
     Panic,
     /// `index_out_of_bounds(len, index)` — panics with the out-of-bounds
-    /// message, numbers included (`panic` takes only a `str`). The
-    /// prelude's `index` calls it; it is not for anything else.
+    /// message, numbers included (`panic` takes only a `str`). Resolves
+    /// only in the prelude.
     IndexOutOfBounds,
     /// `alloc_array::<T>(n)` — one fresh heap allocation of `n`
     /// uninitialized elements. SAFE (allocating cannot UB); returns the
@@ -587,19 +587,34 @@ impl Builtin {
 }
 
 /// The [`ItemLoc`] of the compiler-provided declaration `name`, in the
-/// prelude file ([`base_db::prelude_file`]). The table-provided ones have no
-/// source, so their locations round-trip through interning like any other
-/// while their item-tree queries answer the builtin shape and their
-/// *source* queries answer the empty case.
-///
-/// THREE kinds of compiler-provided declaration share this namespace, keyed
-/// only by name: the ENUMS ([`synthetic_decls`]), the generic builtin
-/// FUNCTIONS, whose schemes are keyed here too (`infer::builtin_scheme`),
-/// and the items written in [`base_db::PRELUDE_SOURCE`]. The enums are
-/// `CamelCase` and the others `snake_case`, and no builtin shares a name
-/// with a prelude item; a naming convention holds that up, not a type.
+/// prelude file. Enums, generic builtin functions and the items of
+/// [`base_db::PRELUDE_SOURCE`] share this namespace; none shares a name
+/// with another.
 pub fn prelude_loc(db: &dyn Db, name: &str) -> ItemLoc {
     ItemLoc::top_level(base_db::prelude_file(db), std::sync::Arc::from(name), 0)
+}
+
+/// The prelude function `a[i]` calls: `index` for a read or a `.&`
+/// borrow, `index_mut` when the element is written or borrowed `.&mut`.
+pub fn prelude_index_loc(db: &dyn Db, mutable: bool) -> ItemLoc {
+    prelude_loc(db, if mutable { "index_mut" } else { "index" })
+}
+
+/// Prelude items no file sees: lowering calls them by location
+/// ([`prelude_check_index_loc`]), and their names stay the user's.
+const PRELUDE_LOWERING_ONLY: &[&str] = &["check_index"];
+
+/// The prelude's `check_index`: the bounds check `a[i].&raw` makes without
+/// borrowing the array.
+pub fn prelude_check_index_loc(db: &dyn Db) -> ItemLoc {
+    prelude_loc(db, "check_index")
+}
+
+/// Whether `a[i]` in `file` is a call of [`prelude_index_loc`]: everywhere
+/// but in the prelude itself, where `[i]` is the element step `index` and
+/// `index_mut` are written with.
+pub fn index_is_a_call(db: &dyn Db, file: SourceFile) -> bool {
+    file != base_db::prelude_file(db)
 }
 
 /// The result-shaped return of `alloc_array` (and the library convention
@@ -1098,11 +1113,13 @@ pub fn file_scope(db: &dyn Db, file: SourceFile) -> FileScope {
             },
         );
     }
-    // The prelude's own items, visible everywhere on the same terms.
+    // The prelude's own items, visible everywhere on the same terms,
+    // except those only lowering calls.
     let prelude = base_db::prelude_file(db);
     if file != prelude {
         for (name, entry) in &file_scope(db, prelude).entries {
-            if !scope.entries.contains_key(name) {
+            if !scope.entries.contains_key(name) && !PRELUDE_LOWERING_ONLY.contains(&name.as_str())
+            {
                 scope.entries.insert(name.clone(), entry.clone());
             }
         }
@@ -1117,6 +1134,7 @@ pub fn resolutions<'db>(db: &'db dyn Db, item: ItemId<'db>) -> ArenaMap<ExprId, 
     let body = body(db, item);
     let scopes = expr_scopes(db, item);
     let file_scope = file_scope(db, item.file(db));
+    let in_prelude = item.file(db) == base_db::prelude_file(db);
     // The item's own generic binder: const params are value names for the
     // whole body (the body IS the binder's literal for a generic item), a
     // scope layer between the locals and the file. A name duplicated
@@ -1160,9 +1178,11 @@ pub fn resolutions<'db>(db: &'db dyn Db, item: ItemId<'db>) -> ArenaMap<ExprId, 
                 {
                     return Some(Resolution::TypeItem(owner.clone()));
                 }
-                file_scope
-                    .resolve(name)
-                    .or_else(|| Builtin::by_name(name).map(Resolution::Builtin))
+                file_scope.resolve(name).or_else(|| {
+                    Builtin::by_name(name)
+                        .filter(|builtin| *builtin != Builtin::IndexOutOfBounds || in_prelude)
+                        .map(Resolution::Builtin)
+                })
             })
         });
         if let Some(resolution) = resolution {

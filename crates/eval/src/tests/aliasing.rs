@@ -292,7 +292,10 @@ static f = fn () -> usize {
 }
 
 #[test]
-fn disjoint_array_element_borrows_coexist() {
+fn a_second_element_borrow_invalidates_the_first() {
+    // `a[1].&mut` borrows through `index_mut(a.&mut, 1)`, a borrow of the
+    // whole array, so it ends `b0` just as `a.&mut` would. The checker
+    // refuses this statically; past it, the aliasing tree agrees.
     check_run_past_the_cfg_checkers(
         r#"
 static set = fn::<@a>(m: usize.&mut::<@a>, v: usize) -> () { m.* = v; };
@@ -307,7 +310,9 @@ static f = fn () -> usize {
 "#,
         "f()",
         expect![[r#"
-            => 30
+            error[UndefinedBehavior]: write through a borrow that is no longer valid: the value was borrowed again, written through another borrow, or moved away, while this borrow was still live
+              note: this borrow was created here
+              note: invalidated here — the value was borrowed again, written through another borrow, or moved away
         "#]],
     );
 }
@@ -339,7 +344,10 @@ static f = fn () -> usize {
 }
 
 #[test]
-fn reading_one_element_through_a_wide_borrow_does_not_kill_a_sibling_element_child() {
+fn reading_an_element_through_a_wide_borrow_suspends_a_sibling_element_child() {
+    // `b.*[0]` reads through `index(b.*.&, 0)`, a shared borrow of the
+    // whole array, which suspends the exclusive `c` under it. Fields have
+    // no such call, so the same program with fields is accepted.
     check_run_past_the_cfg_checkers(
         r#"
 static f = fn () -> usize {
@@ -353,7 +361,9 @@ static f = fn () -> usize {
 "#,
         "f()",
         expect![[r#"
-            => 10
+            error[UndefinedBehavior]: write through a borrow that was suspended by a read of the same place while this borrow was live
+              note: this borrow was created here
+              note: suspended here — the place was read while this exclusive borrow was live
         "#]],
     );
 }
@@ -409,7 +419,9 @@ static f = fn () -> usize {
 }
 
 #[test]
-fn reading_a_sibling_element_by_name_does_not_kill_an_element_child() {
+fn reading_a_sibling_element_suspends_an_element_borrow() {
+    // `a[1]` is `index(a.&, 1).*`: a shared borrow of the whole array, so
+    // the exclusive `b0` it overlaps is suspended.
     check_run_past_the_cfg_checkers(
         r#"
 static f = fn () -> usize {
@@ -422,7 +434,9 @@ static f = fn () -> usize {
 "#,
         "f()",
         expect![[r#"
-            => 11
+            error[UndefinedBehavior]: write through a borrow that was suspended by a read of the same place while this borrow was live
+              note: this borrow was created here
+              note: suspended here — the place was read while this exclusive borrow was live
         "#]],
     );
 }
@@ -472,8 +486,10 @@ static f = fn () -> usize {
 }
 
 #[test]
-fn reading_a_field_of_an_element_by_name_does_not_kill_its_sibling() {
-    // An index step then a field step: `a[0].x` carries `[0, x]`.
+fn reading_a_field_of_an_element_borrows_the_whole_array() {
+    // `a[0].x` reads through `index(a.&, 0)`, which borrows all of `a`
+    // while `c` holds `a[0].y` exclusively: the checker refuses the read,
+    // where a field step alone would carry the disjoint path `[0, x]`.
     check_run(
         r#"
 static f = fn () -> usize {
@@ -487,7 +503,7 @@ static f = fn () -> usize {
 "#,
         "f()",
         expect![[r#"
-            => 6
+            error[Trap]: borrowing `a` here invalidates an exclusive borrow of it that is still live: a `.&mut` is the only way to the value while it lasts, and this one is used after this point
         "#]],
     );
 }

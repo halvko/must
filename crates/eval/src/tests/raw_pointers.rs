@@ -306,12 +306,9 @@ static main = fn() -> usize {
 }
 
 #[test]
-fn through_pointer_element_write_out_of_bounds_is_an_ordinary_trap() {
-    // The `[i]` step is the program's own checked indexing — an ordinary
-    // runtime trap with the same message as `a[i]`, symmetric with the
-    // `p.*[i]` read. (Pointers MINTED out of bounds are the UB case; a
-    // compile-time-known OOB index would be the planted squiggle trap
-    // instead — same message either way.)
+fn through_pointer_element_write_out_of_bounds_panics() {
+    // An out-of-range `p.*[i] = 0` is the prelude's index panic, as for
+    // `a[i]` and the `p.*[i]` read.
     check_run(
         r#"
 static main = fn() {
@@ -323,7 +320,7 @@ static main = fn() {
 "#,
         "main()",
         expect![[r#"
-            error[Runtime]: index out of bounds: the length is 2 but the index is 5
+            error[Panic]: index out of bounds: the length is 2 but the index is 5
         "#]],
     );
 }
@@ -405,10 +402,31 @@ static main = fn() -> usize {
 }
 
 #[test]
-fn addr_of_out_of_bounds_element_mints_silently_and_derefs_as_ub() {
-    // Address-taking never bounds-checks (validity is a deref-time
-    // judgement): the out-of-range address mints fine, the deref is
-    // detected UB.
+fn a_raw_element_address_leaves_the_other_elements_pointers_valid() {
+    // `a[i].&raw` checks the index without borrowing the array, so taking
+    // `a[1].&raw` does not invalidate an earlier `a[0].&raw`.
+    check_run(
+        r#"
+static f = fn () -> usize {
+    let mut a: [usize; 2] = [1, 2];
+    let p = a[0].&raw;
+    let q = a[1].&raw;
+    unsafe { p.* = 10; q.* = 20; }
+    a[0] + a[1]
+};
+"#,
+        "f()",
+        expect![[r#"
+            => 30
+        "#]],
+    );
+}
+
+#[test]
+fn an_out_of_bounds_raw_element_address_panics() {
+    // `a[i].&raw` is bounds-checked by the prelude's `check_index`, so an
+    // out-of-range index panics before any pointer exists. An address past
+    // the end is an unsafe operation's job (`add`), not indexing's.
     check_run(
         r#"
 static main = fn() -> usize {
@@ -420,20 +438,21 @@ static main = fn() -> usize {
 "#,
         "main()",
         expect![[r#"
-            error[UndefinedBehavior]: out-of-bounds pointer — it points to element 5 of an array with 2 elements
+            error[Panic]: index out of bounds: the length is 2 but the index is 5
         "#]],
     );
 }
 
 #[test]
 fn a_write_through_an_out_of_bounds_pointer_is_detected_ub() {
+    // The pointer is pushed out of range with `add`: `a[5].&raw` would
+    // panic at the bounds check first.
     check_run(
         r#"
 static main = fn() -> usize {
     let mut a = [1, 2];
-    let i = 5;
-    let p = a[i].&raw;
-    unsafe { p.* = 9; a[0] }
+    let p = a[0].&raw;
+    unsafe { add(p, 5).* = 9; a[0] }
 };
 "#,
         "main()",
