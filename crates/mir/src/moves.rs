@@ -104,10 +104,9 @@ impl MoveDiagnostic {
         let types = hir::infer::infer(db, item);
         let subject = self.binding().map(|binding| &body.bindings[binding].kind);
         let ty = self.ty(types);
-        let param = || ty.and_then(|ty| hir::capability::blaming_param(db, ty));
         match self {
             MoveDiagnostic::NotConsumed { .. } | MoveDiagnostic::ValueNotConsumed { .. } => {
-                match param() {
+                match self.forget_param(db, item) {
                     Some(param) => hir::diag::not_consumed_param(subject, &param),
                     None => hir::diag::not_consumed(subject),
                 }
@@ -116,11 +115,25 @@ impl MoveDiagnostic {
                 .and_then(|ty| hir::capability::affine_root(db, ty))
                 .and_then(|root| hir::diag::already_consumed_dup(subject, &root))
                 .unwrap_or_else(|| hir::diag::already_consumed(subject)),
-            MoveDiagnostic::AssignOverLive { .. } => match param() {
+            MoveDiagnostic::AssignOverLive { .. } => match self.forget_param(db, item) {
                 Some(param) => hir::diag::assign_over_live_param(subject, &param),
                 None => hir::diag::assign_over_live(subject),
             },
             MoveDiagnostic::ReadUninit { maybe, .. } => hir::diag::read_uninit(subject, *maybe),
+        }
+    }
+
+    /// The binder parameter whose `forget` bound the message offers: a lost
+    /// value that is linear only because that parameter is.
+    pub fn forget_param(&self, db: &dyn Db, item: ItemId<'_>) -> Option<std::sync::Arc<str>> {
+        match self {
+            MoveDiagnostic::NotConsumed { .. }
+            | MoveDiagnostic::ValueNotConsumed { .. }
+            | MoveDiagnostic::AssignOverLive { .. } => {
+                let types = hir::infer::infer(db, item);
+                hir::capability::blaming_param(db, self.ty(types)?)
+            }
+            MoveDiagnostic::AlreadyConsumed { .. } | MoveDiagnostic::ReadUninit { .. } => None,
         }
     }
 

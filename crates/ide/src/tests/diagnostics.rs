@@ -17,6 +17,18 @@ fn apply_only_fix(text: &str) -> (String, String) {
     (fix.label.clone(), fixed)
 }
 
+/// `text` fixed by the quick fix labelled `label` on its only error.
+fn apply_error_fix(text: &str, label: &str) -> String {
+    let (analysis, file, _) = fixture(&format!("{text}$0"));
+    let errors: Vec<_> = (analysis.diagnostics(file).into_iter())
+        .filter(|d| d.severity == crate::Severity::Error)
+        .collect();
+    assert_eq!(errors.len(), 1, "{errors:#?}");
+    let fix = errors[0].fix.as_ref().expect("the error has a fix");
+    assert_eq!(fix.label, label);
+    apply_fix(text, fix)
+}
+
 #[test]
 fn a_nullary_unsafe_fn_gets_no_run_lens() {
     // ▶ on a nullary `extern` item has exactly one possible outcome — the
@@ -1037,4 +1049,89 @@ static bad: usize = pick([7, 8, 9], 3);"#;
         "constant evaluation panicked: index out of bounds: the length is 3 but the index is 3"
     );
     assert_eq!(&src[diagnostics[0].range], "a[i]");
+}
+
+#[test]
+fn a_leak_blamed_on_a_parameter_offers_the_forget_bound() {
+    // A binding left unconsumed...
+    let fixed = apply_error_fix(
+        "static f = fn::<T>(t: T) -> usize { 1 };",
+        "Require `T: forget`",
+    );
+    assert!(fixed.contains("fn::<T: forget>(t: T)"), "{fixed}");
+    assert_eq!(diagnostic_messages(&fixed), ["unused binding `t`"]);
+    // ...a `..` skipping a field of that type, after a bound the parameter
+    // already has...
+    let fixed = apply_error_fix(
+        r#"
+trait D = requires { d: fn(Self) -> usize; };
+type Box = struct::<T> { v: T, n: usize };
+static f = fn::<T: D>(b: Box::<T>) -> usize { let Box(struct { n, .. }) = b; n };
+"#,
+        "Require `T: forget`",
+    );
+    assert!(
+        fixed.contains("fn::<T: D + forget>(b: Box::<T>)"),
+        "{fixed}"
+    );
+    assert_eq!(diagnostic_messages(&fixed), Vec::<String>::new());
+    // ...a value discarded...
+    let fixed = apply_error_fix(
+        "static f = fn::<T>(t: T) -> usize { t; 1 };",
+        "Require `T: forget`",
+    );
+    assert!(fixed.contains("fn::<T: forget>(t: T)"), "{fixed}");
+    assert_eq!(diagnostic_messages(&fixed), Vec::<String>::new());
+    // ...and a live value assigned over.
+    let fixed = apply_error_fix(
+        "static f = fn::<T>(t: T, u: T, k: fn(T) -> ()) -> () { let mut x = t; x = u; k(x) };",
+        "Require `T: forget`",
+    );
+    assert!(fixed.contains("fn::<T: forget>(t: T, u: T"), "{fixed}");
+    assert_eq!(
+        diagnostic_messages(&fixed),
+        ["value written to `x` is never read"]
+    );
+}
+
+#[test]
+fn a_leak_with_no_parameter_to_bound_has_no_forget_fix() {
+    // A type declared `only move` is linear whatever the binder says.
+    let errors = error_diagnostics(
+        r#"
+type Lin = struct { n: usize } only move;
+static f = fn (l: Lin) -> usize { 1 };
+"#,
+    );
+    assert_eq!(errors.len(), 1, "{errors:#?}");
+    assert_eq!(errors[0].fix, None);
+    // The owning `type` declares `T`, and its binder takes no bounds yet.
+    // TODO: halvko/must#266: the message still offers `T: forget` here.
+    let errors = error_diagnostics(
+        r#"
+type Box = struct::<T> { v: T } with {
+    impl Self { f = fn (b: Self) -> usize { 1 }; }
+};
+"#,
+    );
+    assert_eq!(errors.len(), 1, "{errors:#?}");
+    assert_eq!(errors[0].fix, None);
+    // A trait-impl member's binder must match its requirement's.
+    let errors = error_diagnostics(
+        r#"
+trait M = requires { m: fn::<W>(W, usize) -> usize; };
+type P = struct { v: usize } with {
+    impl M { m = fn::<W>(w: W, x: usize) -> usize { x }; }
+};
+"#,
+    );
+    assert_eq!(errors.len(), 1, "{errors:#?}");
+    assert_eq!(errors[0].fix, None);
+}
+
+fn error_diagnostics(text: &str) -> Vec<crate::Diagnostic> {
+    let (analysis, file, _) = fixture(&format!("{text}$0"));
+    (analysis.diagnostics(file).into_iter())
+        .filter(|d| d.severity == crate::Severity::Error)
+        .collect()
 }

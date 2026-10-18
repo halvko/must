@@ -178,6 +178,268 @@ fn deref_outside_unsafe_errors() {
 }
 
 #[test]
+fn an_operation_outside_unsafe_offers_the_block() {
+    // A block's tail is wrapped as it stands.
+    let fixed = apply_fix(
+        "static main = fn(p: usize.&raw) -> usize { p.* };",
+        "Wrap in `unsafe { }`",
+    );
+    assert!(fixed.contains("{ unsafe { p.* } }"), "fixed: {fixed}");
+    check_diagnostics(&fixed, expect![[r#""#]]);
+    // A write wraps its whole statement: wrapping the place alone would
+    // make it a value.
+    let fixed = apply_fix(
+        "static main = fn(p: struct { a: usize }.&raw) { p.*.a = 2; };",
+        "Wrap in `unsafe { }`",
+    );
+    assert!(
+        fixed.contains("{ unsafe { p.*.a = 2; } }"),
+        "fixed: {fixed}"
+    );
+    check_diagnostics(&fixed, expect![[r#""#]]);
+    // An operand is wrapped alone, not the expression around it.
+    let fixed = apply_fix(
+        "static main = fn(p: usize.&raw) -> usize { let x = p.* + 1; x };",
+        "Wrap in `unsafe { }`",
+    );
+    assert!(
+        fixed.contains("let x = unsafe { p.* } + 1;"),
+        "fixed: {fixed}"
+    );
+    check_diagnostics(&fixed, expect![[r#""#]]);
+    // A place read is wrapped whole, so only the field is copied out.
+    let fixed = apply_fix(
+        "static main = fn(p: struct { a: usize }.&raw) -> usize { p.*.a + 1 };",
+        "Wrap in `unsafe { }`",
+    );
+    assert!(fixed.contains("{ unsafe { p.*.a } + 1 }"), "fixed: {fixed}");
+    check_diagnostics(&fixed, expect![[r#""#]]);
+    // A call is wrapped as an expression; its statement keeps its `;`.
+    let fixed = apply_fix(
+        r#"
+static f = fn (p: usize.&raw) {
+    dealloc_array(p, 1);
+};
+"#,
+        "Wrap in `unsafe { }`",
+    );
+    assert!(
+        fixed.contains("    unsafe { dealloc_array(p, 1) };"),
+        "fixed: {fixed}"
+    );
+    check_diagnostics(&fixed, expect![[r#""#]]);
+}
+
+#[test]
+fn the_unsafe_wrap_never_swallows_the_branches_around_the_operation() {
+    // Wrapping the whole `if` would vouch for both branches too.
+    let fixed = apply_fix(
+        "static main = fn(p: usize.&raw) -> usize { if p.* == 0 { 1 } else { 2 } };",
+        "Wrap in `unsafe { }`",
+    );
+    assert!(
+        fixed.contains("{ if unsafe { p.* } == 0 { 1 } else { 2 } }"),
+        "fixed: {fixed}"
+    );
+    check_diagnostics(&fixed, expect![[r#""#]]);
+    let fixed = apply_fix(
+        "static main = fn(p: usize.&raw) -> usize { match p.* { 0 => 1, n => n } };",
+        "Wrap in `unsafe { }`",
+    );
+    assert!(
+        fixed.contains("{ match unsafe { p.* } { 0 => 1, n => n } }"),
+        "fixed: {fixed}"
+    );
+    check_diagnostics(&fixed, expect![[r#""#]]);
+}
+
+#[test]
+fn a_wrapped_write_is_closed_off_from_a_statement_that_would_continue_it() {
+    // `unsafe { ... }` ends in a brace, so a following `-n`, `(n)` or
+    // `[n]` would continue it as an operand; a `;` keeps the two apart.
+    for next in ["-n", "(n)", "[n]"] {
+        let fixed = apply_fix(
+            &format!("static main = fn(p: isize.&raw, n: isize) {{ p.* = 2; {next}; }};"),
+            "Wrap in `unsafe { }`",
+        );
+        assert!(
+            fixed.contains(&format!("{{ unsafe {{ p.* = 2; }}; {next}; }}")),
+            "fixed: {fixed}"
+        );
+        assert_eq!(render_diagnostics(&fixed), "", "fixed: {fixed}");
+    }
+    // Any other next statement needs no `;`.
+    let fixed = apply_fix(
+        "static main = fn(p: isize.&raw, n: isize) { p.* = 2; let m = n; };",
+        "Wrap in `unsafe { }`",
+    );
+    assert!(
+        fixed.contains("{ unsafe { p.* = 2; } let m = n; }"),
+        "fixed: {fixed}"
+    );
+    check_diagnostics(&fixed, expect![[r#""#]]);
+}
+
+/// The wrap follows the place through every spelling of it, so the block
+/// never copies a value out of a place it should have left whole.
+#[test]
+fn the_unsafe_wrap_keeps_a_place_whole() {
+    let cases = [
+        // An index base.
+        (
+            "static main = fn(p: [usize; 2].&raw) -> usize { p.*[0] + 1 };",
+            "{ unsafe { p.*[0] } + 1 }",
+        ),
+        // An assigned index place wraps its statement.
+        (
+            "static main = fn(p: [usize; 2].&raw) { p.*[0] = 1; };",
+            "{ unsafe { p.*[0] = 1; } }",
+        ),
+        // Parentheses are part of the place.
+        (
+            "static main = fn(p: struct { a: usize }.&raw) -> usize { (p.*).a + 1 };",
+            "{ unsafe { (p.*).a } + 1 }",
+        ),
+        // A raw borrow of a field points into the place, not at a copy.
+        (
+            "static main = fn(p: struct { a: usize }.&raw) -> usize.&raw { p.*.a.&raw };",
+            "{ unsafe { p.*.a.&raw } }",
+        ),
+        // A deref of a deref is one place.
+        (
+            "static main = fn(p: usize.&raw.&raw) -> usize { p.*.* };",
+            "{ unsafe { p.*.* } }",
+        ),
+    ];
+    for (source, wrapped) in cases {
+        let fixed = apply_fix_among(source, "Wrap in `unsafe { }`");
+        assert!(fixed.contains(wrapped), "fixed: {fixed}");
+        assert_eq!(render_diagnostics(&fixed), "", "fixed: {fixed}");
+    }
+}
+
+/// Every error on one place carries the same wrap, whichever deref it is.
+#[test]
+fn every_deref_on_a_place_offers_the_same_wrap() {
+    let source = "static main = fn(p: usize.&raw.&raw) -> usize { p.*.* };";
+    let fixes = fixes_of(source);
+    assert_eq!(fixes.len(), 2, "{fixes:?}");
+    assert_eq!(fixes[0].edits, fixes[1].edits);
+    let fixed = apply_fix_among(source, "Wrap in `unsafe { }`");
+    assert!(fixed.contains("{ unsafe { p.*.* } }"), "fixed: {fixed}");
+    check_diagnostics(&fixed, expect![[r#""#]]);
+}
+
+/// A dot-call on the place keeps it whole too.
+#[test]
+fn the_unsafe_wrap_keeps_a_called_place_whole() {
+    let cases = [(
+        r#"
+type S = struct { a: usize } with {
+    impl Self { get = fn(s: Self) -> usize { let S(struct { a }) = s; a }; }
+};
+static main = fn(p: S.&raw) -> usize { p.*.get() + 1 };
+"#,
+        "unsafe { p.*.get() } + 1",
+    )];
+    for (source, wrapped) in cases {
+        let fixed = apply_fix(source, "Wrap in `unsafe { }`");
+        assert!(fixed.contains(wrapped), "fixed: {fixed}");
+        assert_eq!(render_diagnostics(&fixed), "", "fixed: {fixed}");
+    }
+}
+
+/// An index operand or a right-hand side would ride along inside the
+/// block; one holding an unsafe operation of its own gets no wrap from the
+/// place's error, only from its own.
+#[test]
+fn the_unsafe_wrap_never_vouches_for_another_operation() {
+    for (source, wrapped) in [
+        (
+            "static main = fn(p: [usize; 2].&raw, q: usize.&raw) -> usize { p.*[q.*] };",
+            "p.*[unsafe { q.* }]",
+        ),
+        (
+            "static main = fn(p: usize.&raw, q: usize.&raw) { p.* = q.*; };",
+            "p.* = unsafe { q.* };",
+        ),
+        (
+            r#"
+type S = struct { a: usize } with {
+    impl Self { add = fn(s: Self, n: usize) -> usize { n }; }
+};
+static main = fn(p: S.&raw, q: usize.&raw) -> usize { p.*.add(q.*) };
+"#,
+            "p.*.add(unsafe { q.* })",
+        ),
+    ] {
+        // Two errors, one fix: the inner operation's own.
+        assert_eq!(fixes_of(source).len(), 1, "{:?}", fixes_of(source));
+        let fixed = apply_fix_among(source, "Wrap in `unsafe { }`");
+        assert!(fixed.contains(wrapped), "fixed: {fixed}");
+    }
+    // An unsafe call through the place is an operation of its own: the
+    // deref's error does not vouch for it, the call's own fix does.
+    let source = r#"
+type H = struct { go: unsafe fn(usize) -> usize };
+static main = fn(h: H.&raw) -> usize { h.*.go(1) };
+"#;
+    check_diagnostics(
+        source,
+        expect![[r#"
+        91..94: dereferencing a raw pointer requires an `unsafe { ... }` block
+        91..100: calling a value of `unsafe fn` type requires an `unsafe { ... }` block
+    "#]],
+    );
+    assert_eq!(fixes_of(source).len(), 1, "{:?}", fixes_of(source));
+    let fixed = apply_fix_among(source, "Wrap in `unsafe { }`");
+    assert!(fixed.contains("{ unsafe { h.*.go(1) } }"), "fixed: {fixed}");
+    check_diagnostics(&fixed, expect![[r#""#]]);
+}
+
+/// The wrap of a place ends at a call: a deref of the call's result is
+/// another operation, and a call argument is wrapped alone.
+#[test]
+fn the_unsafe_wrap_ends_at_a_call() {
+    // The deref of the call's result keeps its own error.
+    let source = r#"
+type H = struct { ptr: fn() -> usize.&raw };
+static main = fn(h: H.&raw) -> usize { h.*.ptr().* };
+"#;
+    assert_eq!(fixes_of(source).len(), 1, "{:?}", fixes_of(source));
+    let fixed = apply_fix_among(source, "Wrap in `unsafe { }`");
+    assert!(
+        fixed.contains("{ unsafe { h.*.ptr() }.* }"),
+        "fixed: {fixed}"
+    );
+    let fixed = apply_fix_among(&fixed, "Wrap in `unsafe { }`");
+    assert!(
+        fixed.contains("{ unsafe { unsafe { h.*.ptr() }.* } }"),
+        "fixed: {fixed}"
+    );
+    check_diagnostics(&fixed, expect![[r#""#]]);
+    // An unsafe call's own wrap covers its callee place however it is
+    // written, as for the dot-call `h.*.go(1)`.
+    let source = r#"
+type H = struct { go: unsafe fn(usize) -> usize };
+static main = fn(h: H.&raw) -> usize { (h.*.go)(1) };
+"#;
+    let fixed = fixes_of(source)
+        .into_iter()
+        .map(|fix| apply_edits(source, fix.edits))
+        .find(|fixed| fixed.contains("{ unsafe { (h.*.go)(1) } }"))
+        .expect("the call's own wrap");
+    check_diagnostics(&fixed, expect![[r#""#]]);
+    // A plain call argument wraps alone.
+    let fixed = apply_fix(
+        "static f = fn(n: usize) -> usize { n }; static main = fn(p: usize.&raw) -> usize { f(p.*) };",
+        "Wrap in `unsafe { }`",
+    );
+    assert!(fixed.contains("f(unsafe { p.* })"), "fixed: {fixed}");
+    check_diagnostics(&fixed, expect![[r#""#]]);
+}
+
+#[test]
 fn deref_inside_unsafe_is_clean() {
     check_diagnostics(
         "static main = fn() -> usize { let mut x = 1; let p = x.&raw; unsafe { p.* } };",
