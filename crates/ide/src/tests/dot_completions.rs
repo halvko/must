@@ -8,25 +8,6 @@ fn is_refused(item: &crate::CompletionItem) -> bool {
         .starts_with(&crate::completions::TYPE_TIER_REFUSED.to_string())
 }
 
-/// Applies the `label` completion's edit to the fixture, its snippet
-/// spelling when it has one, and renders the line the cursor was on plus
-/// the item's filter text.
-fn check_completion_applied(fixture_text: &str, label: &str, expect: expect_test::Expect) {
-    let (analysis, file, pos) = fixture(fixture_text);
-    let items = analysis.completions(pos);
-    let item = items
-        .iter()
-        .find(|c| c.label == label)
-        .unwrap_or_else(|| panic!("no completion labeled {label:?}: {items:?}"));
-    expect.assert_eq(&format!(
-        r#"{}
-filter: {}
-"#,
-        applied_line(&analysis, file, item),
-        item.filter_text
-    ));
-}
-
 const BORROWED_MEMBER_FIXTURE: &str = r#"
 type Counter = struct { n: usize } with {
     impl Self {

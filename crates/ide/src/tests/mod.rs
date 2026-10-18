@@ -59,6 +59,25 @@ fn check_completions_head(fixture_text: &str, rows: usize, expect: expect_test::
     expect.assert_eq(&rendered);
 }
 
+/// Applies the `label` completion's edit to the fixture, its snippet
+/// spelling when it has one, and renders the line the cursor was on plus
+/// the item's filter text.
+fn check_completion_applied(fixture_text: &str, label: &str, expect: expect_test::Expect) {
+    let (analysis, file, pos) = fixture(fixture_text);
+    let items = analysis.completions(pos);
+    let item = items
+        .iter()
+        .find(|c| c.label == label)
+        .unwrap_or_else(|| panic!("no completion labeled {label:?}: {items:?}"));
+    expect.assert_eq(&format!(
+        r#"{}
+filter: {}
+"#,
+        applied_line(&analysis, file, item),
+        item.filter_text
+    ));
+}
+
 fn check_no_completion(fixture_text: &str, label: &str) {
     let (analysis, _file, pos) = fixture(fixture_text);
     assert!(
