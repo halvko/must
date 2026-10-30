@@ -776,6 +776,12 @@ pub(crate) fn binders_match(
         if r.forget != m.forget {
             return Err(BinderMismatch::Shape);
         }
+        // TODO(#223): compare the fn bounds themselves. Only
+        // presence is compared, so a requirement's refused fn bound is not
+        // also reported as a binder mismatch.
+        if r.fn_bound.is_some() != m.fn_bound.is_some() {
+            return Err(BinderMismatch::Shape);
+        }
         // Each binder's bounds name traits in the file that declares it, and
         // compare in written order: the order of the dictionaries
         // [`bound_slots`] passes, which the caller pushes by the requirement
@@ -806,8 +812,8 @@ pub(crate) fn binders_match(
 
 /// Why [`binders_match`] refused a member's binder.
 pub(crate) enum BinderMismatch {
-    /// Arity, a param's kind, its `forget` capability or its outlives
-    /// bounds differ.
+    /// Arity, a param's kind, its `forget` capability, whether it has a fn
+    /// bound, or its outlives bounds differ.
     Shape,
     /// One param's trait bounds differ: the traits each side's bounds
     /// resolve to, in the order compared.

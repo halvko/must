@@ -547,13 +547,14 @@ fn type_decl_binder_bounds_reserved() {
 
 #[test]
 fn bound_shape_rules() {
-    // A turbofished bound reserves (generic traits); a non-path bound is
-    // rejected outright.
+    // A turbofished bound reserves (generic traits); a bound that is
+    // neither a trait name nor `Fn(..)` is rejected outright, and a fn
+    // type gets the message naming the bound it was meant as.
     check(
-        "static f = fn::<T: Alloc::<usize>, U: fn() -> usize>(x: T) -> usize { 1 };",
+        "static f = fn::<T: Alloc::<usize>, U: [usize; 2], V: fn() -> usize>(x: T) -> usize { 1 };",
         expect![[r#"
-            SOURCE_FILE@0..74
-              STATIC_ITEM@0..74
+            SOURCE_FILE@0..89
+              STATIC_ITEM@0..89
                 ITEM_HEAD@0..6
                   STATIC_KW@0..6 "static"
                 WHITESPACE@6..7 " "
@@ -562,9 +563,9 @@ fn bound_shape_rules() {
                 WHITESPACE@8..9 " "
                 EQ@9..10 "="
                 WHITESPACE@10..11 " "
-                FN_LITERAL@11..73
+                FN_LITERAL@11..88
                   FN_KW@11..13 "fn"
-                  GENERIC_PARAM_LIST@13..52
+                  GENERIC_PARAM_LIST@13..67
                     COLON2@13..15 "::"
                     L_ANGLE@15..16 "<"
                     TYPE_PARAM@16..33
@@ -585,54 +586,73 @@ fn bound_shape_rules() {
                           R_ANGLE@32..33 ">"
                     COMMA@33..34 ","
                     WHITESPACE@34..35 " "
-                    TYPE_PARAM@35..51
+                    TYPE_PARAM@35..48
                       NAME@35..36
                         IDENT@35..36 "U"
                       COLON@36..37 ":"
                       WHITESPACE@37..38 " "
-                      FN_TYPE@38..51
-                        FN_KW@38..40 "fn"
-                        PARAM_LIST@40..42
-                          L_PAREN@40..41 "("
-                          R_PAREN@41..42 ")"
-                        WHITESPACE@42..43 " "
-                        RET_TYPE@43..51
-                          THIN_ARROW@43..45 "->"
-                          WHITESPACE@45..46 " "
-                          PATH_TYPE@46..51
-                            NAME_REF@46..51
-                              IDENT@46..51 "usize"
-                    R_ANGLE@51..52 ">"
-                  PARAM_LIST@52..58
-                    L_PAREN@52..53 "("
-                    PARAM@53..57
-                      BIND_PAT@53..54
-                        NAME@53..54
-                          IDENT@53..54 "x"
-                      COLON@54..55 ":"
-                      WHITESPACE@55..56 " "
-                      PATH_TYPE@56..57
-                        NAME_REF@56..57
-                          IDENT@56..57 "T"
-                    R_PAREN@57..58 ")"
-                  WHITESPACE@58..59 " "
-                  RET_TYPE@59..67
-                    THIN_ARROW@59..61 "->"
-                    WHITESPACE@61..62 " "
-                    PATH_TYPE@62..67
-                      NAME_REF@62..67
-                        IDENT@62..67 "usize"
-                  WHITESPACE@67..68 " "
-                  BLOCK_EXPR@68..73
-                    L_BRACE@68..69 "{"
-                    WHITESPACE@69..70 " "
-                    LITERAL@70..71
-                      INT_NUMBER@70..71 "1"
-                    WHITESPACE@71..72 " "
-                    R_BRACE@72..73 "}"
-                SEMICOLON@73..74 ";"
+                      ARRAY_TYPE@38..48
+                        L_BRACKET@38..39 "["
+                        PATH_TYPE@39..44
+                          NAME_REF@39..44
+                            IDENT@39..44 "usize"
+                        SEMICOLON@44..45 ";"
+                        WHITESPACE@45..46 " "
+                        CONST_ARG@46..47
+                          LITERAL@46..47
+                            INT_NUMBER@46..47 "2"
+                        R_BRACKET@47..48 "]"
+                    COMMA@48..49 ","
+                    WHITESPACE@49..50 " "
+                    TYPE_PARAM@50..66
+                      NAME@50..51
+                        IDENT@50..51 "V"
+                      COLON@51..52 ":"
+                      WHITESPACE@52..53 " "
+                      FN_TYPE@53..66
+                        FN_KW@53..55 "fn"
+                        PARAM_LIST@55..57
+                          L_PAREN@55..56 "("
+                          R_PAREN@56..57 ")"
+                        WHITESPACE@57..58 " "
+                        RET_TYPE@58..66
+                          THIN_ARROW@58..60 "->"
+                          WHITESPACE@60..61 " "
+                          PATH_TYPE@61..66
+                            NAME_REF@61..66
+                              IDENT@61..66 "usize"
+                    R_ANGLE@66..67 ">"
+                  PARAM_LIST@67..73
+                    L_PAREN@67..68 "("
+                    PARAM@68..72
+                      BIND_PAT@68..69
+                        NAME@68..69
+                          IDENT@68..69 "x"
+                      COLON@69..70 ":"
+                      WHITESPACE@70..71 " "
+                      PATH_TYPE@71..72
+                        NAME_REF@71..72
+                          IDENT@71..72 "T"
+                    R_PAREN@72..73 ")"
+                  WHITESPACE@73..74 " "
+                  RET_TYPE@74..82
+                    THIN_ARROW@74..76 "->"
+                    WHITESPACE@76..77 " "
+                    PATH_TYPE@77..82
+                      NAME_REF@77..82
+                        IDENT@77..82 "usize"
+                  WHITESPACE@82..83 " "
+                  BLOCK_EXPR@83..88
+                    L_BRACE@83..84 "{"
+                    WHITESPACE@84..85 " "
+                    LITERAL@85..86
+                      INT_NUMBER@85..86 "1"
+                    WHITESPACE@86..87 " "
+                    R_BRACE@87..88 "}"
+                SEMICOLON@88..89 ";"
             error 19..33: generic traits are not supported yet; a bound is a bare trait name
-            error 38..51: only a trait name can be a bound
+            error 38..48: only a trait name or `Fn(..) -> ..` can be a bound
+            error 53..66: a fn type is not a bound: the fn bound is written `Fn(..) -> ..`
         "#]],
     );
 }
