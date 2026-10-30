@@ -105,6 +105,16 @@ pub enum Cause {
         /// The argument's position in the MEMBER's own list.
         index: u32,
     },
+    /// Axiom: a callee's fn bound (`F: Fn(usize) -> usize`, #223) requires
+    /// the type of what is passed for its parameter.
+    FnBound {
+        /// The call, for a dot-call; the callee's mention otherwise.
+        site: ExprId,
+        /// The callee's mention: a path, or a dot-call's callee.
+        callee: ExprId,
+        /// The BINDER index of the fn-bounded parameter.
+        param: u32,
+    },
     /// Conclusion: this sibling branch of a join produced the type.
     Branch(ExprId),
     /// Conclusion: in an equality, the first operand's type is what the
@@ -249,6 +259,22 @@ pub(crate) struct Constraints {
     /// The variables [`Self::leave_errors_unbound`] left unbound because
     /// they met an error.
     left_unbound: Vec<TyVar>,
+    /// The fn bounds whose instantiation is not checked yet.
+    pub(crate) fn_bounds: Vec<PendingFnBound>,
+}
+
+/// A fn bound (#223) waiting for its instantiation to be known.
+#[derive(Debug)]
+pub(crate) struct PendingFnBound {
+    /// Where a mismatch squiggles: the argument passed for the bounded
+    /// parameter, else the call.
+    pub blame: ExprId,
+    /// The bounded parameter's instantiation.
+    pub var: Ty,
+    /// The bound's fn type, instantiated.
+    pub bound: Ty,
+    /// The [`Cause::FnBound`] a mismatch cites.
+    pub cause: Cause,
 }
 
 /// An inserted reborrow: where, the child's region, and whether it reads
@@ -1070,12 +1096,42 @@ impl Constraints {
         diagnostics
     }
 
+    /// Bind an undecided join's result to the fn bound waiting on it, as an
+    /// annotation would, when every leaf is known not to be a type
+    /// parameter: a parameter meets the bound by its own bound, not by
+    /// being the fn type.
+    fn bind_to_fn_bound(&mut self, join: &Join, table: &mut InPlaceUnificationTable<TyVar>) {
+        let Ty::Infer(result) = resolve_shallow(table, &join.result) else {
+            return;
+        };
+        let Some((bound, cause)) = self
+            .fn_bounds
+            .iter()
+            .find(|pending| {
+                matches!(resolve_shallow(table, &pending.var), Ty::Infer(var) if table.unioned(var, result))
+            })
+            .map(|pending| (pending.bound.clone(), pending.cause))
+        else {
+            return;
+        };
+        let decidable = join.witnesses.iter().all(|witness| {
+            !matches!(
+                resolve_shallow(table, &witness.ty),
+                Ty::Param(_) | Ty::Infer(_)
+            )
+        });
+        if decidable {
+            self.adopt(table, &join.result, &bound, Some(cause));
+        }
+    }
+
     fn solve_join(
         &mut self,
         join: &Join,
         table: &mut InPlaceUnificationTable<TyVar>,
         diagnostics: &mut Vec<InferenceDiagnostic>,
     ) {
+        self.bind_to_fn_bound(join, table);
         // The type every witness must have, and what decided it (the
         // causes explaining why are composed only when a witness disagrees).
         let (expected, basis) = match resolve_fully(table, &join.result) {

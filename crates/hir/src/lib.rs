@@ -1314,6 +1314,43 @@ pub fn file_diagnostics(db: &dyn Db, file: SourceFile) -> Vec<Diagnostic> {
                                     ),
                                 }]
                             }
+                            // The callee whose fn bound the argument must
+                            // satisfy, with the bound spelled as written.
+                            Cause::FnBound {
+                                site,
+                                callee,
+                                param,
+                            } => {
+                                let Some(callee_node) = ast_for_expr(*callee) else {
+                                    return Vec::new();
+                                };
+                                // A dot-call's callee spans its receiver:
+                                // point at the member's name.
+                                let range = ast::FieldExpr::cast(callee_node.clone())
+                                    .and_then(|field| field.name_ref())
+                                    .map(|name| name.syntax().text_range())
+                                    .unwrap_or_else(|| callee_node.text_range());
+                                let target = infer::infer(db, item).instantiated_item(
+                                    body,
+                                    resolutions,
+                                    *site,
+                                    *callee,
+                                );
+                                let Some((loc, bound)) = target.and_then(|loc| {
+                                    let bound = ty::fn_bound_text(db, loc.to_id(db), *param)?;
+                                    Some((loc, bound))
+                                }) else {
+                                    return Vec::new();
+                                };
+                                vec![RelatedInfo {
+                                    file,
+                                    range,
+                                    message: format!(
+                                        "required by the bound `{bound}` on `{}`",
+                                        loc.display_name()
+                                    ),
+                                }]
+                            }
                             // The MEMBER's own list. Deliberately NOT folded
                             // into the arm above: that one reads the OWNER's
                             // list off the same node, so a shared arm would
@@ -3796,7 +3833,26 @@ fn trait_definition_diagnostics(db: &dyn Db, file: SourceFile, diagnostics: &mut
             // `requires::<...>`) carry their own reservations.
             continue;
         }
+        let mut fn_bounds = 0;
         for bound in type_param.bounds() {
+            if let ast::Type::FnBound(fn_bound) = &bound {
+                if !fn_bound.is_fn() {
+                    continue; // validation refuses every other name
+                }
+                fn_bounds += 1;
+                // TODO(#223): a requirement's fn bound needs its
+                // call sites to relate the instantiation to it.
+                let refusal = if owner_kind.is_some_and(ast::FnType::can_cast) {
+                    Some(simple_error(
+                        bound.syntax().text_range(),
+                        "a fn bound on a requirement's parameter is not supported yet".to_owned(),
+                    ))
+                } else {
+                    fn_bound_refusal(fn_bound, fn_bounds)
+                };
+                diagnostics.extend(refusal);
+                continue;
+            }
             let ast::Type::PathType(path) = &bound else {
                 continue; // validation's shape errors cover it
             };
@@ -3807,6 +3863,9 @@ fn trait_definition_diagnostics(db: &dyn Db, file: SourceFile, diagnostics: &mut
                 continue;
             };
             let name = name_ref.text();
+            if name == syntax::FN_BOUND_NAME {
+                continue; // validation asks for the parameter list
+            }
             // A CAPABILITY in the bounds slot is not a trait lookup at all:
             // the vocabulary is the language's (`syntax::CAPABILITIES`), so
             // no file can declare its way into or out of one, and no scope
@@ -4225,9 +4284,15 @@ fn type_param_binding(path_type: &ast::PathType, name: &str) -> TypeParamBinding
     // the list (if the path is inside one) strictly before that literal.
     let mut inside_binder = true;
     let mut passed_a_binder_list = false;
+    // A type param's fn bound (`F: Fn(T) -> U`, #223) may name its
+    // binder's other params; only a const param's TYPE may not.
+    let mut passed_a_const_param = false;
     for ancestor in path_type.syntax().ancestors() {
         if ast::GenericParamList::can_cast(ancestor.kind()) {
             passed_a_binder_list = true;
+        }
+        if ast::ConstParam::can_cast(ancestor.kind()) {
+            passed_a_const_param = true;
         }
         // A binder can sit on a fn literal or (for type declarations) on a
         // `struct`/`enum` literal — all three are climbed the same way. A
@@ -4291,7 +4356,7 @@ fn type_param_binding(path_type: &ast::PathType, name: &str) -> TypeParamBinding
                 ast::GenericParam::RegionParam(_) | ast::GenericParam::ConstParam(_) => false,
             });
         if declares {
-            return if inside_binder && passed_a_binder_list {
+            return if inside_binder && passed_a_binder_list && passed_a_const_param {
                 TypeParamBinding::InOwnBinder
             } else {
                 TypeParamBinding::Bound
@@ -5365,4 +5430,57 @@ fn region_param_on_type_declaration(node: &syntax::SyntaxNode) -> bool {
             _ => None,
         })
         .unwrap_or(false)
+}
+
+/// Why a fn bound (`F: Fn(usize) -> ()`, #223) is refused, if it is.
+/// `nth` counts the fn bounds on its parameter so far, this one included.
+fn fn_bound_refusal(fn_bound: &ast::FnBound, nth: usize) -> Option<Diagnostic> {
+    let range = fn_bound.syntax().text_range();
+    if nth > 1 {
+        return Some(simple_error(
+            range,
+            "a parameter takes at most one fn bound: a value is called one way".to_owned(),
+        ));
+    }
+    // An omitted return is not inferred: `-> ()` is written, like every
+    // other type in the bound.
+    if fn_bound.ret_type().is_none() {
+        let params_end = fn_bound
+            .syntax()
+            .children()
+            .find(|node| ast::ParamList::can_cast(node.kind()))
+            .map(|list| list.text_range().end());
+        return Some(Diagnostic {
+            fix: params_end.map(|end| syntax::Fix {
+                label: "Write `-> ()`".to_owned(),
+                new_files: Vec::new(),
+                edits: vec![syntax::TextEdit {
+                    range: TextRange::empty(end),
+                    insert: " -> ()".to_owned(),
+                }],
+            }),
+            ..simple_error(
+                range,
+                "a fn bound writes its return type: `-> ()` for none".to_owned(),
+            )
+        });
+    }
+    // TODO(#144): a hole in a bound waits for generic signatures
+    // with holes, which fill it from the body.
+    if !TypeRef::from_ast(ast::Type::FnBound(fn_bound.clone())).is_fully_typed() {
+        return Some(simple_error(
+            range,
+            "a fn bound writes every type: a hole in a bound is not supported yet".to_owned(),
+        ));
+    }
+    // TODO(#223): a borrow in a fn bound needs the call site's
+    // region substitution carried into the bound.
+    let mut nodes = fn_bound.syntax().descendants();
+    if nodes.any(|node| ast::BorrowType::can_cast(node.kind())) {
+        return Some(simple_error(
+            range,
+            "a fn bound that mentions a borrow is not supported yet".to_owned(),
+        ));
+    }
+    None
 }

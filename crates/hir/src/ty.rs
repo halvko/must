@@ -1499,6 +1499,44 @@ enum Spelling<'a> {
     Source(&'a dyn Db, SourceFile),
 }
 
+/// The fn bound of `item`'s binder param `index` as it is declared:
+/// `F: Fn(T) -> U`.
+pub(crate) fn fn_bound_text(db: &dyn Db, item: ItemId<'_>, index: u32) -> Option<String> {
+    let Ty::Fn(bound) = param_fn_bound(db, item, index)? else {
+        return None;
+    };
+    let name = &crate::item_data(db, item)
+        .as_ref()?
+        .generics
+        .get(index as usize)?
+        .name;
+    let bound = spell_fn(
+        &bound,
+        syntax::FN_BOUND_NAME,
+        Some(&bound.ret),
+        Spelling::Display,
+    );
+    Some(format!("{name}: {bound}"))
+}
+
+/// A fn type or fn bound, led by `keyword`; `ret` is `None` to leave the
+/// return type out.
+fn spell_fn(f: &FnTy, keyword: &str, ret: Option<&Ty>, how: Spelling<'_>) -> String {
+    let params = f
+        .params
+        .iter()
+        .map(|param| spell(param, how))
+        .collect::<Vec<_>>()
+        .join(", ");
+    // The marker LEADS, exactly where it is written: a mismatch between
+    // the two fn types has to read as the one-token difference it is.
+    let marker = if f.unsafe_to_call() { "unsafe " } else { "" };
+    let ret = ret
+        .map(|ret| format!(" -> {}", spell(ret, how)))
+        .unwrap_or_default();
+    format!("{marker}{keyword}({params}){ret}")
+}
+
 /// The one printer of types. The source spelling writes a `_` for what
 /// source can't say (`{number}`, `{error}`, a region, a name `file`
 /// resolves elsewhere, a postfix after an fn type) and spells out `-> ()`.
@@ -1528,20 +1566,8 @@ fn spell(ty: &Ty, how: Spelling<'_>) -> String {
         Ty::Bool => by_name("bool"),
         Ty::Char => by_name("char"),
         Ty::Fn(f) => {
-            let params = f
-                .params
-                .iter()
-                .map(|param| spell(param, how))
-                .collect::<Vec<_>>()
-                .join(", ");
-            // The marker LEADS, exactly where it is written: a mismatch
-            // between the two fn types has to read as the one-token
-            // difference it is.
-            let marker = if f.unsafe_to_call() { "unsafe " } else { "" };
-            match &f.ret {
-                Ty::Unit if source.is_none() => format!("{marker}fn({params})"),
-                ret => format!("{marker}fn({params}) -> {}", spell(ret, how)),
-            }
+            let ret = (source.is_some() || f.ret != Ty::Unit).then_some(&f.ret);
+            spell_fn(f, "fn", ret, how)
         }
         Ty::RawPtr { pointee } => {
             if source.is_some() && !spells_before_postfix(pointee) {
@@ -1878,6 +1904,20 @@ pub(crate) fn lower_decl_ty(db: &dyn Db, file: SourceFile, type_ref: &TypeRef) -
     let mut table = InPlaceUnificationTable::new();
     let ty = lower_type_ref_in(db, file, type_ref, &mut table, &ParamScope::default());
     if ty.contains_infer() { Ty::Error } else { ty }
+}
+
+/// The FN BOUND of `item`'s type parameter `index` (`F: Fn(usize) -> ()`,
+/// #223), lowered under the item's own binder: the type a value of `F` is
+/// called as. `None` without one. A bound with a hole lowers to `{error}`;
+/// the bound carries the diagnostic.
+#[salsa::tracked]
+pub(crate) fn param_fn_bound<'db>(db: &'db dyn Db, item: ItemId<'db>, index: u32) -> Option<Ty> {
+    let data = crate::item_data(db, item).as_ref()?;
+    let bound = data.generics.get(index as usize)?.fn_bound.as_ref()?;
+    let scope = generic_param_scope(db, item, &data.generics);
+    let mut table = InPlaceUnificationTable::new();
+    let ty = lower_type_ref_in(db, item.file(db), bound, &mut table, &scope);
+    Some(if ty.contains_infer() { Ty::Error } else { ty })
 }
 
 /// The self-type of a MEMBER item: the OWNING type declaration at its full

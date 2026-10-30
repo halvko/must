@@ -9,6 +9,7 @@ mod destructuring;
 mod export_items;
 mod expressions;
 mod extern_items;
+mod fn_bounds;
 mod generics;
 mod imports;
 mod lexer;
