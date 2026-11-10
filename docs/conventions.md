@@ -64,6 +64,14 @@ here; they live in `docs/design/`.
   message: a program that reports an error runs until it reaches the
   broken code. A new check is not done until `mir`'s `every_error_traps`
   test passes with its program in the corpus.
+- A diagnostic whose message names the edit that fixes it ("write
+  `.*`", "add `..`") carries that edit as its quick fix, and a test
+  applies it. The fix is owed even where the edited program then
+  reports the next error. It may be left out where no one edit is
+  clearly the fix, for example when the user picks between edits, the
+  edit has a part the user fills in (`Enum::…`), it must also change a
+  declaration elsewhere (a trait requirement the binder must match), or
+  an `unsafe` wrap would also cover another unsafe operation.
 
 ## Fast path
 
