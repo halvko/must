@@ -44,7 +44,7 @@ impl NameInFile {
 /// The name `decl` goes by in `file`: its own name when that resolves to
 /// it there, else a name it was imported under (`use shapes::Point as
 /// P`). None when `file` cannot name it.
-fn name_in_file(db: &dyn Db, file: SourceFile, decl: &ItemLoc) -> Option<String> {
+pub(crate) fn name_in_file(db: &dyn Db, file: SourceFile, decl: &ItemLoc) -> Option<String> {
     let scope = file_scope(db, file);
     let names_decl = |resolution: &Resolution| match resolution {
         Resolution::Item(loc) | Resolution::TypeItem(loc) | Resolution::TraitItem(loc) => {
