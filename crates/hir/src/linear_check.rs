@@ -289,19 +289,21 @@ impl CheckCtx<'_> {
                     self.check_wildcard(pat, &ty);
                 }
             }
-            PatData::Record { fields, rest: true } => {
+            PatData::Record { fields, rest } => {
+                let (fields, rest) = (fields.clone(), *rest);
+                for field in &fields {
+                    self.check_skipping_patterns(field.pat);
+                }
+                if !rest {
+                    return;
+                }
                 let Some(ty) = self.infer.type_of_pat.get(pat) else {
                     return;
                 };
-                let record = match ty {
-                    Ty::Record(record) => Some(record.clone()),
-                    Ty::Named(named) => match crate::ty::type_underlying_for(self.db, named) {
-                        Some(Ty::Record(record)) => Some(record),
-                        _ => None,
-                    },
-                    _ => None,
-                };
-                let Some(record) = record else { return };
+                // Inference refuses a record pattern over any other type (a
+                // borrowed record owns no fields), so only `Ty::Record` gets
+                // here.
+                let Ty::Record(record) = ty else { return };
                 for (name, field_ty) in &record.fields {
                     if fields.iter().any(|f| &f.field == name) {
                         continue;
@@ -316,7 +318,7 @@ impl CheckCtx<'_> {
                 }
             }
             _ => {
-                for &sub in self.body.children(pat) {
+                for sub in self.body.children(pat) {
                     self.check_skipping_patterns(sub);
                 }
             }

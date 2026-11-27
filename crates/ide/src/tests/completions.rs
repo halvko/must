@@ -1887,11 +1887,11 @@ fn completions_record_pattern_non_record_type_offers_no_field_items() {
 }
 
 #[test]
-fn completions_record_pattern_rename_slot_offers_nothing() {
-    // The `as`-rename target (`x as <cursor>`) is a brand-new binding name,
-    // not a field selector — nothing to complete there.
+fn completions_record_pattern_value_slot_does_not_offer_the_field() {
+    // After `x =` comes the field's own pattern, not a field selector, so `x`
+    // is not offered.
     check_no_completion(
-        r#"static f = fn { let struct { x as $0 } = struct { x = 1 }; };"#,
+        r#"static f = fn { let struct { x = $0 } = struct { x = 1 }; };"#,
         "x",
     );
 }

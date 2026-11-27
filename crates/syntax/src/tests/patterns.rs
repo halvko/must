@@ -826,3 +826,15 @@ fn a_range_pattern_does_not_parse() {
         "#]],
     );
 }
+
+#[test]
+fn a_record_pattern_field_name_is_an_identifier() {
+    // No field is called `_`: a field is ignored with `name = _`, so `_`
+    // where a field name goes is no field at all.
+    check_errors(
+        "static f = fn (r) { let struct { _, x = _ } = r; };",
+        expect![[r#"
+            33..34: expected a field name
+        "#]],
+    );
+}
