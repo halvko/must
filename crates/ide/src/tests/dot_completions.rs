@@ -59,6 +59,27 @@ trait Ord = requires {
 };
 "#;
 
+/// A `Point` method whose body needs `usize.&` from its `Point.&` parameter
+/// `other` (`max` takes the other side by borrow); `RECEIVER` is replaced
+/// by the argument to `max`.
+const PROJECTION_FIXTURE: &str = r#"
+type Point = struct { x: usize, y: usize } with {
+    impl Self {
+        manhattan_distance = fn::<@a>(other: Self.&::<@a>, self: Self.&::<@a>) -> usize {
+            self.*.x.&.max(RECEIVER).*
+        }
+    }
+};
+type Cmp = enum { Greater, Eq, Less }
+trait Ord = requires {
+    max: fn::<@a>(Self.&::<@a>, Self.&::<@a>) -> Self.&::<@a>;
+} with {
+    impl usize {
+        max = fn::<@a>(other: Self.&::<@a>, self: Self.&::<@a>) -> Self.&::<@a> { self }
+    }
+}
+"#;
+
 /// `analysis`'s text of `file` once the completion labeled `label` at
 /// `pos` is applied, with `argument` at its tab stop.
 fn applied_text(
@@ -105,6 +126,26 @@ fn check_applied_checks_clean(text: &str, label: &str, argument: &str) {
     let (written, errors) = applied_errors(text, label, argument);
     assert!(
         errors.is_empty(),
+        r#"{label:?} in
+{written}
+errors: {errors:?}"#
+    );
+}
+
+/// Applies the dot row labeled `label` and asserts its refusal agrees with
+/// the checker: the row sorts last exactly when the written code has an
+/// error.
+fn check_chain_refusal_matches_checker(text: &str, label: &str, refused: bool) {
+    let (analysis, _file, pos) = fixture(text);
+    let items = analysis.completions(pos);
+    let item = items
+        .iter()
+        .find(|c| c.label == label)
+        .unwrap_or_else(|| panic!("no completion labeled {label:?}: {items:?}"));
+    let (written, errors) = applied_errors(text, label, "");
+    assert_eq!(
+        (is_refused(item), !errors.is_empty()),
+        (refused, refused),
         r#"{label:?} in
 {written}
 errors: {errors:?}"#
@@ -559,7 +600,8 @@ fn a_bound_requirement_sorts_like_an_inherent_member() {
     // A requirement is rendered through the same [`Provenance::Item`] band
     // as an inherent member — not a band of its own — so a bound-directed
     // offer and a field or member candidate interleave by type match, not
-    // by which mechanism produced them.
+    // by which mechanism produced them. Type tier `1`: called, `push`
+    // returns the body's expected `()`.
     assert_eq!(
         completion_sort_text(
             &format!(
@@ -568,7 +610,7 @@ fn a_bound_requirement_sorts_like_an_inherent_member() {
             ),
             "push",
         ),
-        "2_20_push",
+        "1_20_push",
     );
 }
 
@@ -598,17 +640,37 @@ fn multiple_bounds_union_their_requirements_on_the_dot() {
     // first bound that answers. (The rendered order is the list's own
     // ranking, which sorts equally-ranked candidates by name; the
     // enumeration itself walks bound order then declaration order, the
-    // same order resolution walks when it looks for a name.)
+    // same order resolution walks when it looks for a name.) The body
+    // expects `()`, which no requirement returns, so the expectation
+    // leaves the order to the names.
     check_completions(
         r#"
 trait Show = requires { show: fn(Self) -> str; };
 trait Size = requires { size: fn(Self) -> usize; len: fn(Self) -> usize; };
-static f = fn::<T: Show + Size>(t: T) -> str { t.$0 };
+static f = fn::<T: Show + Size>(t: T) -> () { t.$0 };
 "#,
         expect_test::expect![[r#"
             len Function (fn(T) -> usize)
             show Function (fn(T) -> str)
             size Function (fn(T) -> usize)
+        "#]],
+    );
+}
+
+#[test]
+fn a_bare_dot_ranks_requirements_by_the_expectation() {
+    // Before any name is typed, the body's expected `usize` puts the
+    // requirements that return one first.
+    check_completions(
+        r#"
+trait Show = requires { show: fn(Self) -> str; };
+trait Size = requires { size: fn(Self) -> usize; len: fn(Self) -> usize; };
+static f = fn::<T: Show + Size>(t: T) -> usize { t.$0 };
+"#,
+        expect_test::expect![[r#"
+            len Function (fn(T) -> usize)
+            size Function (fn(T) -> usize)
+            show Function (fn(T) -> str)
         "#]],
     );
 }
@@ -957,6 +1019,350 @@ static g = fn::<@a>(x: usize.&::<@a>) -> () { let y = x.$0; };
 }
 
 #[test]
+fn dot_completions_borrow_a_field_through_the_receiver_when_a_borrow_is_expected() {
+    check_completions(
+        &PROJECTION_FIXTURE.replace("RECEIVER", "other.$0"),
+        expect_test::expect![[r#"
+            *.x.& Field (usize.&)
+            *.y.& Field (usize.&)
+            *.x Field (usize)
+            *.y Field (usize)
+            manhattan_distance Function (fn(Point.&::<@a>, Point.&::<@a>) -> usize)
+        "#]],
+    );
+}
+
+#[test]
+fn dot_completions_write_a_field_borrow_chain() {
+    check_completion_applied(
+        &PROJECTION_FIXTURE.replace("RECEIVER", "other.$0"),
+        "*.x.&",
+        expect_test::expect![[r#"
+            self.*.x.&.max(other.*.x.&).*
+            filter: x
+        "#]],
+    );
+}
+
+#[test]
+fn dot_completions_borrow_a_field_chain_replaces_a_typed_prefix() {
+    check_completion_applied(
+        &PROJECTION_FIXTURE.replace("RECEIVER", "other.x$0"),
+        "*.x.&",
+        expect_test::expect![[r#"
+            self.*.x.&.max(other.*.x.&).*
+            filter: x
+        "#]],
+    );
+}
+
+#[test]
+fn dot_completions_rank_fields_by_the_expectation_at_a_bare_dot() {
+    check_completions(
+        r#"
+type Point = struct { x: usize, y: str };
+static f = fn::<@a>(p: Point.&::<@a>) -> str {
+    p.$0
+};
+"#,
+        expect_test::expect![[r#"
+            *.y Field (str)
+            *.x Field (usize)
+        "#]],
+    );
+}
+
+#[test]
+fn dot_completions_borrow_an_owned_receiver_when_a_borrow_of_it_is_expected() {
+    check_completion_applied(
+        r#"
+static g = fn::<@a>(n: usize.&::<@a>) -> usize { n.* };
+static f = fn (n: usize) -> usize { g(n.$0) };
+"#,
+        "&",
+        expect_test::expect![[r#"
+            static f = fn (n: usize) -> usize { g(n.&) };
+            filter: .&
+        "#]],
+    );
+}
+
+#[test]
+fn dot_completions_borrow_a_field_of_an_owned_receiver() {
+    check_completion_applied(
+        r#"
+type Point = struct { x: usize, y: usize };
+static g = fn::<@a>(n: usize.&::<@a>) -> usize { n.* };
+static f = fn (p: Point) -> usize { g(p.$0) };
+"#,
+        "x.&",
+        expect_test::expect![[r#"
+            static f = fn (p: Point) -> usize { g(p.x.&) };
+            filter: x
+        "#]],
+    );
+}
+
+#[test]
+fn dot_completions_deref_to_the_expected_referent() {
+    check_completion_applied(
+        r#"
+static f = fn::<@a, @b>(n: usize.&::<@a>.&::<@b>) -> usize {
+    n.$0
+};
+"#,
+        "*.*",
+        expect_test::expect![[r#"
+            n.*.*
+            filter: *.*
+        "#]],
+    );
+}
+
+#[test]
+fn dot_completions_refuse_reading_a_value_that_cannot_be_copied_out() {
+    const TEXT: &str = r#"
+type Lin = struct { n: usize } only move;
+static f = fn::<@a>(l: T.&::<@a>) -> T { l.$0 };
+"#;
+    check_chain_refusal_matches_checker(&TEXT.replace("T", "Lin"), "*", true);
+    check_chain_refusal_matches_checker(
+        &TEXT.replace("T.", "usize.").replace("-> T", "-> usize"),
+        "*",
+        false,
+    );
+}
+
+#[test]
+fn dot_completions_refuse_reading_a_field_that_cannot_be_copied_out() {
+    // A field read through a borrow is the same read as `l.*`.
+    const TEXT: &str = r#"
+type Lin = struct { n: usize } only move;
+static f = fn::<@a>(p: struct { l: T }.&::<@a>) -> T { p.$0 };
+"#;
+    check_chain_refusal_matches_checker(&TEXT.replace("T", "Lin"), "*.l", true);
+    check_chain_refusal_matches_checker(&TEXT.replace("T", "usize"), "*.l", false);
+}
+
+#[test]
+fn dot_completions_leave_a_field_read_that_misses_the_expectation_unjudged() {
+    // Here `*.l` is a place to continue from (`p.*.l.n`), not a value
+    // copied out, so it sorts as a field, not as refused.
+    const TEXT: &str = r#"
+type Lin = struct { n: usize } only move;
+static f = fn::<@a>(p: struct { l: Lin }.&::<@a>) -> WANT { p.$0 };
+"#;
+    assert!(completion_sort_text(&TEXT.replace("WANT", "usize"), "*.l").starts_with("2_"));
+    assert!(completion_sort_text(&TEXT.replace("WANT", "()"), "*.l").starts_with("2_"));
+}
+
+#[test]
+fn dot_completions_rank_a_fn_field_by_its_result() {
+    // Not a chain that reaches `usize`, but calling it would, like any
+    // `fn` candidate.
+    let text = "static f = fn::<@a>(p: struct { g: fn() -> usize }.&::<@a>) -> usize { p.$0 };";
+    assert!(completion_sort_text(text, "*.g").starts_with("1_"));
+}
+
+#[test]
+fn dot_completions_refuse_a_mut_field_borrow_through_a_shared_borrow() {
+    const TEXT: &str = r#"
+type Point = struct { x: usize };
+static g = fn::<@a>(n: usize.WANT::<@a>) -> () { () };
+static f = fn::<@a>(p: Point.BORROW::<@a>) -> () { g(p.$0) };
+"#;
+    let case = |want: &str, borrow: &str| TEXT.replace("WANT", want).replace("BORROW", borrow);
+    check_chain_refusal_matches_checker(&case("&mut", "&"), "*.x.&mut", true);
+    check_chain_refusal_matches_checker(&case("&mut", "&mut"), "*.x.&mut", false);
+    check_chain_refusal_matches_checker(&case("&", "&"), "*.x.&", false);
+}
+
+#[test]
+fn dot_completions_refuse_a_mut_read_out_through_a_shared_layer() {
+    const TEXT: &str = r#"
+static g = fn::<@a>(n: usize.&mut::<@a>) -> () { () };
+static f = fn::<@a, @b>(n: usize.&mut::<@a>.BORROW::<@b>) -> () { g(n.$0) };
+"#;
+    check_chain_refusal_matches_checker(&TEXT.replace("BORROW", "&"), "*", true);
+    check_chain_refusal_matches_checker(&TEXT.replace("BORROW", "&mut"), "*", false);
+}
+
+#[test]
+fn dot_completions_refuse_a_mut_read_out_under_a_shared_inner_layer() {
+    // Two layers read through: the `&mut` outside does not make up for the
+    // shared one inside.
+    check_chain_refusal_matches_checker(
+        r#"
+static g = fn::<@a>(n: usize.&mut::<@a>) -> () { () };
+static f = fn::<@a, @b, @c>(n: usize.&mut::<@a>.&::<@b>.&mut::<@c>) -> () { g(n.$0) };
+"#,
+        "*.*",
+        true,
+    );
+}
+
+#[test]
+fn dot_completions_read_a_mut_out_where_a_shared_borrow_is_expected() {
+    // The position degrades the `&mut` read out to a `&` (M07), so `*`
+    // meets the expectation, one tier below an exact match.
+    const TEXT: &str = r#"
+static g = fn::<@a>(n: usize.&::<@a>) -> () { () };
+static f = fn::<@a, @b>(n: usize.&mut::<@a>.&mut::<@b>) -> () { g(n.$0) };
+"#;
+    check_chain_refusal_matches_checker(TEXT, "*", false);
+    assert!(completion_sort_text(TEXT, "*").starts_with("1_"));
+}
+
+#[test]
+fn dot_completions_refuse_a_mut_read_out_that_cannot_outlive_its_layers() {
+    // Reading the `&mut` out reborrows it through `@b`, degraded to a `&`
+    // or not, and only `@b: @a` says that lives as long as `@a`.
+    const TEXT: &str = r#"
+static f = fn::<BINDER>(
+    m: usize.&mut::<@a>.&mut::<@b>,
+    p: struct { r: usize.&mut::<@a> }.&mut::<@b>,
+) -> usize.WANT::<@a> {
+    RECEIVER.$0
+};
+"#;
+    for want in ["&mut", "&"] {
+        for (receiver, label) in [("m", "*"), ("p", "*.r"), ("p.*", "r")] {
+            let case = |binder: &str| {
+                (TEXT.replace("BINDER", binder).replace("WANT", want)).replace("RECEIVER", receiver)
+            };
+            check_chain_refusal_matches_checker(&case("@a, @b"), label, true);
+            check_chain_refusal_matches_checker(&case("@a, @b: @a"), label, false);
+        }
+    }
+}
+
+#[test]
+fn dot_completions_bound_a_loan_only_up_to_the_first_shared_layer() {
+    // The borrow under a `.&` is copied out for the `.&`'s whole region, so
+    // only `@c: @a` matters; `@b` beyond it bounds nothing (M07).
+    const TEXT: &str = r#"
+static f = fn::<@a, @b, @c: @a>(PARAM) -> usize.&::<@a> { RECEIVER.$0 };
+"#;
+    for (param, receiver, label) in [
+        ("p: struct { x: usize }.&::<@c>.&mut::<@b>", "p", "*.*.x.&"),
+        ("p: struct { x: usize }.&::<@c>.&mut::<@b>", "p.*", "*.x.&"),
+        ("p: usize.&mut::<@a>.&::<@c>.&mut::<@b>", "p", "*.*"),
+    ] {
+        let text = TEXT.replace("PARAM", param).replace("RECEIVER", receiver);
+        check_chain_refusal_matches_checker(&text, label, false);
+    }
+}
+
+#[test]
+fn dot_completions_judge_a_read_through_the_derefs_the_receiver_wrote() {
+    // `p.*.$0` writes the same `p.*.l` as `p.$0` choosing `*.l`, so it gets
+    // the same verdict.
+    check_chain_refusal_matches_checker(
+        r#"
+type Lin = struct { n: usize } only move;
+static f = fn::<@a>(p: struct { l: Lin }.&::<@a>) -> Lin { p.*.$0 };
+"#,
+        "l",
+        true,
+    );
+    const MUT: &str = r#"
+static g = fn::<@a>(n: usize.&mut::<@a>) -> () { () };
+static f = fn::<@a, @b>(p: struct { c: usize.&mut::<@a> }.BORROW::<@b>) -> () { g(p.*.$0) };
+"#;
+    check_chain_refusal_matches_checker(&MUT.replace("BORROW", "&"), "c", true);
+    check_chain_refusal_matches_checker(&MUT.replace("BORROW", "&mut"), "c", false);
+}
+
+#[test]
+fn dot_completions_refuse_a_shared_borrow_read_out_for_a_longer_region() {
+    // Copying a `&` out keeps its own region, `@c`, which only `@c: @a`
+    // says lives as long as `@a`.
+    const TEXT: &str = r#"
+static f = fn::<BINDER>(p: struct { r: usize.&::<@c> }) -> usize.&::<@a> { p.$0 };
+"#;
+    check_chain_refusal_matches_checker(&TEXT.replace("BINDER", "@a, @c"), "r", true);
+    check_chain_refusal_matches_checker(&TEXT.replace("BINDER", "@a, @c: @a"), "r", false);
+}
+
+#[test]
+fn dot_completions_refuse_a_borrow_minted_through_a_raw_pointer() {
+    const TEXT: &str = r#"
+static g = fn::<@a>(n: WANT.&::<@a>) -> () { () };
+static f = fn (r: struct { x: usize }.&raw) -> () { unsafe { g(r.*.$0) } };
+"#;
+    check_chain_refusal_matches_checker(&TEXT.replace("WANT", "usize"), "x.&", true);
+    check_chain_refusal_matches_checker(&TEXT.replace("WANT", "struct { x: usize }"), "&", true);
+}
+
+#[test]
+fn dot_completions_judge_a_loan_through_a_borrow_behind_a_raw_pointer() {
+    // The loan is bounded by `@b`, the borrow between the raw pointer and
+    // `x`.
+    const TEXT: &str = r#"
+static f = fn::<BINDER>(p: struct { x: usize }.&mut::<@b>.&raw) -> usize.&::<@a> {
+    unsafe { p.*.$0 }
+};
+"#;
+    check_chain_refusal_matches_checker(&TEXT.replace("BINDER", "@a, @b"), "*.x.&", true);
+    check_chain_refusal_matches_checker(&TEXT.replace("BINDER", "@a, @b: @a"), "*.x.&", false);
+}
+
+#[test]
+fn dot_completions_deref_a_field_that_holds_a_borrow() {
+    check_completion_applied(
+        r#"
+static f = fn::<@a, @b>(p: struct { r: usize.&::<@a> }.&::<@b>) -> usize { p.$0 };
+"#,
+        "*.r.*",
+        expect_test::expect![[r#"
+            static f = fn::<@a, @b>(p: struct { r: usize.&::<@a> }.&::<@b>) -> usize { p.*.r.* };
+            filter: r
+        "#]],
+    );
+}
+
+#[test]
+fn dot_completions_refuse_a_borrow_that_cannot_live_as_long_as_the_signature_asks() {
+    // A tail of `usize.&::<@a>` borrows for the caller's `@a`: a borrow of
+    // a parameter can't, nor one through `@b`, which the signature doesn't
+    // say outlives `@a`.
+    check_chain_refusal_matches_checker(
+        "static f = fn::<@a>(n: usize) -> usize.&::<@a> { n.$0 };",
+        "&",
+        true,
+    );
+    check_chain_refusal_matches_checker(
+        r#"
+type Point = struct { x: usize };
+static f = fn::<@a>(p: Point) -> usize.&::<@a> { p.$0 };
+"#,
+        "x.&",
+        true,
+    );
+    const THROUGH: &str = r#"
+type Point = struct { x: usize };
+static f = fn::<BINDER>(p: Point.&::<@b>) -> usize.&::<@a> { p.$0 };
+"#;
+    check_chain_refusal_matches_checker(&THROUGH.replace("BINDER", "@a, @b"), "*.x.&", true);
+    check_chain_refusal_matches_checker(&THROUGH.replace("BINDER", "@a, @b: @a"), "*.x.&", false);
+}
+
+#[test]
+fn dot_completions_offer_no_chain_without_an_expectation() {
+    check_completions(
+        r#"
+type Point = struct { x: usize };
+static f = fn::<@a>(p: Point.&::<@a>) -> () {
+    p.$0;
+};
+"#,
+        expect_test::expect![[r#"
+            *.x Field (usize)
+        "#]],
+    );
+}
+
+#[test]
 fn dot_completions_judge_a_shared_name_per_spelling() {
     // On an owned `x`, `x.ord()` resolves to `Ord2` (value `Self`) and
     // `x.&.ord()` to `Ord` (borrowed `Self`): each spelling has one carrier,
@@ -1178,6 +1584,35 @@ static g = fn::<@a>(x: usize.&::<@a>) -> () { let y = x.$0; };
 "#,
         "ord",
     );
+}
+
+#[test]
+fn dot_completions_refuse_a_mut_read_out_through_a_shared_step() {
+    // `s.*.n.*` reborrows the `&mut` `n` holds, but `n` is read through the
+    // shared `s`.
+    const TEXT: &str = r#"
+static g = fn::<@a>(m: usize.&mut::<@a>) -> () { () };
+static f = fn::<@a, @b, @c>(s: struct { n: usize.&mut::<@a>.&mut::<@b> }.BORROW::<@c>) -> () {
+    g(s.*.n.$0)
+};
+"#;
+    check_chain_refusal_matches_checker(&TEXT.replace("BORROW", "&"), "*", true);
+    check_chain_refusal_matches_checker(&TEXT.replace("BORROW", "&mut"), "*", false);
+}
+
+#[test]
+fn dot_completions_judge_a_receiver_mut_borrow_by_its_binding() {
+    // `n.&mut` borrows the binding itself, so its `mut` decides, not the
+    // borrow layers it holds.
+    const TEXT: &str = r#"
+static g = fn::<@a, @b>(m: usize.LAYER::<@a>.&mut::<@b>) -> () { () };
+static f = fn::<@a>(x: usize.LAYER::<@a>) -> () { let MUTn = x; g(n.$0) };
+"#;
+    let case = |layer: &str, mutable: &str| TEXT.replace("LAYER", layer).replace("MUT", mutable);
+    check_chain_refusal_matches_checker(&case("&mut", ""), "&mut", true);
+    check_chain_refusal_matches_checker(&case("&mut", "mut "), "&mut", false);
+    check_chain_refusal_matches_checker(&case("&", ""), "&mut", true);
+    check_chain_refusal_matches_checker(&case("&", "mut "), "&mut", false);
 }
 
 /// `Ord` lives in `b.must` and has an impl for `a.must`'s `P`, whose own

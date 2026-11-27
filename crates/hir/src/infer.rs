@@ -2392,20 +2392,7 @@ impl InferenceDiagnostic {
 /// raw pointer is never borrowed through, and a deref chain must hold no
 /// shared step ([`InferCtx::shared_step_governing`]).
 pub fn mut_borrow_refused<'db>(db: &'db dyn Db, item: ItemId<'db>, place: ExprId) -> bool {
-    let body = body(db, item);
-    let types = &infer(db, item).type_of_expr;
-    let (root, kind) = body.place_root(place);
-    match kind {
-        PlaceRoot::Name(_) => match resolutions(db, item).get(root) {
-            Some(Resolution::Local(binding)) => !body.bindings[*binding].mutable,
-            Some(Resolution::Item(_)) => true,
-            _ => false,
-        },
-        PlaceRoot::Deref { receiver } if matches!(types.get(receiver), Some(Ty::RawPtr { .. })) => {
-            true
-        }
-        _ => mut_reborrow_refused(db, item, place),
-    }
+    place_derefs_after_inference(db, item, place).borrow_refused(true, &[])
 }
 
 /// Whether the dot receiver at `place` can provide a `&mut`, given
@@ -2419,32 +2406,23 @@ pub fn dot_receiver_exclusive<'db>(
     receiver: &crate::ty::DerefReceiver,
 ) -> bool {
     match receiver.receiver {
-        Ty::Borrow { .. } => receiver.layers_exclusive && !mut_reborrow_refused(db, item, place),
+        Ty::Borrow { .. } => {
+            let derefs = place_derefs_after_inference(db, item, place);
+            receiver.layers_exclusive && derefs.shared_step.is_none()
+        }
         _ => !mut_borrow_refused(db, item, place),
     }
 }
 
-/// Whether a `&mut` reborrow through the borrow `place` is refused because
-/// the place is read through a shared borrow (`s.*.c` with `s: S.&`),
-/// whatever the root's `mut`ness.
-fn mut_reborrow_refused<'db>(db: &'db dyn Db, item: ItemId<'db>, place: ExprId) -> bool {
-    let types = &infer(db, item).type_of_expr;
-    let mut ty_of = |expr| types.get(expr).cloned().unwrap_or(Ty::Error);
-    shared_step(body(db, item), place, &mut ty_of).is_some()
-}
-
-/// [`InferCtx::shared_step_governing`]'s walk, reading each deref's
-/// receiver type through `ty_of`.
-fn shared_step(body: &Body, place: ExprId, ty_of: &mut dyn FnMut(ExprId) -> Ty) -> Option<Ty> {
-    let last = place_borrows(body, place, ty_of).pop()?;
-    (!last.mutable).then_some(last.ty)
-}
-
-/// One borrow a place is reached through: its type, flavor and region.
-struct BorrowStep {
-    ty: Ty,
-    mutable: bool,
-    region: Region,
+/// The borrows a place is read through, from the place outward, up to its
+/// root, a raw pointer or a receiver of no known pointer type.
+#[derive(Debug, Clone)]
+pub(crate) struct PlaceDerefs {
+    /// Each borrow's mutability and region.
+    pub(crate) layers: Vec<(bool, Region)>,
+    /// The first shared borrow's type.
+    pub(crate) shared_step: Option<Ty>,
+    pub(crate) root: DerefRoot,
 }
 
 /// A written `.&`/`.&mut` of `place`, a place behind `.*`, at `region`.
@@ -2455,36 +2433,145 @@ struct PathBound {
     origin: ExprId,
 }
 
-/// The borrows `place` is reached through, innermost first: one per `.*`
-/// of a borrow, going on past a `.&mut` and ending after the first `.&`.
-/// A raw pointer, or an unknown or broken receiver (which carries its own
-/// diagnostic), ends it. Both write permission and lifetime read it (M07).
-fn place_borrows(
-    body: &Body,
-    mut place: ExprId,
-    ty_of: &mut dyn FnMut(ExprId) -> Ty,
-) -> Vec<BorrowStep> {
-    let mut borrows = Vec::new();
-    while let PlaceRoot::Deref { receiver } = body.place_root(place).1 {
-        let ty = ty_of(receiver);
-        let Ty::Borrow {
-            mutable, region, ..
-        } = &ty
-        else {
-            break;
-        };
-        let (mutable, region) = (*mutable, region.clone());
-        borrows.push(BorrowStep {
-            ty,
-            mutable,
-            region,
-        });
-        if !mutable {
-            break;
-        }
-        place = receiver;
+/// What a place's derefs end at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DerefRoot {
+    Local {
+        mutable: bool,
+    },
+    Item,
+    /// A temporary or a value expression.
+    Temporary,
+    /// A deref through a raw pointer.
+    Raw,
+    /// A deref through a receiver of no known pointer type, a name that is
+    /// no storage, or broken source: the read carries its own diagnostic.
+    Unknown,
+}
+
+impl PlaceDerefs {
+    /// The borrows that bound a loan of the place read on through `extra`,
+    /// innermost first ([`bounding_layers`]).
+    pub(crate) fn bounding<'s>(
+        &'s self,
+        extra: &'s [(bool, Region)],
+    ) -> impl Iterator<Item = &'s (bool, Region)> {
+        bounding_layers(extra.iter().rev().chain(&self.layers))
     }
-    borrows
+
+    /// Whether a borrow of the place, `&mut` if `mutable`, read through
+    /// `extra` is refused: any borrow straight through a raw pointer (no
+    /// region bounds it), or a `&mut` through a shared layer or a non-`mut`
+    /// root.
+    pub(crate) fn borrow_refused(&self, mutable: bool, extra: &[(bool, Region)]) -> bool {
+        match (extra, self.layers.as_slice()) {
+            ([], []) => match self.root {
+                DerefRoot::Raw => true,
+                DerefRoot::Local { mutable: false } | DerefRoot::Item => mutable,
+                DerefRoot::Local { mutable: true } | DerefRoot::Temporary | DerefRoot::Unknown => {
+                    false
+                }
+            },
+            _ => mutable && (extra.iter().chain(&self.layers)).any(|(mutable, _)| !mutable),
+        }
+    }
+}
+
+/// The [`PlaceDerefs`] of `place` over the finished inference of `item`.
+pub(crate) fn place_derefs_after_inference<'db>(
+    db: &'db dyn Db,
+    item: ItemId<'db>,
+    place: ExprId,
+) -> PlaceDerefs {
+    let types = &infer(db, item).type_of_expr;
+    let body = body(db, item);
+    let walk = deref_walk(body, place, &mut |expr| {
+        types.get(expr).cloned().unwrap_or(Ty::Error)
+    });
+    let root = match walk.end {
+        WalkEnd::Root(root) => root,
+        WalkEnd::Name(name) => match resolutions(db, item).get(name) {
+            Some(Resolution::Local(binding)) => DerefRoot::Local {
+                mutable: body.bindings[*binding].mutable,
+            },
+            Some(Resolution::Item(_)) => DerefRoot::Item,
+            _ => DerefRoot::Unknown,
+        },
+    };
+    PlaceDerefs {
+        layers: walk.layers,
+        shared_step: walk.shared_step,
+        root,
+    }
+}
+
+/// A [`PlaceDerefs`] before its root name is resolved (`WalkEnd::Name`).
+struct DerefWalk {
+    layers: Vec<(bool, Region)>,
+    shared_step: Option<Ty>,
+    end: WalkEnd,
+}
+
+/// Of `layers`, innermost first, the ones that bound a loan read through
+/// them: past each `.&mut` and up to the first `.&`, since the borrow under
+/// a `.&` can be copied out for that `.&`'s whole region (M07).
+fn bounding_layers<'a>(
+    layers: impl IntoIterator<Item = &'a (bool, Region)>,
+) -> impl Iterator<Item = &'a (bool, Region)> {
+    let mut past_shared = false;
+    layers.into_iter().take_while(move |(mutable, _)| {
+        let keep = !past_shared;
+        past_shared |= !mutable;
+        keep
+    })
+}
+
+/// Where a walk stopped: at a name still to resolve, or at a known root.
+enum WalkEnd {
+    Name(ExprId),
+    Root(DerefRoot),
+}
+
+/// The borrows `place` is read through, reading each deref's receiver type
+/// through `ty_of`. Write permission, lifetime and completion all read it
+/// (M07).
+fn deref_walk(body: &Body, place: ExprId, ty_of: &mut dyn FnMut(ExprId) -> Ty) -> DerefWalk {
+    let mut layers = Vec::new();
+    let mut shared_step = None;
+    let mut place = place;
+    let end = loop {
+        match body.place_root(place) {
+            (_, PlaceRoot::Deref { receiver }) => match ty_of(receiver) {
+                Ty::Borrow {
+                    mutable,
+                    region,
+                    referent,
+                } => {
+                    if !mutable && shared_step.is_none() {
+                        shared_step = Some(Ty::Borrow {
+                            mutable,
+                            region: region.clone(),
+                            referent,
+                        });
+                    }
+                    layers.push((mutable, region));
+                    place = receiver;
+                }
+                Ty::RawPtr { .. } => break WalkEnd::Root(DerefRoot::Raw),
+                _ => break WalkEnd::Root(DerefRoot::Unknown),
+            },
+            (root, PlaceRoot::Name(_)) => break WalkEnd::Name(root),
+            (_, PlaceRoot::Temporary(_) | PlaceRoot::Value) => {
+                break WalkEnd::Root(DerefRoot::Temporary);
+            }
+            (_, PlaceRoot::Missing) => break WalkEnd::Root(DerefRoot::Unknown),
+        }
+    };
+    DerefWalk {
+        layers,
+        shared_step,
+        end,
+    }
 }
 
 #[salsa::tracked(returns(ref))]
@@ -3071,7 +3158,7 @@ impl<'db> InferCtx<'db> {
     /// rule, judged by the callers on NAME-rooted chains only.
     fn shared_step_governing(&mut self, place: ExprId) -> Option<Ty> {
         let body = self.body;
-        shared_step(body, place, &mut |expr| self.recorded_ty_shallow(expr))
+        deref_walk(body, place, &mut |expr| self.recorded_ty_shallow(expr)).shared_step
     }
 
     /// `expr`'s type as recorded so far, resolved one level.
@@ -3248,14 +3335,12 @@ impl<'db> InferCtx<'db> {
         }
     }
 
-    /// The `(mutable, region)` of each borrow `place` is reached through
-    /// ([`place_borrows`]), innermost first.
+    /// The `(mutable, region)` of each borrow that bounds a loan of
+    /// `place` ([`bounding_layers`]), innermost first.
     fn place_borrow_regions(&mut self, place: ExprId) -> Vec<(bool, Region)> {
         let body = self.body;
-        place_borrows(body, place, &mut |expr| self.recorded_ty_shallow(expr))
-            .into_iter()
-            .map(|step| (step.mutable, step.region))
-            .collect()
+        let walk = deref_walk(body, place, &mut |expr| self.recorded_ty_shallow(expr));
+        bounding_layers(&walk.layers).cloned().collect()
     }
 
     /// Bound a written borrow by every borrow its place is reached through
