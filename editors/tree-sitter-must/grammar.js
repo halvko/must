@@ -63,13 +63,11 @@ function patternRules(names, bound, named) {
       '}',
     ),
 
-    // With a rename the first name selects a field and binds nothing.
-    [names.record_pat_field]: $ => seq(
-      optional('mut'),
-      choice(
-        field('name', bound($)),
-        seq(field('name', $._name), 'as', field('rename', bound($))),
-      ),
+    // A field name is an identifier. With `= pattern` it selects the
+    // field and binds nothing.
+    [names.record_pat_field]: $ => choice(
+      seq(optional('mut'), field('name', named($))),
+      seq(field('name', $.identifier), '=', field('pattern', $[names.nested])),
     ),
 
     [names.newtype_pat]: $ => prec(1, seq(

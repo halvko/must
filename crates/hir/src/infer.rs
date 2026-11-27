@@ -59,6 +59,12 @@ pub struct InferenceResult {
     /// variant. Consumed by MIR (dispatch) and ide (goto-def, hover,
     /// highlighting).
     pub variant_of_pat: ArenaMap<PatId, ResolvedVariant>,
+    /// Each checked record pattern's field sub-patterns in its record
+    /// type's field order, `None` for a field it leaves to `..`. A record
+    /// pattern's fields meet the type's fields by name, not by position;
+    /// this is the one place that matches them up. Consumed by usefulness
+    /// and by MIR (dispatch and binding).
+    pub record_pat_slots: ArenaMap<PatId, Vec<Option<PatId>>>,
     /// The match arms whose pattern did not check, anywhere inside it.
     /// Nothing is dispatched to them.
     pub refused_arms: rustc_hash::FxHashSet<PatId>,
@@ -9379,12 +9385,13 @@ impl<'db> InferCtx<'db> {
             PatData::Record { fields, rest } => match shape {
                 Ty::Record(rec) => {
                     let mut ok = true;
+                    let mut parts_ok = true;
                     let mut seen: Vec<&str> = Vec::new();
                     for f in &fields {
                         match rec.field_ty(&f.field) {
                             Some(field_ty) => {
                                 let ty = self.sub_pat_ty(field_ty.clone(), site, lens);
-                                self.result.type_of_binding.insert(f.binding, ty);
+                                parts_ok &= self.check_pat_in(f.pat, &ty, site);
                             }
                             None => {
                                 self.result.diagnostics.push(
@@ -9395,7 +9402,7 @@ impl<'db> InferCtx<'db> {
                                         record_ty: Ty::Record(rec.clone()),
                                     },
                                 );
-                                self.result.type_of_binding.insert(f.binding, Ty::Error);
+                                self.bind_pat_error(f.pat);
                                 ok = false;
                             }
                         }
@@ -9420,7 +9427,11 @@ impl<'db> InferCtx<'db> {
                             ok = false;
                         }
                     }
-                    PatVerdict::of(ok, true)
+                    let slots = (rec.fields.iter())
+                        .map(|(name, _)| fields.iter().find(|f| f.field == *name).map(|f| f.pat))
+                        .collect();
+                    self.result.record_pat_slots.insert(pat, slots);
+                    PatVerdict::of(ok, parts_ok)
                 }
                 Ty::Infer(_) => {
                     self.result
@@ -9719,10 +9730,17 @@ impl<'db> InferCtx<'db> {
             return Pat::Wild;
         }
         match &self.body.pats[pat] {
-            // A record pattern's fields are all binders.
-            PatData::Missing | PatData::Wildcard | PatData::Bind(_) | PatData::Record { .. } => {
-                Pat::Wild
-            }
+            PatData::Missing | PatData::Wildcard | PatData::Bind(_) => Pat::Wild,
+            PatData::Record { .. } => match self.result.record_pat_slots.get(pat) {
+                Some(slots) => Pat::Ctor(
+                    Ctor::Single,
+                    slots
+                        .iter()
+                        .map(|slot| slot.map_or(Pat::Wild, |p| self.deconstruct_pat(p)))
+                        .collect(),
+                ),
+                None => Pat::Wild,
+            },
             PatData::Char(c) => Pat::Ctor(Ctor::Char(*c), Vec::new()),
             PatData::Int {
                 value: Some(value),
@@ -9819,12 +9837,12 @@ impl<'db> InferCtx<'db> {
     /// One witness as a source pattern: `Shape::Circle(_)`, `[_, 'a']`.
     fn render_witness(&mut self, ty: &Ty, pat: &usefulness::Pat) -> String {
         use usefulness::{Columns, Ctor, Pat};
-        let Pat::Ctor(ctor, fields) = pat else {
+        let Pat::Ctor(ctor, field_pats) = pat else {
             return "_".to_owned();
         };
         let shape = self.pat_shape(ty);
         let field_tys = self.fields(&shape, ctor);
-        let fields: Vec<String> = fields
+        let fields: Vec<String> = field_pats
             .iter()
             .zip(&field_tys)
             .map(|(field, ty)| self.render_witness(ty, field))
@@ -9835,6 +9853,19 @@ impl<'db> InferCtx<'db> {
                 format!("{}{value}", if *negative { "-" } else { "" })
             }
             (Ctor::Single, Ty::Array { .. }) => format!("[{}]", fields.join(", ")),
+            // Only the fields that narrow the value are named; `..`
+            // stands for the rest.
+            (Ctor::Single, Ty::Record(rec)) => {
+                let mut parts: Vec<String> = (rec.fields.iter())
+                    .zip(field_pats.iter().zip(&fields))
+                    .filter(|(_, (pat, _))| !matches!(pat, Pat::Wild))
+                    .map(|((name, _), (_, field))| format!("{name} = {field}"))
+                    .collect();
+                if parts.len() < rec.fields.len() {
+                    parts.push("..".to_owned());
+                }
+                format!("struct {{ {} }}", parts.join(", "))
+            }
             (Ctor::Single, Ty::Named(named)) => {
                 format!("{}({})", named.decl.display_name(), fields.join(", "))
             }
@@ -9936,7 +9967,7 @@ impl<'db> InferCtx<'db> {
             PatData::Variant { payload, .. } => self.bind_payload_error(&payload),
             PatData::Record { fields, .. } => {
                 for f in &fields {
-                    self.result.type_of_binding.insert(f.binding, Ty::Error);
+                    self.bind_pat_error(f.pat);
                 }
             }
             PatData::Newtype { inner, .. } => self.bind_pat_error(inner),

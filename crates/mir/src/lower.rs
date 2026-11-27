@@ -2004,7 +2004,12 @@ impl LowerCtx<'_> {
                         {
                             return None;
                         }
-                        self.body.children(pat).iter().copied().map(Some).collect()
+                        match &self.body.pats[pat] {
+                            PatData::Record { .. } => (self.infer.record_pat_slots.get(pat))
+                                .expect("a record pattern in a dispatched arm was checked against a record")
+                                .clone(),
+                            _ => self.body.children(pat).map(Some).collect(),
+                        }
                     }
                     _ => vec![None; arity],
                 };
@@ -2066,14 +2071,14 @@ impl LowerCtx<'_> {
         (rows, cols)
     }
 
-    /// Whether `pat` looks inside the value it meets: everything but `_`,
-    /// a binder, and a record pattern (whose fields are all binders).
+    /// Whether `pat` looks inside the value it meets: everything but `_`
+    /// and a binder.
     // TODO: halvko/must#255: build the tree over hir's deconstructed rows.
     fn tests(&self, pat: Option<PatId>) -> bool {
         pat.is_some_and(|pat| {
             !matches!(
                 self.body.pats[pat],
-                PatData::Missing | PatData::Wildcard | PatData::Bind(_) | PatData::Record { .. }
+                PatData::Missing | PatData::Wildcard | PatData::Bind(_)
             )
         })
     }
@@ -2360,26 +2365,23 @@ impl LowerCtx<'_> {
         let ty = (self.infer.type_of_pat.get(pat).cloned()).unwrap_or(Ty::Error);
         let (open, shape) = self.open_pat_val(b, val, &ty, origin, false);
         if let PatData::Record { fields, .. } = &data {
-            let rec = match &shape {
-                Ty::Named(named) => hir::type_underlying_for(self.db, named),
-                shape => Some(shape.clone()),
+            let slots = self.infer.record_pat_slots.get(pat).cloned();
+            let parts = match &slots {
+                Some(_) => self.pat_parts(&open, &shape, None, origin),
+                None => Vec::new(),
             };
-            let (record, parts) = match &rec {
-                Some(rec @ Ty::Record(record)) => {
-                    (Some(record), self.pat_parts(&open, rec, None, origin))
+            for (slot, part) in slots.iter().flatten().zip(&parts) {
+                if let Some(sub) = slot {
+                    self.bind_pat(b, *sub, part.val.clone(), origin);
                 }
-                _ => (None, Vec::new()),
-            };
+            }
+            // A field the type lacks, or a pattern inference refused
+            // (already diagnosed): a placeholder keeps each local
+            // initialized and lowering total.
             for f in fields {
-                let local = self.alloc_binding_local(b, f.binding);
-                let index = record.and_then(|r| r.fields.iter().position(|(n, _)| *n == f.field));
-                let value = match index {
-                    Some(index) => Self::bind_value(parts[index].val.clone()),
-                    // Unknown field (already diagnosed): a placeholder
-                    // keeps the local initialized and lowering total.
-                    None => ValueExpr::Use(Operand::Const(Const::Unit)),
-                };
-                b.push_assign(local, value, origin);
+                if !slots.iter().flatten().any(|slot| *slot == Some(f.pat)) {
+                    self.bind_placeholders(b, f.pat, origin);
+                }
             }
             return;
         }
@@ -2391,7 +2393,7 @@ impl LowerCtx<'_> {
             _ => None,
         };
         let parts = self.pat_parts(&open, &shape, variant, origin);
-        let subs = self.body.children(pat).to_vec();
+        let subs: Vec<PatId> = self.body.children(pat).collect();
         for (index, &sub) in subs.iter().enumerate() {
             match parts.get(index) {
                 Some(part) => self.bind_pat(b, sub, part.val.clone(), origin),
@@ -4050,7 +4052,7 @@ fn pat_owners<T: Copy>(
     let mut stack: Vec<_> = roots.into_iter().collect();
     while let Some((pat, owner)) = stack.pop() {
         out.insert(pat, owner);
-        stack.extend(body.children(pat).iter().map(|&sub| (sub, owner)));
+        stack.extend(body.children(pat).map(|sub| (sub, owner)));
     }
     out
 }

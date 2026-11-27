@@ -45,7 +45,8 @@ fn every_binding_reports_its_kind_and_display_name() {
 static mk = fn() -> usize { 5 };
 static main = fn() -> () {
     let struct { mut } = struct { x = 2 };
-    let struct { y as _ } = struct { y = 1 };
+    // `_` is a wildcard and binds nothing; `mut _` is a hole binding.
+    let struct { y = mut _ } = struct { y = 1 };
     let p = mk().&raw;
     unsafe { p.*; }
 };

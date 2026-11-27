@@ -585,7 +585,7 @@ fn in_file(file: SourceFile, fix: syntax::Fix) -> Fix {
 
 /// "Prefix with `_`" for an unused binding: renames `x` to `_x`, or, where
 /// one name both selects a record field and binds it (`{ x }`), keeps the
-/// field and renames the binding (`{ x as _x }`).
+/// field and binds it under the new name (`{ x = _x }`).
 fn prefix_underscore_fix(
     db: &RootDatabase,
     file: SourceFile,
@@ -600,17 +600,21 @@ fn prefix_underscore_fix(
     let shorthand = node
         .parent()
         .and_then(syntax::ast::RecordPatField::cast)
-        .is_some_and(|field| field.as_token().is_none());
-    let edit = if shorthand {
-        TextEdit {
+        .filter(|field| field.is_shorthand());
+    let edit = match shorthand.map(|field| field.mut_token()) {
+        // `mut x` becomes `x = mut _x`: the `mut` moves to the binding.
+        Some(Some(mut_token)) => TextEdit {
+            range: TextRange::new(mut_token.text_range().start(), range.end()),
+            insert: format!("{name} = mut _{name}"),
+        },
+        Some(None) => TextEdit {
             range: TextRange::empty(range.end()),
-            insert: format!(" as _{name}"),
-        }
-    } else {
-        TextEdit {
+            insert: format!(" = _{name}"),
+        },
+        None => TextEdit {
             range,
             insert: format!("_{name}"),
-        }
+        },
     };
     Some(Fix {
         label: format!("Rename to `_{name}`"),
