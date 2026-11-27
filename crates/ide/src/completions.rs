@@ -34,11 +34,11 @@
 //! ties at the worst tier and the provenance order below decides alone):
 //! `0` — the candidate's type equals the expectation (a `fn`-typed
 //! candidate matches a `fn`-typed expectation as a value: *passing*, not
-//! calling); `1` — it widens to it ([`hir::widens_to`]: `!`→anything,
-//! safe `fn`→the corresponding `unsafe fn`), or it is a
-//! `fn` whose *return* type matches/widens (calling it would satisfy the
-//! position); `2` — no match, or nothing known (keywords always; any
-//! candidate without an expectation).
+//! calling); `1` — the position takes it ([`hir::Fit::Taken`]: it widens,
+//! `!`→anything or safe `fn`→the corresponding `unsafe fn`, or it is a
+//! `&mut` where a `&` is expected), or it is a `fn` whose *return* type
+//! fits (calling it would satisfy the position); `2` — no match, or
+//! nothing known (keywords always; any candidate without an expectation).
 //!
 //! [`Provenance`] tiers are two digits wide and spaced by tens (`00`, `10`,
 //! `20`, …), not consecutive integers: `Gold` — a context's single best
@@ -285,34 +285,30 @@ const SCRUTINEE_PRODUCER_TIER: u8 = 9;
 
 /// The leading component of the sort key — see the module doc's TYPE tier
 /// for the 0/1/2 scheme. Both types arrive fully resolved (expectations by
-/// `InferCtx::finish`, candidate types by their own queries), so plain
-/// equality is the "same type" test.
+/// `InferCtx::finish`, candidate types by their own queries), so
+/// [`hir::value_fit`] decides: whether a region fits is the checker's, and
+/// a refused row says so (P16).
 fn type_tier(candidate: Option<&hir::Ty>, expected: Option<&hir::Ty>) -> u8 {
     let (Some(candidate), Some(expected)) = (candidate, expected) else {
         return TYPE_TIER_NONE;
     };
-    if matches_as_value(candidate, expected) {
-        return 0;
+    match hir::value_fit(candidate, expected) {
+        // A `fn` candidate that doesn't fit as a value may still satisfy
+        // the position when *called*.
+        None if matches!(candidate, hir::Ty::Fn(f) if hir::value_fit(&f.ret, expected).is_some()) => {
+            1
+        }
+        fit => fit_tier(fit),
     }
-    if hir::widens_to(candidate, expected) {
-        return 1;
-    }
-    // A `fn` candidate that doesn't match as a value (the arms above) may
-    // still satisfy the position when *called*.
-    if let hir::Ty::Fn(f) = candidate
-        && (matches_as_value(&f.ret, expected) || hir::widens_to(&f.ret, expected))
-    {
-        return 1;
-    }
-    TYPE_TIER_NONE
 }
 
-/// Whether `candidate` satisfies `expected` as a value: the same type, or
-/// any integer when `expected` is `{number}` (an arithmetic operand whose
-/// integer type nothing pinned).
-fn matches_as_value(candidate: &hir::Ty, expected: &hir::Ty) -> bool {
-    candidate == expected
-        || (*expected == hir::Ty::UnresolvedNumber && matches!(candidate, hir::Ty::Int(_)))
+/// The type tier of a value that fits the expectation as `fit`.
+fn fit_tier(fit: Option<hir::Fit>) -> u8 {
+    match fit {
+        Some(hir::Fit::Same) => 0,
+        Some(hir::Fit::Taken) => 1,
+        None => TYPE_TIER_NONE,
+    }
 }
 
 fn completion_item(
@@ -1915,6 +1911,9 @@ fn dispatch_ty(ty: &hir::Ty) -> &hir::Ty {
 /// A concrete receiver also reaches the members of the traits implemented
 /// for its type ([`hir::concrete_dot_offers`]). On either receiver, a row
 /// whose dot-call would be ambiguous writes its G13 escape ([`escape_item`]).
+///
+/// When the position expects a type the receiver reaches by deref, field
+/// and borrow, that chain leads the list ([`chain_item`], P18).
 fn field_items(
     db: &RootDatabase,
     file: SourceFile,
@@ -1944,28 +1943,9 @@ fn field_items(
     let exclusive = hir::infer::dot_receiver_exclusive(db, item, expr, &deref);
     let member_receiver = deref.receiver;
     let derefs = "*.".repeat(deref.layers);
-    let field_derefs = match member_receiver {
-        hir::Ty::Borrow { .. } => format!("{derefs}*."),
-        _ => derefs.clone(),
-    };
-    let fields_of = dispatch_ty(&member_receiver);
-    let mut items: Vec<CompletionItem> = record_of(db, fields_of)
-        .iter()
-        .flat_map(|record| record.fields.iter())
-        .map(|(name, ty)| {
-            let mut item = completion_item(
-                format!("{field_derefs}{name}"),
-                CompletionItemKind::Field,
-                Provenance::Item,
-                type_tier(Some(ty), expected),
-                Some(ty.display()),
-                edit_range,
-            );
-            // Typing the field's own name picks it, `*.` or not.
-            item.filter_text = name.clone();
-            item.whole_expr = true;
-            item
-        })
+    let mut items: Vec<CompletionItem> = hir::dot_chains::dot_chains(db, item, expr, expected)
+        .into_iter()
+        .map(|chain| chain_item(chain, dot, edit_range, expected))
         .collect();
     // Members, offered next to the fields: a CONCRETE receiver's inherent
     // and trait-impl members, a RIGID one's bounds. hir decides which a call
@@ -2069,6 +2049,47 @@ fn borrow_spelling(mutable: bool) -> &'static str {
     if mutable { ".&mut" } else { ".&" }
 }
 
+/// A dot's place chain (P18) as a row. Typing the field's own name picks a
+/// field's chain.
+fn chain_item(
+    chain: hir::dot_chains::DotChain,
+    dot: TextSize,
+    edit_range: TextRange,
+    expected: Option<&hir::Ty>,
+) -> CompletionItem {
+    use hir::dot_chains::ChainStep;
+    // A field read that doesn't fit ranks like any candidate of its type.
+    let tier = match chain.fit {
+        None => type_tier(Some(&chain.ty), expected),
+        fit => fit_tier(fit),
+    };
+    let label = (chain.steps.iter())
+        .map(|step| match step {
+            ChainStep::Deref => "*".to_owned(),
+            ChainStep::Field(name) => name.clone(),
+            ChainStep::Borrow { mutable } => borrow_spelling(*mutable)[1..].to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join(".");
+    let mut item = completion_item(
+        label.clone(),
+        CompletionItemKind::Field,
+        Provenance::Item,
+        tier,
+        Some(chain.ty.display()),
+        edit_range,
+    );
+    item.whole_expr = true;
+    item.filter_text = chain.field().map_or(label, str::to_owned);
+    if let [ChainStep::Borrow { mutable }] = chain.steps.as_slice() {
+        let borrow = borrow_spelling(*mutable);
+        item.text_edit.insert = InsertText::Plain(borrow.to_owned());
+        item.filter_text = borrow.to_owned();
+        item = over_dot(item, dot);
+    }
+    if chain.refused { refuse(item) } else { item }
+}
+
 /// `item` as a call the checker refuses: sorted last (P16).
 fn refuse(mut item: CompletionItem) -> CompletionItem {
     // The key's first character is its type tier.
@@ -2096,19 +2117,6 @@ fn member_item(
     item
 }
 
-/// The record shape `ty` projects fields through: its own (`Ty::Record`)
-/// or its declaration's (`Ty::Named`).
-fn record_of(db: &RootDatabase, ty: &hir::Ty) -> Option<std::sync::Arc<hir::RecordTy>> {
-    match ty {
-        hir::Ty::Record(rec) => Some(rec.clone()),
-        hir::Ty::Named(named) => match hir::type_underlying_for(db, named) {
-            Some(hir::Ty::Record(rec)) => Some(rec),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
 /// A dot item whose member an owned receiver reaches only through a written
 /// borrow ([`hir::DotReach::WrittenBorrow`]): the edit takes the `.` back
 /// and writes `.&.get()` / `.&mut.get()`, and the filter text starts with
@@ -2122,9 +2130,15 @@ fn borrowed_member_item(
         return item;
     };
     let borrow = format!("{}.", borrow_spelling(mutable));
-    item.text_edit.range = TextRange::new(dot, item.text_edit.range.end());
     item.text_edit.insert = item.text_edit.insert.prefixed(&borrow);
     item.filter_text = format!(".{}", item.label);
+    over_dot(item, dot)
+}
+
+/// `item` with its edit taking the dot back, for an insert that starts with
+/// its own `.` (a written borrow, `.&`).
+fn over_dot(mut item: CompletionItem, dot: TextSize) -> CompletionItem {
+    item.text_edit.range = TextRange::new(dot, item.text_edit.range.end());
     item
 }
 
@@ -2663,7 +2677,7 @@ fn record_pattern_items(
         return Vec::new();
     };
     // Anything without a record shape has nothing to complete against.
-    let Some(record) = record_of(db, ty) else {
+    let Some(record) = hir::ty::record_of(db, ty) else {
         return Vec::new();
     };
     record
@@ -2689,7 +2703,7 @@ fn record_pattern_items(
 
 /// The type the expression completed at `offset` is expected to have, when
 /// the REAL tree can prove one — read from the persisted
-/// [`hir::InferenceResult::expectation_of_expr`]. Exactly two provable
+/// [`hir::InferenceResult::expectation_of_expr`]. Exactly three provable
 /// shapes; everything else is `None` (no syntactic reconstruction — type
 /// ranking simply doesn't apply then):
 ///
@@ -2705,6 +2719,8 @@ fn record_pattern_items(
 ///   reached structurally instead: the `let`'s pattern maps to its
 ///   `PatId`, and the body's one `Stmt::Let` holding that pattern names
 ///   the initializer's `ExprId`.
+/// - A dot awaiting its name (`f(p.|)`): the body already holds the field
+///   expression, ending at the dot.
 fn expected_type_at(
     db: &RootDatabase,
     file: SourceFile,
@@ -2713,29 +2729,23 @@ fn expected_type_at(
     edit_range: TextRange,
 ) -> Option<hir::Ty> {
     if !edit_range.is_empty() {
-        let anchor = real_anchor(real_root, edit_range.start())?;
-        let item = hir::checkable_item_at(db, file, &anchor)?;
-        let (_, source_map) = hir::body_with_source_map(db, item);
-        let inference = hir::infer::infer(db, item);
-        let mut node = anchor;
-        loop {
-            if node.text_range().end() == offset
-                && let Some(expr) = source_map.expr_for_node(SyntaxNodePtr::new(&node))
-            {
-                return inference.expectation_of_expr.get(expr).cloned();
-            }
-            if node.text_range().end() > offset {
-                return None;
-            }
-            node = node.parent()?;
-        }
+        return expectation_ending_at(
+            db,
+            file,
+            real_anchor(real_root, edit_range.start())?,
+            offset,
+        );
     }
 
-    // No prefix: the only provable hole is a `let`'s missing initializer —
-    // the nearest non-trivia token left of the cursor must be its `=`.
+    // No prefix: the provable holes are a `let`'s missing initializer —
+    // the nearest non-trivia token left of the cursor is its `=` — and a
+    // dot awaiting its name, whose field expression the body already holds.
     let mut token = real_root.token_at_offset(offset).left_biased()?;
     while matches!(token.kind(), SyntaxKind::WHITESPACE | SyntaxKind::COMMENT) {
         token = token.prev_token()?;
+    }
+    if token.kind() == SyntaxKind::DOT {
+        return expectation_ending_at(db, file, token.parent()?, token.text_range().end());
     }
     if token.kind() != SyntaxKind::EQ {
         return None;
@@ -2762,6 +2772,30 @@ fn expected_type_at(
         }
     }
     None
+}
+
+/// The expectation of the innermost registered expression that ends at
+/// `end`, climbing from `node`; `None` once the climb passes `end`.
+fn expectation_ending_at(
+    db: &RootDatabase,
+    file: SourceFile,
+    mut node: SyntaxNode,
+    end: TextSize,
+) -> Option<hir::Ty> {
+    let item = hir::checkable_item_at(db, file, &node)?;
+    let (_, source_map) = hir::body_with_source_map(db, item);
+    let inference = hir::infer::infer(db, item);
+    loop {
+        if node.text_range().end() == end
+            && let Some(expr) = source_map.expr_for_node(SyntaxNodePtr::new(&node))
+        {
+            return inference.expectation_of_expr.get(expr).cloned();
+        }
+        if node.text_range().end() > end {
+            return None;
+        }
+        node = node.parent()?;
+    }
 }
 
 /// The real-tree node whose position best represents `offset`: the token
