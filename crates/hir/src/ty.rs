@@ -699,6 +699,43 @@ pub fn widens_to(actual: &Ty, expected: &Ty) -> bool {
     }
 }
 
+/// How a value of `actual` fits where `expected` is wanted, regions left
+/// out (whether a region fits is the checker's).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fit {
+    /// The same type, or any integer where `expected` is `{number}` (an
+    /// arithmetic operand whose integer type nothing pinned).
+    Same,
+    /// A type the position takes: one that [`widens_to`] it, or a `&mut`
+    /// the position degrades to the `&` it expects (M07).
+    Taken,
+}
+
+/// [`Fit`] of `actual` where `expected` is wanted, if any.
+pub fn value_fit(actual: &Ty, expected: &Ty) -> Option<Fit> {
+    if actual.eq_up_to_regions(expected)
+        || (*expected == Ty::UnresolvedNumber && matches!(actual, Ty::Int(_)))
+    {
+        return Some(Fit::Same);
+    }
+    let degrades = match (actual, expected) {
+        (
+            Ty::Borrow {
+                mutable: true,
+                referent,
+                ..
+            },
+            Ty::Borrow {
+                mutable: false,
+                referent: wanted,
+                ..
+            },
+        ) => referent.eq_up_to_regions(wanted),
+        _ => false,
+    };
+    (degrades || widens_to(actual, expected)).then_some(Fit::Taken)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RecordTy {
     /// Sorted by field name — the canonical order for equality, unification
@@ -768,6 +805,54 @@ impl Ty {
     /// below can accidentally observe a region.
     pub fn erase_regions(&self) -> Ty {
         self.erased(false)
+    }
+
+    /// Whether `self` and `other` are the same type once regions are left
+    /// out: [`Self::erase_regions`] equality, without building either.
+    pub fn eq_up_to_regions(&self, other: &Ty) -> bool {
+        match (self, other) {
+            (
+                Ty::Borrow {
+                    mutable, referent, ..
+                },
+                Ty::Borrow {
+                    mutable: other_mutable,
+                    referent: other_referent,
+                    ..
+                },
+            ) => mutable == other_mutable && referent.eq_up_to_regions(other_referent),
+            (Ty::RawPtr { pointee }, Ty::RawPtr { pointee: other }) => {
+                pointee.eq_up_to_regions(other)
+            }
+            (
+                Ty::Array { elem, len },
+                Ty::Array {
+                    elem: other,
+                    len: other_len,
+                },
+            ) => len == other_len && elem.eq_up_to_regions(other),
+            (Ty::Fn(f), Ty::Fn(g)) => {
+                f.safety == g.safety
+                    && f.params.len() == g.params.len()
+                    && f.ret.eq_up_to_regions(&g.ret)
+                    && (f.params.iter().zip(&g.params)).all(|(p, q)| p.eq_up_to_regions(q))
+            }
+            (Ty::Record(a), Ty::Record(b)) => {
+                a.fields.len() == b.fields.len()
+                    && (a.fields.iter().zip(&b.fields))
+                        .all(|((n, t), (m, u))| n == m && t.eq_up_to_regions(u))
+            }
+            (Ty::Named(a), Ty::Named(b)) => {
+                a.decl == b.decl
+                    && a.args.len() == b.args.len()
+                    && (a.args.iter().zip(&b.args)).all(|pair| match pair {
+                        (GenericArg::Ty(t), GenericArg::Ty(u)) => t.eq_up_to_regions(u),
+                        (GenericArg::Region(_), GenericArg::Region(_)) => true,
+                        (t, u) => t == u,
+                    })
+            }
+            _ => self == other,
+        }
     }
 
     /// [`Self::erase_regions`], and every function's safety `Safe` too, at
@@ -2194,6 +2279,19 @@ fn substitute_generic_arg(arg: &GenericArg, decl: &ItemLoc, args: &[GenericArg])
 pub fn type_underlying_for(db: &dyn Db, named: &NamedTy) -> Option<Ty> {
     let ty = type_underlying(db, named.decl.to_id(db))?;
     Some(substitute_args(&ty, &named.decl, &named.args))
+}
+
+/// The record `ty` projects fields through: its own (`Ty::Record`) or its
+/// declaration's (`Ty::Named`).
+pub fn record_of(db: &dyn Db, ty: &Ty) -> Option<std::sync::Arc<RecordTy>> {
+    match ty {
+        Ty::Record(record) => Some(record.clone()),
+        Ty::Named(named) => match type_underlying_for(db, named) {
+            Some(Ty::Record(record)) => Some(record),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// The payload types of one variant *mention* — [`enum_variants`]'s stored

@@ -2417,7 +2417,7 @@ pub fn dot_receiver_exclusive<'db>(
 /// Whether a `&mut` reborrow through the borrow `place` is refused because
 /// the place is read through a shared borrow (`s.*.c` with `s: S.&`),
 /// whatever the root's `mut`ness.
-fn mut_reborrow_refused<'db>(db: &'db dyn Db, item: ItemId<'db>, place: ExprId) -> bool {
+pub(crate) fn mut_reborrow_refused<'db>(db: &'db dyn Db, item: ItemId<'db>, place: ExprId) -> bool {
     let types = &infer(db, item).type_of_expr;
     let mut ty_of = |expr| types.get(expr).cloned().unwrap_or(Ty::Error);
     shared_step(body(db, item), place, &mut ty_of).is_some()

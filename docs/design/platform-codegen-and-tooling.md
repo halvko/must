@@ -170,6 +170,18 @@
   type (`Buf`, an arity error alone) inserts `Buf::<` and stops: a `>` a completion writes is
   not one the editor pairs. Generic `fn` mentions get no turbofish, since inference normally
   supplies it.
+- **P18** Completion writes the place chain the expected type asks for (G14). A dot's chains
+  are `*` per borrow layer of the receiver, then optionally a field, then `*` per borrow layer
+  of that field or a borrow of it; a borrow of the receiver itself is one too. A field read
+  (`p.*.x`) is always offered; any other chain only where it reaches the position's expected
+  type, that is, has it or is a `&mut` the position degrades to the `&` it expects (M07), and
+  then it leads the list: `n.*.*`, `n.&`, `other.*.x.&` where `usize.&` is expected,
+  `p.*.r.*`. A borrow takes the expected mutability. This is what Rust's auto-ref and
+  auto-deref would have inserted, written out, because must's compiler inserts only the
+  reborrow of an existing borrow (G14). A chain that reaches the expected type and that
+  the checker would refuse is offered and sorted last, as in P16: a `&mut` the receiver can't
+  provide, a value that can't be copied out of its borrow (M07), or a borrow that can't live
+  as long as the signature region the position asks for.
 - **P13** The examples smoke target checks and runs every example against recorded snapshots
   under a timeout, so a hang fails naming the file, and a coverage guard fails if an example
   ships untested.
