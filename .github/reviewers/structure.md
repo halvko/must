@@ -14,9 +14,16 @@ about, slower, or harder to abstract than it needs to be.
   differ only in a name, a type or a constant, within the diff or between
   the diff and existing code, or two ways of doing one thing (printing a
   type, walking a pattern). Point at the copies.
-- Logic in the wrong home: a pass or module doing work that belongs to
-  another (and is likely done there too), or a value threaded through
-  several layers only to be recomputed at the end.
+- Logic in the wrong home: a pass, module or file holding work that
+  belongs with another, often because that is where it was first needed
+  (e.g. code that phrases a diagnostic or its fix, added to the type
+  checker because that is where the error is found); one concern scattered
+  over files that each hold part of it; or a value threaded through
+  several layers only to be recomputed at the end. Name where the code
+  belongs, or the module it would start.
+- A large file growing: ask what the file now holds. If it is several
+  concerns, name them and where the split would go. Size is a reason to
+  look, not a finding: one concern in a long file is fine.
 - A decision made without the information it needs: code that guesses,
   by heuristics or by trying several readings, what a later step knows
   for certain (e.g. a parser settling what only name resolution or type
