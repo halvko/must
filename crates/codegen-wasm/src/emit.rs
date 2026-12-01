@@ -35,8 +35,8 @@ use mir::{
 
 use rustc_hash::FxHashMap;
 
-use crate::layout::{self, EqSlot, Unsupported};
-use crate::mono::{CallTarget, InstanceKey, Mono, Refusal};
+use crate::layout::{self, EqSlot, SLOT_BYTES, Unsupported};
+use crate::mono::{CallTarget, InstanceKey, Mono, PointerOp, Refusal};
 use crate::wasm::{FuncBody, ValType};
 use crate::{ReadOnlyData, TrapKey, TrapKind, Traps};
 
@@ -73,14 +73,11 @@ enum Checked {
     Runtime(u32),
 }
 
-/// Bytes per slot in memory.
-const SLOT_BYTES: u32 = 8;
-
-/// The locals of `mir` whose place is borrowed — the ones that need an
-/// address, and so a frame slot. MIR already marks them `addressable`
-/// (a borrow through a deref, `r.*.f.&`, names memory that already has an
-/// address, so it marks nothing). A raw address-of marks a local too, but
-/// raw pointers are refused before any frame is laid out.
+/// The locals of `mir` whose place is borrowed or has its address taken —
+/// the ones that need an address, and so a frame slot. MIR already marks
+/// them `addressable` (a borrow through a deref, `r.*.f.&` or
+/// `p.*.f.&raw`, names memory that already has an address, so it marks
+/// nothing).
 pub fn borrowed_locals(mir: &MirBody) -> Vec<bool> {
     mir.locals
         .iter()
@@ -97,6 +94,10 @@ fn in_memory(ctx: &Ctx<'_>, place: &Place) -> bool {
             .iter()
             .any(|elem| matches!(elem, ProjElem::Deref))
 }
+
+/// What `dangling()` answers. Any address would do (nothing may be read or
+/// written through it); this one is past every address a 32-bit memory has.
+const DANGLING: i64 = 1 << 32;
 
 /// Bytes per wasm memory page.
 const PAGE_BYTES: i64 = 65_536;
@@ -524,12 +525,12 @@ impl<'a, 'db> Emitter<'a, 'db> {
             // A function value: zero slots. Monomorphization already
             // recorded which function this is.
             ValueExpr::Instantiate { .. } => Ok(0),
-            // `S.&` (and `S.f.&`, `S[i].&`): the static's one place, its
-            // baked value in the module's read-only data. Safe code never
-            // writes there: `.&mut` of a static is rejected upstream.
-            ValueExpr::AddrOfStatic { item, projection }
-                if matches!(dest_ty, Ty::Borrow { .. }) =>
-            {
+            // `S.&` / `S.&raw` (and `S.f.&`, `S[i].&raw`): the static's
+            // one place, its baked value in the module's read-only data.
+            // Safe code never writes there (`.&mut` of a static is
+            // rejected upstream), and a write through a raw pointer into
+            // it is undefined behavior.
+            ValueExpr::AddrOfStatic { item, projection } => {
                 let ty = hir::signature(self.db(), item.to_id(self.db()));
                 let offset = self.static_place(ctx, item, &ty, origin)?;
                 let base = ctx.claim_scratch(1);
@@ -540,16 +541,12 @@ impl<'a, 'db> Emitter<'a, 'db> {
                 self.push_address(ctx, addr);
                 Ok(1)
             }
-            ValueExpr::AddrOf { .. } | ValueExpr::AddrOfStatic { .. } => Err(Refusal::new(
-                "taking an address (`.&raw`) — raw pointers and the heap are \
-                 out of scope for this backend",
-                &ctx.loc,
-                origin,
-            )),
             // The referent's address. Every borrowed place is in memory:
             // its root is a frame slot (`borrowed_locals`), or it leads
-            // with a deref and so is already somewhere a borrow points.
-            ValueExpr::Borrow { place, .. } => {
+            // with a deref and so is already somewhere a pointer points.
+            // A `.&raw` is a plain address too: the interpreter's aliasing
+            // checks have no compiled counterpart.
+            ValueExpr::Borrow { place, .. } | ValueExpr::AddrOf { place } => {
                 let Some(addr) = self.place_address(ctx, place, origin)? else {
                     return Err(Refusal::new(
                         "a borrow of a place with no address (that is a bug in the wasm \
@@ -1163,8 +1160,8 @@ impl<'a, 'db> Emitter<'a, 'db> {
                 Ok(out)
             }
             Value::Ptr { .. } | Value::Uninit => Err(Refusal::new(
-                "a compile-time pointer value — raw pointers and the heap are out \
-                 of scope for this backend",
+                "a compile-time pointer or uninitialized value (neither can leave \
+                 compile-time evaluation)",
                 &ctx.loc,
                 origin,
             )),
@@ -1717,6 +1714,9 @@ impl<'a, 'db> Emitter<'a, 'db> {
                             format_args!("the `extern` item `{name}`"),
                         )?;
                     }
+                    Some(CallTarget::Pointer(op)) => {
+                        self.pointer_call(ctx, op, args, *dest, origin)?;
+                    }
                     Some(CallTarget::Refused(refusal)) => return Err(refusal),
                     None => {
                         return Err(Refusal::new(
@@ -1821,11 +1821,97 @@ impl<'a, 'db> Emitter<'a, 'db> {
             ));
         }
         ctx.body.call(index);
-        // The callee's result count and the destination's width can
-        // genuinely differ: inference recovers a mismatch by trusting an
-        // annotation, so a call to a `!`-returning function can be *typed*
-        // by the expectation at its use site. Reconcile — the surplus code
-        // is dead either way, since such a call never returns.
+        self.store_results(ctx, dest, results);
+        Ok(())
+    }
+
+    /// A pointer builtin, inline. None of them checks anything: what the
+    /// interpreter detects here (`add` off an array element, `offset` below
+    /// an allocation, `copy` out of bounds) is undefined behavior.
+    fn pointer_call(
+        &mut self,
+        ctx: &mut Ctx<'db>,
+        op: PointerOp,
+        args: &[Operand],
+        dest: LocalId,
+        origin: ExprId,
+    ) -> Result<(), Refusal> {
+        let arity = || {
+            Refusal::new(
+                format!(
+                    "a pointer builtin call with {} argument(s) (that is a bug in the wasm \
+                     backend, not in your program)",
+                    args.len()
+                ),
+                &ctx.loc,
+                origin,
+            )
+        };
+        match op {
+            // `p + i * stride`. Wrapping is exact for a negative `offset`
+            // too: the slot holds `isize` sign-extended.
+            PointerOp::Step { stride } => {
+                let [p, i] = args else {
+                    return Err(arity());
+                };
+                let (p, _) = self.operand(ctx, p, origin)?;
+                let (i, _) = self.operand(ctx, i, origin)?;
+                self.push_range(ctx, &p, 0, 1, origin)?;
+                self.push_range(ctx, &i, 0, 1, origin)?;
+                ctx.body.i64_const(i64::from(stride));
+                ctx.body.i64_mul();
+                ctx.body.i64_add();
+                self.store_results(ctx, dest, 1);
+            }
+            // A zero-length copy is defined through any pointer, and
+            // `memory.copy` traps on an address past the memory even
+            // copying nothing, so a zero count skips it.
+            PointerOp::Copy { stride } => {
+                let [src, dst, n] = args else {
+                    return Err(arity());
+                };
+                let (src, _) = self.operand(ctx, src, origin)?;
+                let (dst, _) = self.operand(ctx, dst, origin)?;
+                let (n, _) = self.operand(ctx, n, origin)?;
+                let bytes = ctx.claim_scratch(1);
+                self.push_range(ctx, &n, 0, 1, origin)?;
+                ctx.body.i64_const(i64::from(stride));
+                ctx.body.i64_mul();
+                ctx.body.local_tee(bytes);
+                ctx.body.i64_eqz();
+                ctx.body.i32_eqz();
+                ctx.body.if_void();
+                ctx.depth += 1;
+                self.push_range(ctx, &dst, 0, 1, origin)?;
+                ctx.body.i32_wrap_i64();
+                self.push_range(ctx, &src, 0, 1, origin)?;
+                ctx.body.i32_wrap_i64();
+                ctx.body.local_get(bytes);
+                ctx.body.i32_wrap_i64();
+                ctx.body.memory_copy();
+                ctx.depth -= 1;
+                ctx.body.end();
+                self.store_results(ctx, dest, 0);
+            }
+            PointerOp::Dangling => {
+                if !args.is_empty() {
+                    return Err(arity());
+                }
+                ctx.body.i64_const(DANGLING);
+                self.store_results(ctx, dest, 1);
+            }
+        }
+        Ok(())
+    }
+
+    /// Pop a call's `results` slots into `dest`.
+    ///
+    /// The callee's result count and the destination's width can
+    /// genuinely differ: inference recovers a mismatch by trusting an
+    /// annotation, so a call to a `!`-returning function can be *typed*
+    /// by the expectation at its use site. Reconcile — the surplus code
+    /// is dead either way, since such a call never returns.
+    fn store_results(&mut self, ctx: &mut Ctx<'db>, dest: LocalId, results: u32) {
         let width = ctx.slots[raw(dest)];
         let mut base = ctx.base[raw(dest)];
         let frame_slot = ctx.frame[raw(dest)];
@@ -1844,7 +1930,6 @@ impl<'a, 'db> Emitter<'a, 'db> {
         if let Some(addr) = frame_slot {
             self.store_memory(ctx, addr, base, width);
         }
-        Ok(())
     }
 
     fn goto(&mut self, ctx: &mut Ctx<'db>, target: BlockId) {

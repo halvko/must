@@ -488,8 +488,8 @@ static main = fn () -> usize {
 
 #[test]
 fn the_blesses_are_refused_by_name() {
-    // Turning bytes into a `str` needs a buffer to turn, and this backend
-    // has no heap and no pointers to reach one with. Refused BY NAME
+    // Turning bytes into a `str` needs bytes, and this backend lays a `u8`
+    // out in an 8-byte slot, not the byte a `str` is made of. Refused BY NAME
     // through the same per-builtin path `read_line` and `next_char` take —
     // never folded into a vaguer "strings are limited" excuse.
     for spelling in ["str_from_utf8", "str_from_utf8_unchecked"] {
@@ -1806,5 +1806,144 @@ static main = fn () -> usize {
 }
 "#,
         "main()",
+    );
+}
+
+// --- raw pointers: the same addresses, unchecked --------------------------
+
+#[test]
+fn element_arithmetic_walks_an_array_both_ways() {
+    // `add` and `offset` count elements, so the stride is the element's
+    // width: one slot for `usize`, three for the record.
+    check(
+        r#"
+type P = struct { x: usize, y: usize, z: usize };
+static sum = fn(p: usize.&raw, n: usize) -> usize {
+    let mut total = 0;
+    let mut i = 0;
+    loop {
+        if i == n { break total; }
+        total = total + unsafe { add(p, i).* };
+        i = i + 1;
+    }
+};
+static go = fn() -> usize {
+    let mut a: [usize; 5] = [1, 2, 3, 4, 5];
+    let last = unsafe { add(a[0].&raw, 4) };
+    let back = unsafe { offset(last, -2) };
+    unsafe { back.* = 30; }
+    let mut ps: [P; 3] = [P(struct { x = 1, y = 2, z = 3 }); 3];
+    let q = unsafe { add(ps[0].&raw, 2) };
+    unsafe { q.*.y = 20; }
+    let qy = unsafe { q.*.y.&raw };
+    unsafe { qy.* = qy.* + 1; }
+    sum(a[0].&raw, 5) * 100 + ps[2].y + ps[1].y
+};
+"#,
+        "go()",
+    );
+}
+
+#[test]
+fn copy_is_a_memmove_in_both_directions() {
+    check_many(
+        r#"
+type R = struct { a: usize, b: bool };
+static go = fn(up: bool) -> usize {
+    let mut a: [usize; 6] = [1, 2, 3, 4, 5, 6];
+    let base = a[0].&raw;
+    unsafe {
+        if up {
+            copy(base, add(base, 2), 4);
+        } else {
+            copy(add(base, 2), base, 4);
+        }
+    }
+    a[0] * 100000 + a[1] * 10000 + a[2] * 1000 + a[3] * 100 + a[4] * 10 + a[5]
+};
+static records = fn() -> usize {
+    let src: [R; 2] = [R(struct { a = 7, b = true }), R(struct { a = 8, b = false })];
+    let mut dst: [R; 2] = [R(struct { a = 0, b = false }); 2];
+    unsafe { copy(src[0].&raw, dst[0].&raw, 2); }
+    let flags = if dst[0].b { if dst[1].b { 0 } else { 1000 } } else { 0 };
+    flags + dst[0].a * 10 + dst[1].a
+};
+"#,
+        &["go(true)", "go(false)", "records()"],
+    );
+}
+
+#[test]
+fn pointer_equality_keeps_what_m03_promises() {
+    // Same place equal, distinct live places of nonzero size unequal, and
+    // one past the end of an array compares by index within that array.
+    // The rest (one past the end against anything outside its array, e.g.
+    // the next row, zero-size places, dead allocations, `dangling()`) is
+    // unspecified, so it is not pinned here.
+    check(
+        r#"
+static S: [usize; 2] = [1, 2];
+static go = fn() -> usize {
+    let mut a: [usize; 3] = [0; 3];
+    let p = a[1].&raw;
+    let mut score = 0;
+    if p == unsafe { add(a[0].&raw, 1) } { score = score + 1; }
+    if p != a[2].&raw { score = score + 10; }
+    let end = unsafe { add(a[0].&raw, 3) };
+    if end == unsafe { add(a[2].&raw, 1) } { score = score + 100; }
+    if end != a[2].&raw { score = score + 1000; }
+    if S[1].&raw == unsafe { add(S[0].&raw, 1) } { score = score + 10000; }
+    score + unsafe { S[1].&raw.* }
+};
+"#,
+        "go()",
+    );
+}
+
+#[test]
+fn a_zero_length_copy_is_defined_through_any_pointer() {
+    // `memory.copy` traps on an address past the memory even for zero
+    // bytes; the language defines these.
+    check(
+        r#"
+static go = fn() -> usize {
+    let mut a: [usize; 2] = [1, 2];
+    let far = unsafe { add(a[0].&raw, 100000000) };
+    unsafe {
+        copy(far, a[0].&raw, 0);
+        copy(a[0].&raw, far, 0);
+        copy(dangling::<usize>(), a[1].&raw, 0);
+    }
+    a[0] + a[1]
+};
+"#,
+        "go()",
+    );
+}
+
+#[test]
+fn pointers_cross_calls_and_live_in_records() {
+    // A pointer to a parameter, one stored in a record and followed from
+    // the callee, and one minted through a deref (`p.*.f.&raw`).
+    check(
+        r#"
+type Cursor = struct { at: usize.&raw, step: usize };
+static bump = fn(c: Cursor) -> () {
+    unsafe { c.at.* = c.at.* + c.step; }
+};
+static twice = fn(n: usize) -> usize {
+    let p = n.&raw;
+    unsafe { p.* + p.* }
+};
+static go = fn() -> usize {
+    let mut r: struct { a: usize, b: usize } = struct { a = 1, b = 2 };
+    let whole = r.&raw;
+    let b = unsafe { whole.*.b.&raw };
+    bump(Cursor(struct { at = b, step = 5 }));
+    bump(Cursor(struct { at = r.a.&raw, step = 40 }));
+    r.a * 100 + r.b + twice(21)
+};
+"#,
+        "go()",
     );
 }

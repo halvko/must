@@ -7,18 +7,21 @@
 //! every callee statically, so a fn value has nothing left to carry at
 //! runtime (that is what "dictionaries die into direct calls" means
 //! concretely). A safe borrow is ONE slot: the byte address of its
-//! referent in linear memory. A value lives in wasm locals unless its
-//! place is borrowed; then it lives in its function's shadow-stack frame
-//! (see `emit.rs`), laid out in exactly the same slots, 8 bytes apiece.
+//! referent in linear memory, and a raw pointer is the same one slot. A
+//! value lives in wasm locals unless its place is borrowed or its address
+//! taken; then it lives in its function's shadow-stack frame (see
+//! `emit.rs`), laid out in exactly the same slots, 8 bytes apiece.
 //!
 //! **Uniform `i64` is deliberate, and unobservable.** Storage width is not
 //! semantics: what the language pins is the *operations* (`u8 + u8` traps
 //! outside `0..=255`, `i32 / i32` traps on `MIN / -1`), and those are
 //! right-sized in `emit.rs` regardless of how wide the slot holding them
 //! is. A `u8` lives zero-extended in an `i64` slot, an `i8`
-//! sign-extended. Nothing can observe the difference: safe code cannot
-//! turn a borrow into an integer, and there is no `size_of`, no raw
-//! pointer and no FFI in the supported subset.
+//! sign-extended. Nothing can observe the difference: no pointer turns
+//! into an integer, there is no `size_of`, `add`/`offset`/`copy` count
+//! elements rather than bytes, and an `extern` signature may carry an
+//! address only to 64-bit integers or arrays of them (see
+//! [`foreign_layout_mismatch`]).
 //!
 //! **Field order is MIR's canonical order — which for records means
 //! NAME-SORTED, not definition order (X14).** The definition-ordering
@@ -27,12 +30,13 @@
 //! canonical order is the only one that exists (`Ty::Record` sorts, and
 //! `ProjElem::Field` indices are already resolved against that sort), so
 //! the backend inherits it. Since layout is unobservable here, nothing
-//! leaks. The moment layout *becomes* observable — FFI, raw pointers into
-//! aggregates, `size_of` — definition order has to be plumbed down to the
-//! backend.
+//! leaks (a raw pointer into a record can only be compared for equality,
+//! and `add` off a field is undefined behavior). The moment layout
+//! *becomes* observable — FFI, pointer ordering, `size_of` — definition
+//! order has to be plumbed down to the backend.
 
 use base_db::Db;
-use hir::{ConstArgValue, GenericArg, Ty};
+use hir::{ConstArgValue, GenericArg, IntKind, Ty};
 
 /// A construct this backend does not compile (yet). Carries the phrase
 /// that names it in the refusal diagnostic.
@@ -92,9 +96,8 @@ fn slots_at(db: &dyn Db, ty: &Ty, depth: u32) -> Layout<u32> {
             }
             Nominal::Enum(variants) => Ok(enum_layout_at(db, &variants, depth)?.slots),
         },
-        Ty::RawPtr { .. } => Err(Unsupported::new(
-            "a raw pointer (heap and pointer primitives are out of scope for this backend)",
-        )),
+        // The pointee's byte address.
+        Ty::RawPtr { .. } => Ok(1),
         // The referent's byte address. The aliasing contract is not this
         // backend's to check: the static loan check is the fence (M14),
         // and `mir::mir_checked` plants a trap wherever it refused. In an
@@ -124,18 +127,15 @@ fn array_len(len: &ConstArgValue) -> Layout<u32> {
     }
 }
 
-/// What a `ProjElem::Deref` step lands on: a safe borrow's referent. A
-/// raw pointer stays refused — its validity is the interpreter's runtime
-/// check, which compiled code has no way to repeat.
+/// What a `ProjElem::Deref` step lands on: a borrow's referent or a raw
+/// pointer's pointee. Compiled code does not check a raw pointer's
+/// validity.
 pub fn referent(ty: &Ty) -> Layout<Ty> {
     match ty {
         Ty::Borrow { referent, .. } => Ok((**referent).clone()),
-        Ty::RawPtr { .. } => Err(Unsupported::new(
-            "a raw-pointer dereference (heap and pointer primitives are out of scope \
-             for this backend)",
-        )),
+        Ty::RawPtr { pointee } => Ok((**pointee).clone()),
         other => Err(Unsupported::new(format!(
-            "dereferencing `{}`, which is not a borrow",
+            "dereferencing `{}`, which is not a pointer",
             other.display()
         ))),
     }
@@ -381,7 +381,8 @@ fn eq_plan_into(db: &dyn Db, ty: &Ty, out: &mut Vec<EqSlot>, depth: u32) -> Layo
     }
     match ty {
         Ty::Unit | Ty::Never | Ty::Fn(_) => Ok(()),
-        Ty::Bool | Ty::Int(_) | Ty::Char => {
+        // A raw pointer compares by address.
+        Ty::Bool | Ty::Int(_) | Ty::Char | Ty::RawPtr { .. } => {
             out.push(EqSlot::Value);
             Ok(())
         }
@@ -454,6 +455,69 @@ fn mentions_str(db: &dyn Db, ty: &Ty, depth: u32) -> bool {
     }
 }
 
+/// The first pointer (raw or borrow) inside a value of `ty` whose pointee
+/// a foreign callee would read in a different layout from this backend's
+/// slots, if there is one.
+pub fn foreign_layout_mismatch(db: &dyn Db, ty: &Ty) -> Option<Ty> {
+    pointer_mismatch_at(db, ty, 0)
+}
+
+fn pointer_mismatch_at(db: &dyn Db, ty: &Ty, depth: u32) -> Option<Ty> {
+    if depth > MAX_TYPE_DEPTH {
+        return None;
+    }
+    let fields = |fields: &[(String, Ty)]| {
+        fields
+            .iter()
+            .find_map(|(_, field)| pointer_mismatch_at(db, field, depth + 1))
+    };
+    match ty {
+        Ty::RawPtr { pointee: target }
+        | Ty::Borrow {
+            referent: target, ..
+        } => (!slot_exact(target)).then(|| ty.clone()),
+        Ty::Record(record) => fields(&record.fields),
+        Ty::Array { elem, .. } => pointer_mismatch_at(db, elem, depth + 1),
+        Ty::Named(_) => match nominal(db, ty) {
+            Ok(Nominal::Struct(named)) => fields(&named),
+            Ok(Nominal::Enum(variants)) => variants.iter().find_map(|(_, payload)| {
+                payload
+                    .iter()
+                    .find_map(|ty| pointer_mismatch_at(db, ty, depth + 1))
+            }),
+            Err(_) => None,
+        },
+        _ => None,
+    }
+}
+
+/// Whether `ty`'s slots are byte for byte the layout a foreign callee
+/// expects: 64-bit integers and arrays of them.
+// TODO: halvko/must#304: a record or struct is refused because its fields
+// are name-sorted, not in definition order.
+fn slot_exact(ty: &Ty) -> bool {
+    match ty {
+        Ty::Unit => true,
+        Ty::Int(kind) => matches!(
+            kind,
+            IntKind::I64 | IntKind::U64 | IntKind::Usize | IntKind::Isize
+        ),
+        Ty::Array { elem, .. } => slot_exact(elem),
+        _ => false,
+    }
+}
+
+/// How many bytes one element of `pointee` spans in memory: the stride
+/// `add`, `offset` and `copy` count in.
+pub fn stride(db: &dyn Db, pointee: &Ty) -> Layout<u32> {
+    slots(db, pointee)?
+        .checked_mul(SLOT_BYTES)
+        .ok_or_else(|| Unsupported::new("a pointee of more than 4GiB"))
+}
+
+/// Bytes per slot in memory.
+pub const SLOT_BYTES: u32 = 8;
+
 /// Substitute an instance's generic arguments through a type — the step
 /// that turns MIR's decl-keyed (erased) types into the concrete types a
 /// layout can be computed from.
@@ -493,5 +557,28 @@ mod tests {
         assert_eq!(slots(&db, &borrow), Ok(1));
         assert_eq!(slots(&db, &in_record), Ok(1));
         assert_eq!(slots(&db, &in_array), Ok(2));
+    }
+
+    /// A borrow crossing an `extern` signature is judged by its referent
+    /// exactly as a raw pointer is.
+    // TODO: halvko/must#286: source cannot write a borrow in an `extern`
+    // signature, so only this test reaches it.
+    #[test]
+    fn a_borrow_to_a_narrow_referent_cannot_cross_an_extern_signature() {
+        let db = RootDatabase::default();
+        let borrow = |referent: Ty| Ty::Borrow {
+            mutable: true,
+            region: Region::Erased,
+            referent: Arc::new(referent),
+        };
+        let bytes = borrow(Ty::Array {
+            elem: Arc::new(Ty::Int(IntKind::U8)),
+            len: ConstArgValue::Int(4),
+        });
+        assert_eq!(foreign_layout_mismatch(&db, &bytes), Some(bytes.clone()));
+        let in_record = Ty::record(vec![("buf".to_owned(), bytes.clone())]);
+        assert_eq!(foreign_layout_mismatch(&db, &in_record), Some(bytes));
+        let words = borrow(Ty::Int(IntKind::U64));
+        assert_eq!(foreign_layout_mismatch(&db, &words), None);
     }
 }

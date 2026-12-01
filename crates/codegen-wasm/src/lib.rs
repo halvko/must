@@ -4,11 +4,10 @@
 //! unwinder, no scheduler and no support library. What it does have is
 //! exactly what the three-layer platform model (P01) permits: platform
 //! *imports* for effects (`print`), data segments for string literals and
-//! const-baked statics, a shadow stack for locals that are borrowed (a
-//! global and the memory past the read-only data; see `emit.rs`), and
-//! `unreachable` for traps. The module IS a
-//! platform instance: it exports `main`, and the host supplies the
-//! effects.
+//! const-baked statics, a shadow stack for locals that are borrowed or have
+//! their address taken (a global and the memory past the read-only data;
+//! see `emit.rs`), and `unreachable` for traps. The module IS a platform
+//! instance: it exports `main`, and the host supplies the effects.
 //!
 //! **What compilation means here.** Every reachable function is
 //! monomorphized (`mono.rs`), laid out into `i64` slots (`layout.rs`) and
@@ -16,12 +15,16 @@
 //! resolved at compile time and disappear: a bound-directed call becomes a
 //! direct `call`. Nothing is dispatched dynamically anywhere.
 //!
-//! **Refusals, never silence.** Anything the backend cannot compile —
-//! raw pointers, the heap builtins, a callee it cannot pin down — is
-//! reported as a located "not supported by the wasm backend yet"
-//! diagnostic naming the construct. A program either compiles to
-//! something that behaves exactly like the interpreter (which the
-//! differential harness checks) or is refused.
+//! **Refusals, never silence.** Anything the backend cannot compile (the
+//! heap builtins, an address crossing an `extern` signature to anything
+//! but 64-bit integers or arrays of them, a callee it cannot pin down) is
+//! reported as a located "not supported by the wasm backend yet" diagnostic
+//! naming the construct. A program either compiles to something that
+//! behaves exactly like the interpreter (which the differential harness
+//! checks) or is refused, except where the language leaves the answer
+//! open: undefined behavior (a bad deref, `add` off an array element)
+//! compiles unchecked, and the comparison of pointers M03 leaves
+//! unspecified is plain address equality.
 
 pub mod emit;
 pub mod layout;

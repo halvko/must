@@ -525,6 +525,17 @@ impl FuncBody {
         self.code.push(0x00);
     }
 
+    /// `memory.copy` (bulk memory): copy the `i32` byte count on top of
+    /// the stack from the source address below it to the destination
+    /// address below that. Overlapping ranges are copied as if through a
+    /// buffer.
+    pub fn memory_copy(&mut self) {
+        self.op(0xFC);
+        uleb(&mut self.code, 10);
+        self.code.push(0x00); // destination memory
+        self.code.push(0x00); // source memory
+    }
+
     // --- constants ---------------------------------------------------
 
     pub fn i32_const(&mut self, value: i32) {

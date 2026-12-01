@@ -327,7 +327,8 @@ fn a_declared_extern_item_becomes_a_real_wasm_import_and_is_called_through() {
     // declaration's own name is the import's field name (module `must`,
     // `print`'s sibling), it lands in the import section, and the call
     // goes through it, whether its type is `unsafe fn` or safe. (`read`
-    // itself needs a raw pointer, which this backend refuses by name.)
+    // itself takes a raw pointer, which this backend refuses in an `extern`
+    // signature by name.)
     for source in [
         r#"
 unsafe extern static host_tick: unsafe fn(i64) -> i64;
@@ -374,33 +375,97 @@ static main = fn () -> i64 { host_tick(7) };
     }
 }
 
+/// What `compile` says about `source`'s `main()`: `Ok` or the refusal.
+fn compile_outcome(source: &str) -> Result<(), String> {
+    harness::on_budget(|| {
+        let db = RootDatabase::default();
+        let loc = harness::prepare(&db, source, "main()");
+        match codegen_wasm::compile(&db, &loc) {
+            Ok(_) => Ok(()),
+            Err(codegen_wasm::CompileError::Unsupported(refusal)) => Err(refusal.message()),
+            Err(other) => panic!("not a refusal: {}", other.message()),
+        }
+    })
+}
+
 #[test]
 fn an_extern_item_whose_signature_has_no_wasm_shape_is_refused_by_name() {
-    // The `read` primitive itself, on this backend: its buffer parameter
-    // is a raw pointer, and pointers are out of scope here. The refusal
+    // The `read` primitive itself, on this backend: the host would write
+    // bytes into memory this backend lays out in 8-byte slots. The refusal
     // names the ITEM — which boundary is unavailable is the useful half.
-    let message = harness::on_budget(|| {
-        let db = RootDatabase::default();
-        let source = r#"
+    let source = r#"
 unsafe extern static read: unsafe fn(u8.&raw, usize) -> i64;
 static main = fn () -> i64 {
     let mut b: u8 = 0;
     unsafe { read(b.&raw, 1) }
 };
 "#;
-        let loc = harness::prepare(&db, source, "main()");
-        let Err(codegen_wasm::CompileError::Unsupported(refusal)) =
-            codegen_wasm::compile(&db, &loc)
-        else {
-            panic!("the backend must refuse an `extern` item it cannot lay out");
-        };
-        refusal.message()
-    });
     assert_eq!(
-        message,
-        "a raw pointer (heap and pointer primitives are out of scope for this backend) \
-         in the `extern` item `read`'s signature is not supported by the wasm backend yet"
+        compile_outcome(source),
+        Err(
+            "an address of type `u8.&raw` (its pointee is not in the byte layout a foreign \
+             callee reads: values take 8-byte slots and record fields are ordered by name) in \
+             the `extern` item `read`'s signature is not supported by the wasm backend yet"
+                .to_owned()
+        )
     );
+}
+
+#[test]
+fn an_extern_address_is_judged_by_its_pointee_wherever_it_sits() {
+    // A result and an address inside a by-value struct are refused like a
+    // raw parameter, and so is a record pointee (its slots are name-sorted)
+    // even of 64-bit fields; 64-bit integers and arrays of them cross.
+    // (Borrows: `layout.rs`'s unit tests.)
+    let refused = [
+        (
+            r#"
+unsafe extern static f: unsafe fn() -> u8.&raw;
+static main = fn () -> () {
+    unsafe { f(); }
+};
+"#,
+            "`u8.&raw`",
+        ),
+        (
+            r#"
+type Buf = struct { at: bool.&raw, len: usize };
+unsafe extern static f: unsafe fn(Buf) -> ();
+static main = fn () -> () {
+    let mut b = false;
+    unsafe { f(Buf(struct { at = b.&raw, len = 1 })); }
+};
+"#,
+            "`bool.&raw`",
+        ),
+        (
+            r#"
+type Vec = struct { len: u64, cap: u64 };
+unsafe extern static f: unsafe fn(Vec.&raw) -> ();
+static main = fn () -> () {
+    let mut v = Vec(struct { len = 3, cap = 8 });
+    unsafe { f(v.&raw); }
+};
+"#,
+            "`Vec.&raw`",
+        ),
+    ];
+    for (source, names) in refused {
+        let outcome = compile_outcome(source);
+        assert!(
+            matches!(&outcome, Err(message) if message.contains(names)
+                && message.contains("in the `extern` item `f`'s signature")),
+            "{source}\n{outcome:?}"
+        );
+    }
+    let crosses = r#"
+unsafe extern static f: unsafe fn([u64; 2].&raw) -> usize.&raw;
+static main = fn () -> () {
+    let mut a: [u64; 2] = [1, 2];
+    unsafe { f(a.&raw); }
+};
+"#;
+    assert_eq!(compile_outcome(crosses), Ok(()), "{crosses}");
 }
 
 #[test]
