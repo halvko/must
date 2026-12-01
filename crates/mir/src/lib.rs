@@ -35,7 +35,7 @@ pub mod unused;
 
 use base_db::Db;
 use hir::body::BinOp;
-use hir::{BindingId, Builtin, ExprId, IntValue, ItemId, ItemLoc, Ty};
+use hir::{BindingId, Builtin, ExprId, IntValue, ItemId, ItemLoc, Scalar, Ty};
 use la_arena::{Arena, Idx};
 
 pub type LocalId = Idx<LocalData>;
@@ -290,6 +290,20 @@ pub enum ValueExpr {
     /// the operation (an overflow — unsigned non-zero, or the signed
     /// minimum — is an ordinary runtime trap; eager in const contexts).
     UnaryNeg(Operand),
+    /// `x.into::<T>()`, and the converting half of `x.try_into::<T>()`: the
+    /// integer or `char` operand as a `to`. It must fit (the checker allows
+    /// only lossless `into`, and `try_into` tests [`ValueExpr::Fits`]
+    /// first); a value that does not is an internal error.
+    Convert {
+        op: Operand,
+        to: Scalar,
+    },
+    /// Whether the integer or `char` operand is a value of `to`: the test
+    /// `x.try_into::<T>()` branches on.
+    Fits {
+        op: Operand,
+        to: Scalar,
+    },
     /// Builds a compound value from its parts. `ops` line up with
     /// `kind`'s canonical field order — for [`AggregateKind::Record`],
     /// sorted by name, matching [`Ty::Record`]'s canonical order. Lowering

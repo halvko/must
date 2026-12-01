@@ -33,7 +33,7 @@ use crate::suggest::{MustBind, missing_fields_plan, must_bind_reasons, variant_p
 use crate::traits::BoundDotCandidate;
 use crate::ty::{
     ConstArgValue, GenericArg, IntKind, IntValue, NamedTy, ParamScope, ReceiverShape, Region,
-    ResolvedVariant, Safety, SelfPosition, Ty, TyVar, TyVarValue, builtin_type_by_name,
+    ResolvedVariant, Safety, Scalar, SelfPosition, Ty, TyVar, TyVarValue, builtin_type_by_name,
     dot_callable, enum_variants, generic_param_scope, lower_type_ref_in, map_infer_vars,
     member_self_position, member_self_ty, self_position_of, signature, type_underlying_for,
 };
@@ -124,6 +124,9 @@ pub struct InferenceResult {
     /// and a builtin member is spelled to the same shape (TR01) — no
     /// second convention for the backend or the interpreter to learn.
     pub builtin_member_of_expr: ArenaMap<ExprId, Builtin>,
+    /// Each `into`/`try_into` call whose target is known and an integer
+    /// type or `char`, keyed by the call.
+    pub conversion_of_expr: ArenaMap<ExprId, Conversion>,
     /// Bound-directed member calls — `x.fmt(w)` on a rigid `T: Display`
     /// receiver, or a qualified call whose `Self` resolved to a bounded
     /// rigid param — keyed by the CALL expression. MIR lowers these as
@@ -915,6 +918,13 @@ pub enum InferenceDiagnostic {
         /// then carries the squiggle instead.
         pat: Option<PatId>,
     },
+    /// `x.into::<T>()` or `x.try_into::<T>()` where `T` is not an integer
+    /// type or `char`.
+    ConversionTargetNotScalar {
+        /// The callee, `x.into`.
+        expr: ExprId,
+        ty: Ty,
+    },
     /// A literal that does not fit the integer type its defining use
     /// resolved it to (`300` in `u8`; `-1` in any unsigned type). Reported
     /// at resolution, range-checked with the sign applied (`-128` fits
@@ -1523,6 +1533,7 @@ impl InferenceDiagnostic {
             | InferenceDiagnostic::TypeConstArgUnsupported { expr, .. }
             | InferenceDiagnostic::CannotInferNumberType { expr, .. }
             | InferenceDiagnostic::IntLiteralOutOfRange { expr, .. }
+            | InferenceDiagnostic::ConversionTargetNotScalar { expr, .. }
             | InferenceDiagnostic::DerefNonPointer { expr, .. }
             | InferenceDiagnostic::IndexNonArray { expr, .. }
             | InferenceDiagnostic::IndexOutOfBounds { expr, .. }
@@ -2188,6 +2199,12 @@ impl InferenceDiagnostic {
             InferenceDiagnostic::IntLiteralOutOfRange { literal, ty, .. } => {
                 format!("`{literal}` does not fit in `{}`", ty.display())
             }
+            InferenceDiagnostic::ConversionTargetNotScalar { ty, .. } => {
+                format!(
+                    "cannot convert to `{}`: conversions are between integer types and `char`",
+                    ty.display()
+                )
+            }
             InferenceDiagnostic::DerefNonPointer { ty, .. } => {
                 format!("type `{}` cannot be dereferenced", ty.display())
             }
@@ -2792,6 +2809,9 @@ pub(crate) struct InferCtx<'db> {
     /// Field accesses and indexes waiting for their receiver's type, in
     /// traversal order.
     deferred_projections: Vec<DeferredProjection>,
+    /// Every `into`/`try_into` call, judged in [`Self::finish`] once its
+    /// target is known.
+    pending_conversions: Vec<PendingConversion>,
     /// Matches that already told the user their scrutinee has no known
     /// type ([`InferenceDiagnostic::VariantPatUnknownScrutinee`], which
     /// names the fix: annotate the scrutinee). A PATTERN literal in such a
@@ -2876,6 +2896,28 @@ struct DotCall<'a> {
     receiver_shape: ReceiverShape,
     /// The expectation recorded for the callee.
     callee_expectation: Ty,
+}
+
+/// An `into` or `try_into` call between two scalars; whether an `into` may
+/// lose the value is [`crate::conversion_check`]'s question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Conversion {
+    /// The callee, `x.into`.
+    pub callee: ExprId,
+    /// `try_into`, which answers a `Result`.
+    pub fallible: bool,
+    pub from: Scalar,
+    pub to: Scalar,
+}
+
+/// An `into`/`try_into` call whose target may not be known yet.
+struct PendingConversion {
+    call: ExprId,
+    callee: ExprId,
+    fallible: bool,
+    from: Scalar,
+    /// The target: the builtin's type parameter at this call.
+    to: Ty,
 }
 
 /// One `T: Trait` obligation at an instantiation edge, awaiting its
@@ -3103,6 +3145,7 @@ impl<'db> InferCtx<'db> {
             pending_instantiations: Vec::new(),
             pending_empty_arrays: Vec::new(),
             deferred_projections: Vec::new(),
+            pending_conversions: Vec::new(),
             pending_number_literals: Vec::new(),
             unresolved_scrutinees: rustc_hash::FxHashSet::default(),
             broken_pats: rustc_hash::FxHashSet::default(),
@@ -3964,6 +4007,32 @@ impl<'db> InferCtx<'db> {
                     });
             }
         }
+        // Conversions, now that their targets are known. An undetermined
+        // target was reported by the loop above.
+        for conversion in std::mem::take(&mut self.pending_conversions) {
+            let to = resolve_fully(&mut self.table, &conversion.to);
+            if to.contains_infer() || to.contains_error() {
+                continue;
+            }
+            let Some(target) = Scalar::of(&to) else {
+                self.result
+                    .diagnostics
+                    .push(InferenceDiagnostic::ConversionTargetNotScalar {
+                        expr: conversion.callee,
+                        ty: to,
+                    });
+                continue;
+            };
+            self.result.conversion_of_expr.insert(
+                conversion.call,
+                Conversion {
+                    callee: conversion.callee,
+                    fallible: conversion.fallible,
+                    from: conversion.from,
+                    to: target,
+                },
+            );
+        }
         // Empty array literals whose element type nothing ever pinned —
         // the array sibling of the loop above.
         let pending = std::mem::take(&mut self.pending_empty_arrays);
@@ -4317,6 +4386,7 @@ impl<'db> InferCtx<'db> {
                 | InferenceDiagnostic::ArrayConstArg { .. }
                 | InferenceDiagnostic::CannotInferNumberType { .. }
                 | InferenceDiagnostic::IntLiteralOutOfRange { .. }
+                | InferenceDiagnostic::ConversionTargetNotScalar { .. }
                 | InferenceDiagnostic::PatIntLiteralTooLarge { .. }
                 | InferenceDiagnostic::NotDotCallable { .. }
                 | InferenceDiagnostic::MemberWantsBorrowReceiver { .. }
@@ -6437,10 +6507,16 @@ impl<'db> InferCtx<'db> {
                         self.infer_args_broken(args);
                         return self.finish_dot_call(expr, Ty::Error, expected, cause);
                     }
+                    if matches!(builtin, Builtin::Into | Builtin::TryInto) {
+                        let from = Scalar::of(&member_recv)
+                            .expect("`Builtin::members_of` offers conversions only on scalars");
+                        let ty = self.infer_conversion_call(call, builtin, from, member_args);
+                        return self.finish_dot_call(expr, ty, expected, cause);
+                    }
                     // Resolved, and a builtin member has no binder: one
                     // of the three places the refusal is TRUE.
                     self.refuse_member_args(callee, callee, |_| name.to_owned(), member_args);
-                    let ty = self.infer_builtin_member_call(call, builtin);
+                    let ty = self.infer_builtin_member_call(call, builtin, &member_recv);
                     return self.finish_dot_call(expr, ty, expected, cause);
                 }
                 // Nothing carries the call: an impl missing the
@@ -6684,11 +6760,57 @@ impl<'db> InferCtx<'db> {
     /// [`Self::infer_member_call`]'s shape with none of the instantiation
     /// (a builtin member has no binder, no owner and no regions), so it is
     /// just the signature and the shared dot-call tail.
-    fn infer_builtin_member_call(&mut self, call: &DotCall<'_>, builtin: Builtin) -> Ty {
+    fn infer_builtin_member_call(
+        &mut self,
+        call: &DotCall<'_>,
+        builtin: Builtin,
+        receiver: &Ty,
+    ) -> Ty {
         self.result
             .builtin_member_of_expr
             .insert(call.expr, builtin);
-        self.finish_receiver_call(call, builtin_type(self.db, builtin))
+        self.finish_receiver_call(call, builtin_member_type(self.db, builtin, receiver))
+    }
+
+    /// `x.into::<T>()` / `x.try_into::<T>()`: the builtin's one type
+    /// parameter is the target, spent from the member turbofish or left to
+    /// the expected type. Whether the pair converts is judged in
+    /// [`Self::finish`], once the target is known.
+    fn infer_conversion_call(
+        &mut self,
+        call: &DotCall<'_>,
+        builtin: Builtin,
+        from: Scalar,
+        member_args: &mut Option<&[GenericArgData]>,
+    ) -> Ty {
+        let loc = crate::scopes::prelude_loc(self.db, builtin.name());
+        let sig = builtin_member_type(self.db, builtin, &from.ty());
+        let subst = self.member_own_type_subst(
+            call.expr,
+            call.callee,
+            &sig,
+            0,
+            member_args,
+            &MemberSite {
+                path: SiteName::Builtin(builtin),
+                spelling: TurbofishSpelling::Dot,
+                owner_is_trait: false,
+                owner_hint: None,
+            },
+        );
+        let to = subst.get(&0).cloned().unwrap_or(Ty::Error);
+        self.pending_conversions.push(PendingConversion {
+            call: call.expr,
+            callee: call.callee,
+            fallible: builtin == Builtin::TryInto,
+            from,
+            to,
+        });
+        let inst = instantiate_scheme(&sig, &loc, &subst, &FxHashMap::default());
+        self.result
+            .builtin_member_of_expr
+            .insert(call.expr, builtin);
+        self.finish_receiver_call(call, inst)
     }
 
     /// Consume a member turbofish that nothing could spend, SILENTLY —
@@ -8163,26 +8285,17 @@ impl<'db> InferCtx<'db> {
                 return Ty::Error;
             }
         };
-        let variants = enum_variants(self.db, named.decl.to_id(self.db));
-        // A broken enum declaration carries its own diagnostic.
-        let Some(variants) = variants.as_ref() else {
-            return Ty::Error;
-        };
-        let Some(index) = variants.iter().position(|(name, _)| name == variant) else {
+        let Some(resolved) =
+            ResolvedVariant::named(self.db, named.decl.clone(), named.args, variant)
+        else {
             self.result
                 .diagnostics
                 .push(InferenceDiagnostic::NoSuchVariant {
                     expr,
-                    item: named.decl.clone(),
+                    item: named.decl,
                     name: variant.to_owned(),
                 });
             return Ty::Error;
-        };
-        let resolved = ResolvedVariant {
-            decl: named.decl,
-            args: named.args,
-            index: index as u32,
-            name: std::sync::Arc::from(variant),
         };
         let ty = resolved.value_ty(self.db);
         self.result.variant_of_expr.insert(expr, resolved);
@@ -10976,6 +11089,28 @@ fn priced(builtin: Builtin, ty: Ty) -> Ty {
     }
 }
 
+/// The type of the builtin member `builtin` on a `receiver`, the one way to
+/// ask a member's type: a conversion's receiver is its own, and its target
+/// is the rigid `T` of the builtin's binder. Every other builtin member has
+/// its [`builtin_type`].
+pub fn builtin_member_type(db: &dyn Db, builtin: Builtin, receiver: &Ty) -> Ty {
+    let target = |name: &str| {
+        Ty::Param(crate::ty::ParamTy {
+            item: crate::scopes::prelude_loc(db, name),
+            index: 0,
+            name: std::sync::Arc::from("T"),
+        })
+    };
+    match builtin {
+        Builtin::Into => Ty::fn_type(vec![receiver.clone()], target(builtin.name())),
+        Builtin::TryInto => Ty::fn_type(
+            vec![receiver.clone()],
+            Ty::Named(crate::conversion_result(db, target(builtin.name()))),
+        ),
+        _ => builtin_type(db, builtin),
+    }
+}
+
 fn builtin_type_unpriced(db: &dyn Db, builtin: Builtin) -> Ty {
     match builtin {
         Builtin::Print => Ty::fn_type(vec![Ty::Str], Ty::Unit),
@@ -11022,6 +11157,11 @@ fn builtin_type_unpriced(db: &dyn Db, builtin: Builtin) -> Ty {
         | Builtin::Offset
         | Builtin::Copy
         | Builtin::Dangling => Ty::Error,
+        // A conversion's type depends on its receiver:
+        // `builtin_member_type` is the one way to ask it.
+        Builtin::Into | Builtin::TryInto => {
+            unreachable!("a conversion's type is asked through `builtin_member_type`")
+        }
     }
 }
 
@@ -11054,7 +11194,9 @@ fn builtin_generics(builtin: Builtin) -> Option<&'static [GenericParamData]> {
         | Builtin::Dangling
         | Builtin::Add
         | Builtin::Offset
-        | Builtin::Copy => Some(ONE_TYPE_PARAM.as_slice()),
+        | Builtin::Copy
+        | Builtin::Into
+        | Builtin::TryInto => Some(ONE_TYPE_PARAM.as_slice()),
         Builtin::Print
         | Builtin::Panic
         | Builtin::IndexOutOfBounds
@@ -11124,6 +11266,9 @@ fn builtin_scheme(db: &dyn Db, builtin: Builtin) -> (ItemLoc, Ty) {
         | Builtin::StrFromUtf8
         | Builtin::StrFromUtf8Unchecked => {
             unreachable!("not a scheme-shaped builtin")
+        }
+        Builtin::Into | Builtin::TryInto => {
+            unreachable!("a conversion's scheme is built from its receiver")
         }
     };
     // Same stamp as the monomorphic path: `dealloc_array`'s SCHEME is an

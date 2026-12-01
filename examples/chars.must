@@ -55,6 +55,29 @@ static char_count = fn (s: str) -> usize {
     }
 };
 
+// The sum of a string's digits, skipping anything else. A `char` is not a
+// number, but it converts to one: `c.into::<u32>()` is its codepoint, which
+// always fits, and the digits are ten codepoints in a row from '0'.
+static digit_sum = fn (s: str) -> u32 {
+    let zero = '0'.into::<u32>();
+    let mut sum = 0;
+    let mut i = 0;
+    loop {
+        match s.next_char(i) {
+            ::Char(c, next) => {
+                let code = c.into::<u32>();
+                if code >= zero {
+                    if code <= zero + 9 {
+                        sum = sum + (code - zero);
+                    }
+                }
+                i = next;
+            },
+            ::End => break sum,
+        }
+    }
+};
+
 // Digits render by pushing "0".."9" — there is no int→str conversion, and
 // no `%` operator either, so the remainder is `n - (n / 10) * 10`.
 static digit = fn (d: isize) -> str {
@@ -107,6 +130,12 @@ static main = fn {
     // of adding one.
     if char_count("smørre") == 6 {
         print("\"smørre\": six characters, seven bytes\n");
+    } else {
+        print("unexpected\n");
+    }
+
+    if digit_sum("Dec 2024") == 8 {
+        print("the digits of 2024 add up to 8\n");
     } else {
         print("unexpected\n");
     }

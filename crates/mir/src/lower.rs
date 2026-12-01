@@ -217,6 +217,7 @@ impl LowerCtx<'_> {
             unsafe_check,
             outlives,
             linear,
+            conversions,
         } = self.findings;
         let mut pat_traps = Vec::new();
         let mut pat_errors = Vec::new();
@@ -414,6 +415,9 @@ impl LowerCtx<'_> {
                 // The safe-borrow twins, keyed the same way: the value that
                 // cannot be produced is the borrow.
                 InferenceDiagnostic::DotThroughBorrow { expr, .. }
+                // A conversion target that is not a scalar: keyed on the
+                // callee, which the call's lowering looks up.
+                | InferenceDiagnostic::ConversionTargetNotScalar { expr, .. }
                 | InferenceDiagnostic::BorrowNonPlace { expr, .. }
                 | InferenceDiagnostic::MoveOutOfBorrow { expr, .. } => {
                     push_trap(&mut self.value_traps, *expr, diag.message());
@@ -505,6 +509,11 @@ impl LowerCtx<'_> {
                     }
                 }
             }
+        }
+        // A refused `into`: keyed on the callee, which the call's lowering
+        // looks up.
+        for diag in conversions {
+            push_trap(&mut self.value_traps, diag.expr(), diag.message());
         }
         for diag in unsafe_check {
             match diag {
@@ -1061,6 +1070,9 @@ impl LowerCtx<'_> {
                 // to the dot-callable shape (TR01).
                 if let Some(builtin) = self.infer.builtin_member_of_expr.get(expr).copied() {
                     let arg_ops = self.lower_call_operands(b, shape.operands());
+                    if matches!(builtin, hir::Builtin::Into | hir::Builtin::TryInto) {
+                        return self.lower_conversion(b, expr, *callee, arg_ops);
+                    }
                     return self.lower_resolved_member_call(b, expr, *callee, arg_ops, |_, _| {
                         Ok(Operand::Const(Const::Builtin(builtin)))
                     });
@@ -3963,20 +3975,8 @@ impl LowerCtx<'_> {
         mut arg_ops: Vec<Operand>,
         make_callee: impl FnOnce(&mut Self, &mut BodyBuilder) -> Result<Operand, String>,
     ) -> Operand {
-        // A refused member path (its turbofish, its trait): the callee is
-        // never lowered as a value, so its trap lands on the call too.
-        let callee_refusal = self.value_traps.get(&callee).cloned();
-        if callee_refusal.is_some() {
-            self.refused_mention_args(b, callee);
-        }
-        let refusal = self.call_refusal(b, expr);
-        if refusal.is_some() || callee_refusal.is_some() {
-            let messages = refusal
-                .into_iter()
-                .chain(callee_refusal)
-                .flatten()
-                .collect::<Vec<_>>();
-            return self.trap(b, expr, messages);
+        if let Some(trap) = self.member_call_refusal(b, expr, callee) {
+            return trap;
         }
         match self.dict_operands(expr) {
             Ok(ops) => arg_ops.extend(ops),
@@ -4002,6 +4002,123 @@ impl LowerCtx<'_> {
             expr,
         );
         b.current = next;
+        Operand::Copy(dest.into())
+    }
+
+    /// The trap of a member call refused by a diagnostic on the call or
+    /// on its callee (a refused turbofish or trait, a refused conversion),
+    /// or `None` when the call may run.
+    fn member_call_refusal(
+        &mut self,
+        b: &mut BodyBuilder,
+        expr: ExprId,
+        callee: ExprId,
+    ) -> Option<Operand> {
+        // The callee is never lowered as a value, so its trap lands on the
+        // call too.
+        let callee_refusal = self.value_traps.get(&callee).cloned();
+        if callee_refusal.is_some() {
+            self.refused_mention_args(b, callee);
+        }
+        let refusal = self.call_refusal(b, expr);
+        if refusal.is_none() && callee_refusal.is_none() {
+            return None;
+        }
+        let messages = refusal
+            .into_iter()
+            .chain(callee_refusal)
+            .flatten()
+            .collect::<Vec<_>>();
+        Some(self.trap(b, expr, messages))
+    }
+
+    /// `x.into::<T>()` and `x.try_into::<T>()`: no call. `into` is a
+    /// [`ValueExpr::Convert`]; `try_into` tests [`ValueExpr::Fits`] and
+    /// builds `Ok` with the converted value, or `Err` of an `OutOfRange`.
+    /// The result's type comes from the target, never from the call's
+    /// recorded type, which a mismatch replaces with the expected one.
+    fn lower_conversion(
+        &mut self,
+        b: &mut BodyBuilder,
+        expr: ExprId,
+        callee: ExprId,
+        arg_ops: Vec<Operand>,
+    ) -> Operand {
+        if let Some(trap) = self.member_call_refusal(b, expr, callee) {
+            return trap;
+        }
+        let (Some(&hir::infer::Conversion { fallible, to, .. }), Some(op)) = (
+            self.infer.conversion_of_expr.get(expr),
+            arg_ops.into_iter().next(),
+        ) else {
+            // Every way to get here reports a diagnostic, and every such
+            // diagnostic traps above.
+            return self.trap(
+                b,
+                expr,
+                vec!["internal error: a conversion with no target".to_owned()],
+            );
+        };
+        if !fallible {
+            let dest = b.temp(to.ty());
+            b.push_assign(dest, ValueExpr::Convert { op, to }, expr);
+            return Operand::Copy(dest.into());
+        }
+        let result = hir::conversion_result(self.db, to.ty());
+        let variant = |name: &str| {
+            hir::ResolvedVariant::named(self.db, result.decl.clone(), result.args.clone(), name)
+        };
+        let (Some(ok), Some(err)) = (variant("Ok"), variant("Err")) else {
+            return self.trap(
+                b,
+                expr,
+                vec!["internal error: the prelude's `Result` lacks a variant".to_owned()],
+            );
+        };
+        // A nominal struct is its record at runtime, so `OutOfRange` is the
+        // empty record (pinned by hir's
+        // `the_prelude_out_of_range_is_an_empty_struct`).
+        let out_of_range_ty = hir::out_of_range(self.db);
+        let dest = b.temp(ok.enum_ty());
+        let fits = b.temp(Ty::Bool);
+        b.push_assign(fits, ValueExpr::Fits { op: op.clone(), to }, expr);
+        let ok_block = b.new_block();
+        let out_block = b.new_block();
+        let join = b.new_block();
+        b.terminate(
+            TerminatorKind::SwitchBool {
+                discr: Operand::Copy(fits.into()),
+                then_block: ok_block,
+                else_block: out_block,
+            },
+            expr,
+        );
+        b.current = ok_block;
+        let converted = b.temp(to.ty());
+        b.push_assign(converted, ValueExpr::Convert { op, to }, expr);
+        b.push_assign(
+            dest,
+            variant_aggregate(&ok, vec![Operand::Copy(converted.into())]),
+            expr,
+        );
+        b.terminate(TerminatorKind::Goto { target: join }, expr);
+        b.current = out_block;
+        let out_of_range = b.temp(Ty::Named(out_of_range_ty));
+        b.push_assign(
+            out_of_range,
+            ValueExpr::Aggregate {
+                kind: AggregateKind::Record(Vec::new()),
+                ops: Vec::new(),
+            },
+            expr,
+        );
+        b.push_assign(
+            dest,
+            variant_aggregate(&err, vec![Operand::Copy(out_of_range.into())]),
+            expr,
+        );
+        b.terminate(TerminatorKind::Goto { target: join }, expr);
+        b.current = join;
         Operand::Copy(dest.into())
     }
 

@@ -9,6 +9,7 @@ pub mod body;
 pub mod capability;
 pub mod const_check;
 pub mod constraint;
+pub mod conversion_check;
 pub mod diag;
 pub mod dot_chains;
 pub mod groups;
@@ -40,6 +41,7 @@ pub use body::{
 pub use const_check::ConstCheckDiagnostic;
 pub use constraint::Cause;
 pub use constraint::{RegionConstraint, RegionConstraintReason};
+pub use conversion_check::ConversionCheckDiagnostic;
 pub use infer::{InferenceDiagnostic, InferenceResult, Missing, TurbofishList};
 pub use inferred_signature::{
     InferredSignature, SignaturePart, inferred_signature, insert_inferred_signature,
@@ -51,10 +53,11 @@ pub use item_tree::{
 pub use outlives::{OutlivesDiagnostic, outlives_check};
 pub use scopes::{
     ALLOC_RESULT_NAME, Builtin, ConstLegality, ExprScopes, FileScope, NEXT_CHAR_NAME,
-    READ_LINE_RESULT_NAME, Resolution, SyntheticDecl, TypeScope, UTF8_RESULT_NAME,
-    alloc_result_loc, expr_scopes, file_scope, index_is_a_call, next_char_loc,
-    prelude_check_index_loc, prelude_index_loc, read_line_result_loc, resolutions,
-    synthetic_decl_loc, synthetic_decl_named, synthetic_decls, type_scope, utf8_result_loc,
+    OUT_OF_RANGE_NAME, READ_LINE_RESULT_NAME, RESULT_NAME, Resolution, SyntheticDecl, TypeScope,
+    UTF8_RESULT_NAME, alloc_result_loc, conversion_result, expr_scopes, file_scope,
+    index_is_a_call, next_char_loc, out_of_range, prelude_check_index_loc, prelude_index_loc,
+    read_line_result_loc, resolutions, result_loc, synthetic_decl_loc, synthetic_decl_named,
+    synthetic_decls, type_scope, utf8_result_loc,
 };
 pub use traits::{
     BoundSlot, MemberDotOffer, bound_dot_offers, bound_slots, builtin_can_implement,
@@ -66,9 +69,9 @@ pub use trap_sites::{
 };
 pub use ty::{
     ConstArgValue, DerefReceiver, DotOffer, DotReach, Fit, FnTy, GenericArg, IntKind, IntValue,
-    NamedTy, ReceiverShape, RecordTy, Region, RegionVar, ResolvedVariant, Safety, SelfPosition, Ty,
-    annotation_text, deref_receiver, dispatches_on, dot_offer, dot_reach, enum_variants,
-    member_self_position, member_self_ty, receiver_takes, render_variant, signature,
+    NamedTy, ReceiverShape, RecordTy, Region, RegionVar, ResolvedVariant, Safety, Scalar,
+    SelfPosition, Ty, annotation_text, deref_receiver, dispatches_on, dot_offer, dot_reach,
+    enum_variants, member_self_position, member_self_ty, receiver_takes, render_variant, signature,
     substitute_args, type_underlying, type_underlying_for, value_fit, variant_payload_tys,
     variant_payloads_for, widens_to,
 };
@@ -491,8 +494,8 @@ pub struct RelatedInfo {
     pub message: String,
 }
 
-/// The findings of the per-item checkers: inference, const, unsafe, outlives
-/// and linearity. [`file_diagnostics`] reports them and MIR lowering traps on
+/// The findings of the per-item checkers: inference, const, unsafe, outlives,
+/// linearity and conversions. [`file_diagnostics`] reports them and MIR lowering traps on
 /// them; both destructure this without `..`, so a checker added here fails
 /// to compile until both handle it.
 #[derive(Clone, Copy)]
@@ -502,6 +505,7 @@ pub struct BodyFindings<'db> {
     pub unsafe_check: &'db [UnsafeCheckDiagnostic],
     pub outlives: &'db [OutlivesDiagnostic],
     pub linear: &'db [linear_check::LinearDiagnostic],
+    pub conversions: &'db [ConversionCheckDiagnostic],
 }
 
 pub fn body_findings<'db>(db: &'db dyn Db, item: ItemId<'db>) -> BodyFindings<'db> {
@@ -511,6 +515,7 @@ pub fn body_findings<'db>(db: &'db dyn Db, item: ItemId<'db>) -> BodyFindings<'d
         unsafe_check: unsafe_check::unsafe_check(db, item),
         outlives: outlives::outlives_check(db, item),
         linear: linear_check::linear_check(db, item),
+        conversions: conversion_check::conversion_check(db, item),
     }
 }
 
@@ -710,6 +715,7 @@ pub fn file_diagnostics(db: &dyn Db, file: SourceFile) -> Vec<Diagnostic> {
             unsafe_check,
             outlives,
             linear,
+            conversions,
         } = body_findings(db, item);
         let (body, source_map) = body_with_source_map(db, item);
         let resolutions = resolutions(db, item);
@@ -766,6 +772,9 @@ pub fn file_diagnostics(db: &dyn Db, file: SourceFile) -> Vec<Diagnostic> {
                         .and_then(|it| it.name_ref())
                         .map(|n| n.syntax().text_range())
                         .unwrap_or(range)
+                }
+                InferenceDiagnostic::ConversionTargetNotScalar { .. } => {
+                    member_and_turbofish_range(&ptr.to_node(&syntax_root)).unwrap_or(range)
                 }
                 // Reported on the extra field's value expression; the name
                 // sits on the enclosing record-field node. (A shorthand
@@ -1721,6 +1730,22 @@ pub fn file_diagnostics(db: &dyn Db, file: SourceFile) -> Vec<Diagnostic> {
                 severity: Severity::Error,
                 message: diag.message(),
                 fix: unsafe_block_fix(ptr.to_node(&syntax_root), &unsafe_ranges),
+                related: Vec::new(),
+            });
+        }
+
+        // A refused `into`: the member and its turbofish, with the fix to
+        // `try_into().unwrap()`.
+        for diag in conversions {
+            let Some(ptr) = source_map.node_for_expr(diag.expr()) else {
+                continue;
+            };
+            let callee = ptr.to_node(&syntax_root);
+            diagnostics.push(Diagnostic {
+                range: member_and_turbofish_range(&callee).unwrap_or(ptr.text_range()),
+                severity: Severity::Error,
+                message: diag.message(),
+                fix: ast::FieldExpr::cast(callee).and_then(try_into_unwrap_fix),
                 related: Vec::new(),
             });
         }
@@ -2794,6 +2819,37 @@ fn owner_args_fix(path: &ast::PathExpr, owner: &names::NameInFile) -> Option<syn
             syntax::TextEdit {
                 range: member_args.syntax().text_range(),
                 insert: String::new(),
+            },
+        ],
+        new_files: Vec::new(),
+    })
+}
+
+/// The fix for `x.into()` where not every value fits: `x.try_into().unwrap()`,
+/// which panics on the values that don't.
+/// `into::<u8>` in a callee `x.into::<u8>`: the member and its turbofish,
+/// not the receiver.
+fn member_and_turbofish_range(callee: &syntax::SyntaxNode) -> Option<TextRange> {
+    let name = ast::FieldExpr::cast(callee.clone())?.name_ref()?;
+    Some(TextRange::new(
+        name.syntax().text_range().start(),
+        callee.text_range().end(),
+    ))
+}
+
+fn try_into_unwrap_fix(callee: ast::FieldExpr) -> Option<syntax::Fix> {
+    let name = callee.name_ref()?;
+    let call = ast::CallExpr::cast(callee.syntax().parent()?)?;
+    Some(syntax::Fix {
+        label: "Use `try_into` and `unwrap`".to_owned(),
+        edits: vec![
+            syntax::TextEdit {
+                range: name.syntax().text_range(),
+                insert: "try_into".to_owned(),
+            },
+            syntax::TextEdit {
+                range: TextRange::empty(call.syntax().text_range().end()),
+                insert: ".unwrap()".to_owned(),
             },
         ],
         new_files: Vec::new(),

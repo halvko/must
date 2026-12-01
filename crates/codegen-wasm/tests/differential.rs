@@ -77,6 +77,55 @@ static rem_isize = fn (a: isize, b: isize) -> isize { a % b };
 }
 
 #[test]
+fn conversions_agree_at_every_boundary() {
+    // `try_into` at the edges of each target, from sources whose slot reads
+    // signed, unsigned below 64 bits, and unsigned at 64 bits (a `u64`
+    // above `i64::MAX` is negative as an `i64`).
+    check_many(
+        r#"
+static u64_to_u8 = fn (x: u64) -> u8 {
+    match x.try_into::<u8>() { ::Ok(v) => v, ::Err(_) => 7 }
+};
+static u64_to_i64 = fn (x: u64) -> i64 {
+    match x.try_into::<i64>() { ::Ok(v) => v, ::Err(_) => 7 }
+};
+static i64_to_u64 = fn (x: i64) -> u64 {
+    match x.try_into::<u64>() { ::Ok(v) => v, ::Err(_) => 7 }
+};
+static i32_to_i8 = fn (x: i32) -> i8 {
+    match x.try_into::<i8>() { ::Ok(v) => v, ::Err(_) => 7 }
+};
+static u32_to_char = fn (x: u32) -> u32 {
+    match x.try_into::<char>() { ::Ok(c) => c.into(), ::Err(_) => 7 }
+};
+static widen = fn (a: u8, b: i16, c: char) -> i64 {
+    a.into::<i64>() + b.into::<i64>() + c.into::<i64>()
+};
+"#,
+        &[
+            "u64_to_u8(255)",
+            "u64_to_u8(256)",
+            "u64_to_u8(18446744073709551615)",
+            "u64_to_i64(9223372036854775807)",
+            "u64_to_i64(9223372036854775808)",
+            "i64_to_u64(0)",
+            "i64_to_u64(-1)",
+            "i32_to_i8(-128)",
+            "i32_to_i8(-129)",
+            "i32_to_i8(127)",
+            "i32_to_i8(128)",
+            "u32_to_char(55295)",
+            "u32_to_char(55296)",
+            "u32_to_char(57343)",
+            "u32_to_char(57344)",
+            "u32_to_char(1114111)",
+            "u32_to_char(1114112)",
+            "widen(200, -300, 'a')",
+        ],
+    );
+}
+
+#[test]
 fn the_trap_kinds_are_distinguishable() {
     use codegen_wasm::TrapKind;
     assert_eq!(

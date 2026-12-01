@@ -39,9 +39,12 @@
   items.
 - **M03** The compiler-provided declarations live in one prelude file per database, so
   every module names the same `ReadLineResult`. It holds the enums of T23 and Must source:
-  `index` and `index_mut` (M24 in memory-and-borrows.md). A file's own item of the same name wins;
-  `a[i]` still reaches the prelude's. Prelude code never loops or recurses: its calls cost
-  no const fuel (C03).
+  `index` and `index_mut` (M24 in memory-and-borrows.md), and the `Result` enum and
+  `OutOfRange` struct (T23, T24). A file's own item of the same name wins; `a[i]` still
+  reaches the prelude's, and `x.try_into()` still answers the prelude's `Result`, which a
+  file declaring its own `Result` can match and `unwrap` but not name until there is a path
+  to the prelude (halvko/must#250). Prelude code never loops or recurses: its calls cost no
+  const fuel (C03).
 - **M04** References are indexed eagerly: as files are analysed, each records what it refers
   to, and the reverse map answers "who refers to this" (ruled, not built). Find-references,
   rename and unused-item diagnostics read it, and a library can ship its index precomputed.

@@ -570,6 +570,14 @@ impl FuncBody {
         self.op(0x6A);
     }
 
+    pub fn i32_and(&mut self) {
+        self.op(0x71);
+    }
+
+    pub fn i32_or(&mut self) {
+        self.op(0x72);
+    }
+
     // --- i64 ---------------------------------------------------------
 
     pub fn i64_eqz(&mut self) {

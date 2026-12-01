@@ -2178,14 +2178,48 @@ by a pattern, in a `let` (`let [a, b, c] = t;`, see "Variable
 declarations") or a `match` arm (`[0, rest, _] => rest`). Not yet: a length
 accessor.
 
+== Integer conversions
+
+Integers of different types never mix, and nothing converts implicitly.
+Every integer type and `char` has two members that convert:
+
+```must
+static total = fn (a: u8, b: u32) -> u64 { a.into::<u64>() + b.into() };
+static narrow = fn (x: u64) -> u8 {
+    match x.try_into::<u8>() {
+        ::Ok(b) => b,
+        ::Err(_) => 255,
+    }
+};
+```
+
+The target is the turbofish, or the expected type when it decides. `into`
+is allowed only when the target holds every value of the source's type on
+every platform; anything else is an error, with a quick fix to
+`try_into().unwrap()`. `try_into` converts between any two and answers the
+prelude's `Result::<T, OutOfRange>`.
+
+`Result` is the prelude's general answer for an operation that can fail,
+`type Result = enum::<T, E> { Ok(T), Err(E) }`, and any code may use it.
+`r.unwrap()` gives the `Ok` value and panics on `Err`. `OutOfRange` is an
+empty struct: it says only that the value did not fit. The older
+compiler-provided results (`AllocResult`, `ReadLineResult`, `NextChar`,
+`Utf8Result`) are still enums of their own.
+
+Pointers are at least 16 bits wide and no upper bound is promised, so
+`u16` converts to `usize` with `into`, but `u32` to `usize` and every
+conversion out of `usize` or `isize` need `try_into`.
+
 == Characters
 
 `char` is a primitive holding one *Unicode scalar value* — a codepoint that
 is not a surrogate. It is not an integer with a nicer name: a `char` has
-equality and nothing else. No ordering, no arithmetic, no integer
-conversions, because those are exactly the operations that would let you
-build a value that is not a character. Equality is what reading text
-actually needs.
+no ordering and no arithmetic, because those are exactly the operations
+that would let you build a value that is not a character. Equality is what
+reading text actually needs. A `char` does
+convert to and from integers (see "Integer conversions"), because a
+conversion never builds a non-character: `into` goes only where every value
+is a character (`char` to `u32`, `u8` to `char`), and `try_into` checks.
 
 Literals are written `'x'`, with the same escapes strings have and the
 quote swapped: `\n`, `\t`, `\r`, `\0`, `\\`, `\'`. Only the delimiter that
@@ -2231,7 +2265,8 @@ the `match` itself, not at whichever arm first looked at it.
 === Walking a string
 
 `str.next_char(i)` is the only way to look inside a string. It and
-`s.len()` are the two builtins reached through a dot rather than by name.
+`s.len()` are builtins reached through a dot rather than by name, like the
+integer conversions.
 It takes a *byte* index
 and answers the compiler-provided `NextChar` enum, `Char(char, usize) |
 End`: the scalar value starting at `i`, plus the byte index of the *next*

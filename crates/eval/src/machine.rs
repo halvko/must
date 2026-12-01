@@ -1715,6 +1715,24 @@ impl<'db, M: Mode> Machine<'db, M> {
                 let v = self.eval_operand(loc, body, op, origin)?;
                 self.eval_unary_neg(v, loc, origin)
             }
+            ValueExpr::Convert { op, to } => {
+                let v = self.eval_operand(loc, body, op, origin)?;
+                match convert(&v, *to) {
+                    Ok(Some(converted)) => Ok(converted),
+                    Ok(None) => Err(self.internal_error(
+                        format!("`{}` does not fit in `{}`", v.display(), to.display()),
+                        Some((loc.clone(), origin)),
+                    )),
+                    Err(()) => Err(self.ill_typed("an integer or `char`", &v, loc, origin)),
+                }
+            }
+            ValueExpr::Fits { op, to } => {
+                let v = self.eval_operand(loc, body, op, origin)?;
+                match convert(&v, *to) {
+                    Ok(converted) => Ok(Value::Bool(converted.is_some())),
+                    Err(()) => Err(self.ill_typed("an integer or `char`", &v, loc, origin)),
+                }
+            }
             ValueExpr::Aggregate {
                 kind: AggregateKind::Record(names),
                 ops,
@@ -2721,6 +2739,11 @@ impl<'db, M: Mode> Machine<'db, M> {
                 expect_args(self, 2)?;
                 self.builtin_str_bytes(&args[0], &args[1], loc, origin)
             }
+            // Lowered to `Convert`/`Fits`, never called.
+            Builtin::Into | Builtin::TryInto => Err(self.internal_error(
+                format!("`{}` was called as a function", builtin.name()),
+                Some((loc.clone(), origin)),
+            )),
         }
     }
 
@@ -3479,6 +3502,23 @@ impl<'db, M: Mode> Machine<'db, M> {
             Some((loc.clone(), origin)),
         )
     }
+}
+
+/// `value` as a `to`: `Ok(None)` when `to` cannot hold it, `Err` when
+/// `value` is not an integer or `char`.
+fn convert(value: &Value, to: hir::Scalar) -> Result<Option<Value>, ()> {
+    let wide = match value {
+        Value::Int(iv) => iv.to_i128(),
+        Value::Char(c) => i128::from(u32::from(*c)),
+        _ => return Err(()),
+    };
+    Ok(match to {
+        hir::Scalar::Int(kind) => hir::IntValue::new(kind, wide).map(Value::Int),
+        hir::Scalar::Char => u32::try_from(wide)
+            .ok()
+            .and_then(char::from_u32)
+            .map(Value::Char),
+    })
 }
 
 /// A tagged value of one of the compiler-provided enums — the interpreter's

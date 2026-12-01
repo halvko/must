@@ -1132,3 +1132,16 @@ fn error_diagnostics(text: &str) -> Vec<crate::Diagnostic> {
         .filter(|d| d.severity == crate::Severity::Error)
         .collect()
 }
+
+#[test]
+fn a_conversion_that_may_not_fit_is_fixed_with_try_into_and_unwrap() {
+    let text = "static f = fn (x: u64) -> u8 { x.into::<u8>() + 1 };";
+    let (label, fixed) = apply_whole_fix(text).expect("the error has a fix");
+    assert_eq!(label, "Use `try_into` and `unwrap`");
+    assert_eq!(
+        fixed,
+        "static f = fn (x: u64) -> u8 { x.try_into::<u8>().unwrap() + 1 };"
+    );
+    let (analysis, file, _pos) = fixture(&format!("{fixed}$0"));
+    assert_eq!(analysis.diagnostics(file), Vec::new());
+}
