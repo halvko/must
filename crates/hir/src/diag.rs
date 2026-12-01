@@ -207,6 +207,12 @@ pub fn const_param_needs_value(param: &str) -> String {
     format!("`{param}` is a const parameter; write a value (a literal, or `const <expr>`)")
 }
 
+/// The runtime error for `/` with a zero divisor, interpreter and wasm alike.
+pub const DIVIDE_BY_ZERO: &str = "attempt to divide by zero";
+
+/// The runtime error for `%` with a zero divisor, interpreter and wasm alike.
+pub const REMAINDER_BY_ZERO: &str = "attempt to calculate the remainder with a divisor of zero";
+
 /// An array index past the end. Rendered here because it appears in THREE
 /// coats that must all say the same thing: the compile-time squiggle (both
 /// sides known), the trap MIR plants for it, and the runtime bounds check

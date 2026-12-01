@@ -87,6 +87,8 @@ pub(crate) trait Number: Copy {
     fn checked_sub(self, rhs: Self) -> Option<Self>;
     fn checked_mul(self, rhs: Self) -> Option<Self>;
     fn checked_div(self, rhs: Self) -> Option<Self>;
+    /// Truncated remainder; `None` only for a zero divisor (`MIN % -1` is `Some(0)`: it fits).
+    fn checked_rem(self, rhs: Self) -> Option<Self>;
     fn checked_neg(self) -> Option<Self>;
     /// The value widened to the interpreter's `i128` carrier — lossless for
     /// every implementor (all fit in `i128`), used for display and for the
@@ -105,6 +107,9 @@ macro_rules! impl_number {
             fn checked_sub(self, rhs: Self) -> Option<Self> { <$t>::checked_sub(self, rhs) }
             fn checked_mul(self, rhs: Self) -> Option<Self> { <$t>::checked_mul(self, rhs) }
             fn checked_div(self, rhs: Self) -> Option<Self> { <$t>::checked_div(self, rhs) }
+            fn checked_rem(self, rhs: Self) -> Option<Self> {
+                if rhs == 0 { None } else { Some(<$t>::wrapping_rem(self, rhs)) }
+            }
             fn checked_neg(self) -> Option<Self> { <$t>::checked_neg(self) }
             fn to_i128(self) -> i128 { self as i128 }
             fn from_i128(value: i128) -> Option<Self> { <$t>::try_from(value).ok() }
@@ -211,7 +216,7 @@ macro_rules! declare_int_value {
 
             declare_int_value_binops! {
                 [$(($variant, $carrier)),*]
-                checked_add checked_sub checked_mul checked_div
+                checked_add checked_sub checked_mul checked_div checked_rem
             }
         }
     };

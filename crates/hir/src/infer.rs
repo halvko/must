@@ -4844,7 +4844,7 @@ impl<'db> InferCtx<'db> {
                     // literal on the other side), two literals stay an
                     // unpinned number, and mixed types (`u8 + u32`) are an
                     // ordinary mismatch (no implicit conversions).
-                    Some(Add | Sub | Mul | Div) => {
+                    Some(Add | Sub | Mul | Div | Rem) => {
                         let operand = self.fresh_number_var();
                         self.infer_expr_with(*lhs, &operand, Some(Cause::Operator(expr)));
                         self.infer_expr_with(*rhs, &operand, Some(Cause::Operator(expr)));

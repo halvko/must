@@ -2090,7 +2090,7 @@ impl<'db, M: Mode> Machine<'db, M> {
     ) -> Result<Value, EvalError> {
         use hir::body::BinOp::*;
         match op {
-            Add | Sub | Mul | Div | Lt | Le | Gt | Ge => {
+            Add | Sub | Mul | Div | Rem | Lt | Le | Gt | Ge => {
                 let (Value::Int(l), Value::Int(r)) = (&l, &r) else {
                     let bad = if matches!(l, Value::Int(_)) { &r } else { &l };
                     return Err(self.ill_typed("integer operands", bad, loc, origin));
@@ -2133,10 +2133,14 @@ impl<'db, M: Mode> Machine<'db, M> {
                     Mul => arith("*", l.checked_mul(r)),
                     Div => {
                         if r.to_i128() == 0 {
-                            return Err(runtime("attempt to divide by zero".to_owned()));
+                            return Err(runtime(hir::diag::DIVIDE_BY_ZERO.to_owned()));
                         }
                         arith("/", l.checked_div(r))
                     }
+                    Rem => l
+                        .checked_rem(r)
+                        .map(Value::Int)
+                        .ok_or_else(|| runtime(hir::diag::REMAINDER_BY_ZERO.to_owned())),
                     Lt => Ok(Value::Bool(l.to_i128() < r.to_i128())),
                     Le => Ok(Value::Bool(l.to_i128() <= r.to_i128())),
                     Gt => Ok(Value::Bool(l.to_i128() > r.to_i128())),

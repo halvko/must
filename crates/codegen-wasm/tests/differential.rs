@@ -8,7 +8,7 @@
 
 mod harness;
 
-use harness::{check, check_many, trap_kind};
+use harness::{check, check_many, check_results, trap_kind};
 
 // --- arithmetic, widths, and the ruled trap-on-overflow ------------------
 
@@ -45,6 +45,38 @@ static main = fn () -> () {
 }
 
 #[test]
+fn remainder_truncates_toward_zero_at_every_width() {
+    let zero = "trap: attempt to calculate the remainder with a divisor of zero";
+    check_results(
+        r#"
+static rem_i8 = fn (a: i8, b: i8) -> i8 { a % b };
+static rem_u8 = fn (a: u8, b: u8) -> u8 { a % b };
+static rem_i32 = fn (a: i32, b: i32) -> i32 { a % b };
+static rem_u32 = fn (a: u32, b: u32) -> u32 { a % b };
+static rem_i64 = fn (a: i64, b: i64) -> i64 { a % b };
+static rem_u64 = fn (a: u64, b: u64) -> u64 { a % b };
+static rem_isize = fn (a: isize, b: isize) -> isize { a % b };
+"#,
+        &[
+            ("rem_i8(-7, 2)", "-1"),
+            ("rem_i8(7, -2)", "1"),
+            ("rem_i8(-7, -2)", "-1"),
+            ("rem_i8(-128, -1)", "0"),
+            ("rem_u8(255, 7)", "3"),
+            ("rem_i32(-2147483648, -1)", "0"),
+            ("rem_i32(-2147483648, 7)", "-2"),
+            ("rem_u32(4294967295, 10)", "5"),
+            ("rem_i64(-9223372036854775808, -1)", "0"),
+            ("rem_i64(-9223372036854775807, 10)", "-7"),
+            ("rem_u64(18446744073709551615, 10)", "5"),
+            ("rem_isize(-7, 2)", "-1"),
+            ("rem_u8(1, 0)", zero),
+            ("rem_i64(-1, 0)", zero),
+        ],
+    );
+}
+
+#[test]
 fn the_trap_kinds_are_distinguishable() {
     use codegen_wasm::TrapKind;
     assert_eq!(
@@ -57,6 +89,13 @@ fn the_trap_kinds_are_distinguishable() {
     assert_eq!(
         trap_kind(
             "static main = fn () -> usize { let a: usize = 1; let b: usize = 0; a / b }",
+            "main()"
+        ),
+        TrapKind::DivideByZero
+    );
+    assert_eq!(
+        trap_kind(
+            "static main = fn () -> usize { let a: usize = 1; let b: usize = 0; a % b }",
             "main()"
         ),
         TrapKind::DivideByZero

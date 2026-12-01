@@ -109,8 +109,8 @@ pub(crate) fn lexical_tag(kind: SyntaxKind) -> Option<HlTag> {
         // paints quoted text the same way whichever quote it is.
         STRING | CHAR => HlTag::String,
         INT_NUMBER => HlTag::Number,
-        PLUS | MINUS | STAR | SLASH | EQ | THIN_ARROW | FAT_ARROW | AMP | EQ2 | NEQ | L_ANGLE
-        | R_ANGLE | LTEQ | GTEQ => HlTag::Operator,
+        PLUS | MINUS | STAR | SLASH | PERCENT | EQ | THIN_ARROW | FAT_ARROW | AMP | EQ2 | NEQ
+        | L_ANGLE | R_ANGLE | LTEQ | GTEQ => HlTag::Operator,
         // `!` only exists as the never type today.
         BANG => HlTag::Type,
         // Punctuation (braces, parens, `;`, `,`, `:`) stays unstyled, and

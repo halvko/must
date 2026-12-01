@@ -1246,14 +1246,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
                 Ok(())
             }
             BinOp::Div => {
-                let zero = self.traps.intern_key(TrapKey::DivideByZero);
-                ctx.body.local_get(rhs);
-                ctx.body.i64_eqz();
-                ctx.body.if_void();
-                ctx.depth += 1;
-                self.trap(ctx, zero);
-                ctx.depth -= 1;
-                ctx.body.end();
+                self.trap_if_zero(ctx, rhs, TrapKey::DivideByZero);
                 if kind.is_signed() {
                     // `MIN / -1` overflows; wasm's own `div_s` would trap
                     // with no reason attached, so it is caught here first.
@@ -1285,6 +1278,20 @@ impl<'a, 'db> Emitter<'a, 'db> {
                 self.range_check(ctx, kind, "/");
                 Ok(())
             }
+            BinOp::Rem => {
+                self.trap_if_zero(ctx, rhs, TrapKey::RemainderByZero);
+                // No overflow case: `MIN % -1` is 0, which wasm's `rem_s`
+                // returns rather than trapping, and a remainder is never
+                // wider than its divisor, so the result needs no range check.
+                ctx.body.local_get(lhs);
+                ctx.body.local_get(rhs);
+                if kind.is_signed() {
+                    ctx.body.i64_rem_s();
+                } else {
+                    ctx.body.i64_rem_u();
+                }
+                Ok(())
+            }
             BinOp::Add | BinOp::Sub | BinOp::Mul => {
                 let symbol = op_symbol(op);
                 if width_of(kind) == 64 {
@@ -1303,6 +1310,18 @@ impl<'a, 'db> Emitter<'a, 'db> {
             }
             BinOp::Eq | BinOp::Ne => unreachable!("handled above"),
         }
+    }
+
+    /// Traps with `key` when the `i64` in local `value` is zero.
+    fn trap_if_zero(&mut self, ctx: &mut Ctx<'db>, value: u32, key: TrapKey) {
+        let trap = self.traps.intern_key(key);
+        ctx.body.local_get(value);
+        ctx.body.i64_eqz();
+        ctx.body.if_void();
+        ctx.depth += 1;
+        self.trap(ctx, trap);
+        ctx.depth -= 1;
+        ctx.body.end();
     }
 
     /// The 64-bit cases, where no wider carrier is available: overflow is
@@ -1988,6 +2007,7 @@ fn op_symbol(op: BinOp) -> &'static str {
         BinOp::Sub => "-",
         BinOp::Mul => "*",
         BinOp::Div => "/",
+        BinOp::Rem => "%",
         BinOp::Lt => "<",
         BinOp::Le => "<=",
         BinOp::Gt => ">",

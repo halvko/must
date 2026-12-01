@@ -25,6 +25,46 @@ static ok8: u8 = 250 + 5;
 }
 
 #[test]
+fn remainder_truncates_toward_zero_like_division() {
+    // `a == a / b * b + a % b`: the result takes the dividend's sign.
+    check_const(
+        r#"
+static pos: i32 = 7 % 2;
+static neg: i32 = -7 % 2;
+static neg_divisor: i32 = 7 % -2;
+static both: i32 = -7 % -2;
+static unsigned: u8 = 255 % 7;
+static min_by_minus_one: i8 = -128 % -1;
+static i64_min_by_minus_one: i64 = -9223372036854775808 % -1;
+static precedence: i32 = 1 + 7 % 4 * 2;
+"#,
+        expect![[r#"
+            pos = 1
+            neg = -1
+            neg_divisor = 1
+            both = -1
+            unsigned = 3
+            min_by_minus_one = 0
+            i64_min_by_minus_one = 0
+            precedence = 7
+        "#]],
+    );
+}
+
+#[test]
+fn remainder_by_zero_traps_at_runtime() {
+    check_run(
+        r#"
+static rem = fn (a: i32, b: i32) -> i32 { a % b };
+"#,
+        "rem(7, 0)",
+        expect![[r#"
+            error[Runtime]: attempt to calculate the remainder with a divisor of zero
+        "#]],
+    );
+}
+
+#[test]
 fn signed_overflow_edges_trap() {
     check_const(
         r#"

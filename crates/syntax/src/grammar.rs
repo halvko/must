@@ -831,7 +831,7 @@ fn expr_continue(p: &mut Parser<'_>, mut lhs: CompletedMarker, min_bp: u8) -> Co
         let (l_bp, r_bp) = match p.current() {
             EQ2 | NEQ | L_ANGLE | R_ANGLE | LTEQ | GTEQ => (1, 2),
             PLUS | MINUS => (3, 4),
-            STAR | SLASH => (5, 6),
+            STAR | SLASH | PERCENT => (5, 6),
             _ => break,
         };
         if l_bp < min_bp {
@@ -2420,6 +2420,7 @@ fn at_value_continuation(p: &Parser<'_>) -> bool {
             | MINUS
             | STAR
             | SLASH
+            | PERCENT
     )
 }
 
