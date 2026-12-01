@@ -18,9 +18,9 @@
   arguments; the named-Self form, `Trait::<Self = Type>::member(args)`, spells `Self` out and
   is the escape when the short form itself is ambiguous (G13). Clauses immediately precede the
   item's defining brace. There is no `self` token: dot-call is structural, so a member whose
-  last parameter is `Self`-typed, or a safe borrow of `Self`, is dot-callable and the receiver
-  becomes its LAST argument — which is why the written arguments evaluate before the receiver
-  binds. Expression-position `Self` is rigid: one meaning per body, the owner type at the
+  first parameter is `Self`-typed, or a safe borrow of `Self`, is dot-callable and the
+  receiver becomes its first argument: `a.eq(b)` is `eq(a, b)`, evaluation order included
+  (G24). Expression-position `Self` is rigid: one meaning per body, the owner type at the
   member's own binders. Reserved for later: trait aliases, generic traits and generic-type
   impls, supertrait clauses, default members, associated types/consts, `unsafe` traits and
   trait members, and marker impls — the house parse-and-reserve pattern throughout.

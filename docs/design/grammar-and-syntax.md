@@ -13,7 +13,18 @@
   closed was the value).
 - **G02** `;` terminates, `,` separates (trailing comma tolerated), and a value ending in `}`
   needs no separator.
-- **G24** Evaluation order is left-to-right source order everywhere.
+- **G24** Evaluation order is left-to-right source order everywhere, dot-calls included: a
+  call's receiver evaluates before its arguments, and a by-value operand is read (or moved)
+  where it is written. The one split is a call's `.&mut` operand (written, or a reborrow G14
+  inserts): its place (root, index values, fields) is evaluated in source order, and its
+  mint happens at the call, after every operand. So `dp[i].&mut.push(dp[i - 1][j])`,
+  `push(v.&mut, v.len())` and `Pair::Both(v.&mut, v.len())` are accepted. Nothing is reserved
+  at runtime (the `&mut` starts `Unique` at the call, M10); statically the place is frozen
+  until the call: later operands may read it but not write, move or `&mut`-borrow it, and an
+  exclusive borrow of it still used later is refused where the operand is written (M22). So
+  the mint sees the place as it was where the operand is written, except for a `shared mut`
+  cell (#186) changed through a shared borrow. Every other borrow, `.&` or nested inside an
+  operand (a literal's field included), is minted where it is written.
 - **G04** The cross-line continuation lint. G01's price: a statement that genuinely starts
   with `-`, `(` or `[` after a block-tail statement needs an explicit `;` above it. A warning
   fires on exactly that: a `}`-ended expression continued by a continuation token with a

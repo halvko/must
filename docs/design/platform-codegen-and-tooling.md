@@ -135,7 +135,7 @@
   builtin members. On either receiver each row writes a call that resolves to its member.
   Where the dot-call would be ambiguous under that receiver's rule, the member is still
   offered, labeled by its path and ranked as any member, and writes the G13 path-call escape
-  with the receiver as the last argument (`Ord::ord($1, x.&)`), so every reachable member
+  with the receiver as the first argument (`Ord::ord(x.&, $1)`), so every reachable member
   stays one accept away. The path uses the name the file knows the trait or type by, an
   import's alias included, and the ambiguity error spells its escapes the same way; a member
   whose trait or type the file can't name is not offered. One recorded divergence from what

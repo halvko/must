@@ -551,12 +551,15 @@ static main = fn () -> usize {
 ```
 
 There is no `self` keyword. Dot-callability is *structural*: a member is
-reachable through the dot exactly when its LAST parameter is `Self`-typed —
+reachable through the dot exactly when its FIRST parameter is `Self`-typed —
 or a safe borrow of `Self`, which is its own section below — and the
-receiver becomes that last argument. `c.bump(2)` means `bump(2, c)`
-— literally, including evaluation order, so the written arguments run
-*before* the receiver expression binds. That is the whole reason the
-receiver sits last rather than first.
+receiver becomes that first argument. `c.bump(2)` means `bump(c, 2)`,
+evaluation order included: the receiver runs first, then the arguments,
+left to right. A `.&mut` receiver is the one subtlety: the place is worked
+out where it is written, but the borrow itself is taken at the call, after
+every argument has run — so `v.&mut.push(v.len())` is fine, and so is
+`push(v.&mut, v.len())`. The arguments may read `v` but not change it, so
+the late borrow sees `v` as it was where it is written.
 
 A member must spell its full signature: every parameter type and the return
 type. That is what lets a dot-call pick the member without first running
@@ -1499,7 +1502,7 @@ the owned value in place of a borrow of it.
 
 === Members that borrow `Self`
 
-A member is dot-callable when its *last* parameter is `Self`-typed — and a
+A member is dot-callable when its *first* parameter is `Self`-typed — and a
 safe borrow of `Self` counts, which is what lets a type expose accessors
 rather than consuming its receiver. Such a member declares the region it
 borrows for, on its own binder:
@@ -1526,7 +1529,7 @@ independently — and nothing at those call sites names it, because a call
 site never spells a region.
 
 `c` there is already a borrow, and `c.bump()` does not dereference it —
-there is no auto-deref. It *reborrows*: the receiver is the last argument
+there is no auto-deref. It *reborrows*: the receiver is the first argument
 like any other, so it gets the same insertion every argument position gets,
 which is the licensed exception above (`c` is already a borrow, so borrowing
 `c.*` is allowed). An exclusive receiver reaches a shared member the same
