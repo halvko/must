@@ -11,6 +11,13 @@
   `/` and `%` truncate toward zero, so `-7 % 2 == -1` and, wherever `a / b` does not trap,
   `a == a / b * b + a % b`. A zero divisor traps for both. `MIN % -1` is `0`: the result fits,
   so it does not trap.
+- **T24** Conversions between integer types and `char` are members, the target a type
+  argument the expected type may supply. `x.into::<T>()` is allowed only when `T` holds every
+  value of `x`'s type on every target; `x.try_into::<T>()` always is, and answers the prelude's
+  `Result::<T, OutOfRange>`. Pointers are at least 16 bits wide, with no upper bound
+  promised, so `u16` converts to `usize` while `u32` to `usize` and every conversion out of
+  `usize`/`isize` is fallible. `char` is the codepoints minus the surrogates: `char` to `u32`
+  converts, and of the integers only `u8` converts to `char`.
 - **T09** `==`/`!=` are builtin in v1 and permitted on any type; the checker only requires the
   operands to agree. Structurally defined for records (over canonically sorted fields),
   arrays, tuples, variants, raw pointers and function values.
@@ -30,10 +37,12 @@
   carries its tag from construction. `Enum::Variant` in type position is an error that names
   the enum to write instead, and a `let` pattern naming one variant of a multi-variant enum is
   refutable. A variant's precision is flow narrowing's job (halvko/must#125).
-- **T23** The compiler-provided enums (`AllocResult`, `ReadLineResult`, `NextChar`,
-  `Utf8Result`) are the part of the prelude (M03) Must cannot write yet: ordinary declarations
-  in the one prelude file, minted from one table, user-shadowable and never duplicate-flagged; the table's order is the
-  variant index. It goes away when modules land.
+- **T23** A builtin's result type is written in the prelude's Must source (M03), and a
+  fallible one is the prelude's `Result::<T, E>`, so every result shares its helpers; the
+  compiler finds variants by name, never by position. The older four (`AllocResult`,
+  `ReadLineResult`, `NextChar`, `Utf8Result`) are still minted from one table whose order is
+  the variant index, and move to the source when next touched. All are
+  ordinary declarations in the one prelude file, user-shadowable and never duplicate-flagged.
 - **T07** Mutability. `let mut` declares a mutable binding, with or without an initializer
   (`let mut x;` starts uninitialized, M21); its type is the annotation's or the assignments';
   assignment is a statement; local
@@ -178,9 +187,9 @@
   holding a codepoint that is not a surrogate. A character literal's type is definite, which
   lets a `'x'` pattern blame itself rather than re-type the scrutinee. `char` has equality
   and nothing else: ordering and arithmetic are how a program builds a value that is not a
-  character. `str.next_char(i)` answers a scalar plus the next boundary's byte index, and an
-  index in the middle of a codepoint panics rather than sliding, because the program has lost
-  track of its own index.
+  character, and a conversion (T24) is how it gets a number. `str.next_char(i)` answers a
+  scalar plus the next boundary's byte index, and an index in the middle of a codepoint panics
+  rather than sliding, because the program has lost track of its own index.
 - **T17** Blessing bytes into `str` is a validity claim with two halves, kept separate. That
   the pointer addresses that many readable bytes is the caller's claim, unchecked in both
   spellings, which is why both are `unsafe`; "checked" names the other half. Whether the
@@ -360,6 +369,4 @@
 - **Linked members tie as one group** — a correct member can become `{error}` because it is
   linked to another member's conflicting callers; tying only the members that conflict is
   halvko/must#234. **T11**
-- **Integer conversions** land when a customer names itself; `char ↔ u32` arrives fallible
-  in the integer-to-char direction. **Variadic generics** stay parked; the first customer is
-  interpolation. **T01 T15 T16**
+- **Variadic generics** stay parked; the first customer is interpolation. **T15**

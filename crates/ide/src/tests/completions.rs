@@ -62,8 +62,11 @@ static main = fn {
             NextChar::End EnumMember (End)
             ReadLineResult::End EnumMember (End)
             ReadLineResult::Line EnumMember (Line(str))
+            Result::Err EnumMember (Err(E))
+            Result::Ok EnumMember (Ok(T))
             Utf8Result::Err EnumMember (Err)
             Utf8Result::Ok EnumMember (Ok(str))
+            OutOfRange Struct (struct {})
             add Function (unsafe fn::<T>(T.&raw, usize) -> T.&raw)
             alloc_array Function (fn::<T>(usize) -> AllocResult::<T>)
             copy Function (unsafe fn::<T>(T.&raw, T.&raw, usize))
@@ -120,8 +123,10 @@ static make_point = fn (x: usize) -> $0 { x };
         expect_test::expect![[r#"
             AllocResult Enum (enum { Ok(T.&raw), Err })
             NextChar Enum (enum { Char(char, usize), End })
+            OutOfRange Struct (struct {})
             Point Struct (struct { x: usize, y: usize })
             ReadLineResult Enum (enum { Line(str), End })
+            Result Enum (enum { Ok(T), Err(E) })
             Utf8Result Enum (enum { Ok(str), Err })
             bool Struct
             char Struct
@@ -152,8 +157,10 @@ static make_point = fn (x: $0) { x };
         expect_test::expect![[r#"
             AllocResult Enum (enum { Ok(T.&raw), Err })
             NextChar Enum (enum { Char(char, usize), End })
+            OutOfRange Struct (struct {})
             Point Struct (struct { x: usize, y: usize })
             ReadLineResult Enum (enum { Line(str), End })
+            Result Enum (enum { Ok(T), Err(E) })
             Utf8Result Enum (enum { Ok(str), Err })
             bool Struct
             char Struct
@@ -380,7 +387,10 @@ static f = fn (n: usize) {
     n.$0
 };
 "#,
-        expect_test::expect![""],
+        expect_test::expect![[r#"
+            into Function (fn(usize) -> T)
+            try_into Function (fn(usize) -> Result::<T, OutOfRange>)
+        "#]],
     );
 }
 
@@ -795,6 +805,7 @@ trait Shape = requires { } with { impl $0 }
 "#,
         expect_test::expect![[r#"
             NextChar Enum (enum { Char(char, usize), End })
+            OutOfRange Struct (struct {})
             Point Struct (struct { x: usize })
             ReadLineResult Enum (enum { Line(str), End })
             Utf8Result Enum (enum { Ok(str), Err })
@@ -1194,8 +1205,11 @@ static main = fn {
             NextChar::End EnumMember (End)
             ReadLineResult::End EnumMember (End)
             ReadLineResult::Line EnumMember (Line(str))
+            Result::Err EnumMember (Err(E))
+            Result::Ok EnumMember (Ok(T))
             Utf8Result::Err EnumMember (Err)
             Utf8Result::Ok EnumMember (Ok(str))
+            OutOfRange Struct (struct {})
             add Function (unsafe fn::<T>(T.&raw, usize) -> T.&raw)
             alloc_array Function (fn::<T>(usize) -> AllocResult::<T>)
             copy Function (unsafe fn::<T>(T.&raw, T.&raw, usize))

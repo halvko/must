@@ -146,7 +146,10 @@ pub(crate) fn operand_places(op: &Operand, f: &mut impl FnMut(&Place)) {
 /// or a raw borrow's place is not an operand.
 pub(crate) fn value_operands(value: &ValueExpr, f: &mut impl FnMut(&Operand)) {
     match value {
-        ValueExpr::Use(op) | ValueExpr::UnaryNeg(op) => f(op),
+        ValueExpr::Use(op)
+        | ValueExpr::UnaryNeg(op)
+        | ValueExpr::Convert { op, .. }
+        | ValueExpr::Fits { op, .. } => f(op),
         ValueExpr::BinaryOp(_, a, b)
         | ValueExpr::Index { base: a, index: b }
         | ValueExpr::Repeat { elem: a, count: b } => {

@@ -2059,7 +2059,7 @@ fn field_items(
     // user member of the name shadows it there. Ranked as a builtin, like
     // the builtin *functions* in expression position.
     for builtin in hir::builtin_dot_members(db, file, ty) {
-        let sig = hir::infer::builtin_type(db, builtin);
+        let sig = hir::infer::builtin_member_type(db, builtin, ty);
         // The receiver does not count toward the written arity here
         // either. `None` tier candidate: a builtin ranks by its band
         // alone, not by matching its own type against the expectation.

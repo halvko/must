@@ -282,18 +282,9 @@ fn nav_to_variant_by_name(
     loc: &hir::ItemLoc,
     name: &str,
 ) -> Option<NavigationTarget> {
-    let index = hir::enum_variants(db, loc.to_id(db))
-        .as_ref()?
-        .iter()
-        .position(|(variant, _)| variant == name)?;
     nav_to_variant(
         db,
-        &hir::ResolvedVariant {
-            decl: loc.clone(),
-            args: Vec::new(),
-            index: index as u32,
-            name: name.into(),
-        },
+        &hir::ResolvedVariant::named(db, loc.clone(), Vec::new(), name)?,
     )
 }
 

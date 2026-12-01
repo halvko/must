@@ -67,6 +67,8 @@ fn render_value_expr(value: &ValueExpr) -> String {
             format!("{bin_op:?}({}, {})", operand(l), operand(r))
         }
         ValueExpr::UnaryNeg(op) => format!("Neg({})", operand(op)),
+        ValueExpr::Convert { op, to } => format!("Convert({}, {})", operand(op), to.display()),
+        ValueExpr::Fits { op, to } => format!("Fits({}, {})", operand(op), to.display()),
         ValueExpr::Aggregate {
             kind: AggregateKind::Record(fields),
             ops,

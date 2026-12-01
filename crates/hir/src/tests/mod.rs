@@ -7,6 +7,7 @@ mod borrowed_match;
 mod borrows;
 mod builtins;
 mod const_context;
+mod conversions;
 mod destructuring;
 mod enums;
 mod expectations;

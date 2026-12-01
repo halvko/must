@@ -60,6 +60,17 @@ impl IntKind {
         }
     }
 
+    /// The width in bits, or `None` for the pointer-sized pair.
+    pub fn bits(self) -> Option<u32> {
+        match self {
+            IntKind::I8 | IntKind::U8 => Some(8),
+            IntKind::I16 | IntKind::U16 => Some(16),
+            IntKind::I32 | IntKind::U32 => Some(32),
+            IntKind::I64 | IntKind::U64 => Some(64),
+            IntKind::Usize | IntKind::Isize => None,
+        }
+    }
+
     pub fn is_signed(self) -> bool {
         matches!(
             self,
@@ -72,6 +83,82 @@ impl IntKind {
             .iter()
             .copied()
             .find(|kind| kind.name() == name)
+    }
+}
+
+/// What `into` and `try_into` convert between: an integer type or `char`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Scalar {
+    Int(IntKind),
+    Char,
+}
+
+impl Scalar {
+    /// The scalar `ty` is, if it is one.
+    pub fn of(ty: &Ty) -> Option<Scalar> {
+        match ty {
+            Ty::Int(kind) => Some(Scalar::Int(*kind)),
+            Ty::Char => Some(Scalar::Char),
+            _ => None,
+        }
+    }
+
+    pub fn ty(self) -> Ty {
+        match self {
+            Scalar::Int(kind) => Ty::Int(kind),
+            Scalar::Char => Ty::Char,
+        }
+    }
+
+    /// The fewest bits a pointer, so `usize`/`isize`, has on any target.
+    pub const MIN_POINTER_BITS: u32 = 16;
+
+    /// The codepoints a `char` cannot hold.
+    pub const SURROGATES: std::ops::RangeInclusive<u32> = 0xD800..=0xDFFF;
+
+    /// Whether `x.into::<to>()` is allowed on a `self` value: `to` holds
+    /// every value `self` can hold, on every target. Pointers are at least
+    /// [`Self::MIN_POINTER_BITS`] wide, with no upper bound promised, so
+    /// `u16` converts to `usize` while nothing converts out of `usize` or
+    /// `isize` but the type itself. `char` is the codepoints minus
+    /// [`Self::SURROGATES`], so of the integers only `u8` stays below them
+    /// and converts to it.
+    pub fn converts_losslessly_to(self, to: Scalar) -> bool {
+        if self == to {
+            return true;
+        }
+        if matches!(self, Scalar::Int(IntKind::Usize | IntKind::Isize)) {
+            return false;
+        }
+        let (from_min, from_max) = self.bounds(Self::MIN_POINTER_BITS);
+        let (to_min, to_max) = match to {
+            Scalar::Char => (0, i128::from(*Self::SURROGATES.start()) - 1),
+            Scalar::Int(_) => to.bounds(Self::MIN_POINTER_BITS),
+        };
+        to_min <= from_min && from_max <= to_max
+    }
+
+    /// The least and greatest value of `self`, with `usize`/`isize`
+    /// `pointer_bits` wide. For `char` the range includes
+    /// [`Self::SURROGATES`], which are not values.
+    pub fn bounds(self, pointer_bits: u32) -> (i128, i128) {
+        let kind = match self {
+            Scalar::Char => return (0, i128::from(u32::from(char::MAX))),
+            Scalar::Int(kind) => kind,
+        };
+        let bits = kind.bits().unwrap_or(pointer_bits);
+        if kind.is_signed() {
+            (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
+        } else {
+            (0, (1i128 << bits) - 1)
+        }
+    }
+
+    pub fn display(self) -> &'static str {
+        match self {
+            Scalar::Int(kind) => kind.name(),
+            Scalar::Char => "char",
+        }
     }
 }
 
@@ -650,6 +737,21 @@ pub struct ResolvedVariant {
 }
 
 impl ResolvedVariant {
+    /// The variant of `decl` called `name`, with the enum mention's `args`;
+    /// `None` if the declaration is broken or has no such variant.
+    pub fn named(db: &dyn Db, decl: ItemLoc, args: Vec<GenericArg>, name: &str) -> Option<Self> {
+        let index = enum_variants(db, decl.to_id(db))
+            .as_ref()?
+            .iter()
+            .position(|(variant, _)| variant == name)?;
+        Some(Self {
+            decl,
+            args,
+            index: index as u32,
+            name: Arc::from(name),
+        })
+    }
+
     /// The enum this variant belongs to, with the same generic arguments.
     pub fn enum_ty(&self) -> Ty {
         Ty::Named(NamedTy {

@@ -31,3 +31,22 @@ static index_mut = const fn::<@a, T, const N: usize>(s: [T; N].&mut::<@a>, i: us
         s.*[i].&mut
     }
 };
+
+// A value, or the reason there is none.
+type Result = enum::<T, E> {
+    Ok(T),
+    Err(E),
+} with {
+    impl Self {
+        // The value, or a panic when there is none.
+        unwrap = const fn(r: Self) -> T {
+            match r {
+                ::Ok(t) => t,
+                ::Err(e) => panic("called `unwrap` on an `Err`"),
+            }
+        }
+    }
+};
+
+// Why `x.try_into::<T>()` has no value: `T` cannot hold `x`.
+type OutOfRange = struct {};

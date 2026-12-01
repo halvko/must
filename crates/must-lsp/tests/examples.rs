@@ -1150,6 +1150,7 @@ fn chars_runs() {
             paren balance: 1
             left something open
             "smørre": six characters, seven bytes
+            the digits of 2024 add up to 8
             a multi-byte character compares equal to itself
         "#]],
     );
@@ -1162,6 +1163,7 @@ fn chars_runs() {
             paren balance: 0
             balanced
             "smørre": six characters, seven bytes
+            the digits of 2024 add up to 8
             a multi-byte character compares equal to itself
         "#]],
     );
@@ -1175,6 +1177,7 @@ fn chars_runs() {
             paren balance: -1
             closed more than it opened
             "smørre": six characters, seven bytes
+            the digits of 2024 add up to 8
             a multi-byte character compares equal to itself
         "#]],
     );
@@ -1188,6 +1191,7 @@ fn chars_runs() {
             paren balance: 0
             balanced
             "smørre": six characters, seven bytes
+            the digits of 2024 add up to 8
             a multi-byte character compares equal to itself
         "#]],
     );

@@ -1383,9 +1383,11 @@ static g = fn (x: usize) -> () { let y = x.$0; };
     check_completions_applied(
         &text,
         expect_test::expect![[r#"
-        fn(usize.&::<@a>, usize.&::<@a>) -> Cmp: static g = fn (x: usize) -> () { let y = x.&.ord($1); };
-        fn(usize, usize) -> Cmp: static g = fn (x: usize) -> () { let y = x.ord($1); };
-    "#]],
+            fn(usize.&::<@a>, usize.&::<@a>) -> Cmp: static g = fn (x: usize) -> () { let y = x.&.ord($1); };
+            fn(usize, usize) -> Cmp: static g = fn (x: usize) -> () { let y = x.ord($1); };
+            fn(usize) -> T: static g = fn (x: usize) -> () { let y = x.into(); };
+            fn(usize) -> Result::<T, OutOfRange>: static g = fn (x: usize) -> () { let y = x.try_into(); };
+        "#]],
     );
 }
 

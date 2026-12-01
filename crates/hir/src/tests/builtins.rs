@@ -291,7 +291,7 @@ fn every_builtin_answers_its_properties() {
     // dot-call via `InferenceResult::builtin_of_call`, unsafe_check's
     // named and dot-call arms alike — ends at `Builtin::const_legality`
     // / `Builtin::requires_unsafe`, and none of them names a builtin.
-    const ALL: [Builtin; 15] = [
+    const ALL: [Builtin; 17] = [
         Builtin::Print,
         Builtin::Panic,
         Builtin::IndexOutOfBounds,
@@ -307,6 +307,8 @@ fn every_builtin_answers_its_properties() {
         Builtin::StrFromUtf8Unchecked,
         Builtin::StrLen,
         Builtin::StrBytes,
+        Builtin::Into,
+        Builtin::TryInto,
     ];
 
     // `(const_legality, requires_unsafe)` per builtin.
@@ -327,7 +329,9 @@ fn every_builtin_answers_its_properties() {
             | Builtin::IndexOutOfBounds
             | Builtin::Dangling
             | Builtin::NextChar
-            | Builtin::StrLen => (ConstLegality::Legal, false),
+            | Builtin::StrLen
+            | Builtin::Into
+            | Builtin::TryInto => (ConstLegality::Legal, false),
             // Const-legal AND unsafe — the two properties are orthogonal:
             // pointer arithmetic and range reads and writes carry
             // preconditions nothing checks, but const evaluation detects

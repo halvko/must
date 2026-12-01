@@ -1269,7 +1269,10 @@ impl<'a> BodyCheck<'a> {
                     {
                         self.index_accesses(place, &mut out);
                     }
-                    ValueExpr::Use(op) | ValueExpr::UnaryNeg(op) => {
+                    ValueExpr::Use(op)
+                    | ValueExpr::UnaryNeg(op)
+                    | ValueExpr::Convert { op, .. }
+                    | ValueExpr::Fits { op, .. } => {
                         self.operand_access(op, &mut out);
                     }
                     ValueExpr::BinaryOp(_, a, b) => {

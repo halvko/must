@@ -27,7 +27,7 @@
 use base_db::Db;
 use eval::Value;
 use hir::body::BinOp;
-use hir::{ExprId, IntKind, ItemLoc, Ty};
+use hir::{ExprId, IntKind, ItemLoc, Scalar, Ty};
 use mir::{
     AggregateKind, BlockId, Const, LocalId, MirBody, Operand, Place, ProjElem, StatementKind,
     TerminatorKind, ValueExpr,
@@ -449,6 +449,18 @@ impl<'a, 'db> Emitter<'a, 'db> {
             }
             ValueExpr::UnaryNeg(op) => {
                 self.negate(ctx, op, origin)?;
+                Ok(1)
+            }
+            // Every integer and `char` is one `i64` slot holding its value
+            // (a `u64` as its bit pattern), so a value that fits its
+            // target is already that target's slot.
+            ValueExpr::Convert { op, .. } => {
+                let (src, _) = self.operand(ctx, op, origin)?;
+                self.push_range(ctx, &src, 0, 1, origin)?;
+                Ok(1)
+            }
+            ValueExpr::Fits { op, to } => {
+                self.fits(ctx, op, *to, origin)?;
                 Ok(1)
             }
             ValueExpr::Aggregate {
@@ -1505,6 +1517,82 @@ impl<'a, 'db> Emitter<'a, 'db> {
         Ok(())
     }
 
+    /// Whether the integer or `char` `op` is a value of `to`, as a `bool`
+    /// slot. The bounds are [`Scalar`]'s; what is this backend's own is
+    /// how a slot reads (unsigned for 64-bit unsigned sources).
+    fn fits(
+        &mut self,
+        ctx: &mut Ctx<'db>,
+        op: &Operand,
+        to: Scalar,
+        origin: ExprId,
+    ) -> Result<(), Refusal> {
+        let (src, ty) = self.operand(ctx, op, origin)?;
+        // Whether the slot reads unsigned: a `u64`-wide value above
+        // `i64::MAX` is negative as an `i64`.
+        let from_unsigned_64 = match ty {
+            Ty::Int(kind) => !kind.is_signed() && width_of(kind) == 64,
+            Ty::Char => false,
+            _ => {
+                return Err(Refusal::new(
+                    format!("converting a `{}` value", ty.display()),
+                    &ctx.loc,
+                    origin,
+                ));
+            }
+        };
+        let value = ctx.claim_scratch(1);
+        self.push_range(ctx, &src, 0, 1, origin)?;
+        ctx.body.local_set(value);
+        if let Scalar::Int(kind) = to
+            && width_of(kind) == 64
+        {
+            // Equal to the source's signedness, every value fits; across
+            // it, the values in `0..=i64::MAX` do.
+            if kind.is_signed() == !from_unsigned_64 {
+                ctx.body.i32_const(1);
+            } else {
+                ctx.body.local_get(value);
+                ctx.body.i64_const(0);
+                ctx.body.i64_ge_s();
+            }
+            ctx.body.i64_extend_i32_u();
+            return Ok(());
+        }
+        // Below 64 bits every bound is an `i64`.
+        let (min, max) = to.bounds(64);
+        let (min, max) = (min as i64, max as i64);
+        // `min..=max` with `max <= i64::MAX`: an unsigned source is in it
+        // when it is at most `max` read unsigned (`min` is then at most 0).
+        if from_unsigned_64 {
+            ctx.body.local_get(value);
+            ctx.body.i64_const(max);
+            ctx.body.i64_le_u();
+        } else {
+            ctx.body.local_get(value);
+            ctx.body.i64_const(min);
+            ctx.body.i64_ge_s();
+            ctx.body.local_get(value);
+            ctx.body.i64_const(max);
+            ctx.body.i64_le_s();
+            ctx.body.i32_and();
+        }
+        if to == Scalar::Char {
+            // Not a surrogate: below 0xD800 or above 0xDFFF, read unsigned
+            // (a negative value already failed above).
+            ctx.body.local_get(value);
+            ctx.body.i64_const(i64::from(*Scalar::SURROGATES.start()));
+            ctx.body.i64_lt_u();
+            ctx.body.local_get(value);
+            ctx.body.i64_const(i64::from(*Scalar::SURROGATES.end()));
+            ctx.body.i64_gt_u();
+            ctx.body.i32_or();
+            ctx.body.i32_and();
+        }
+        ctx.body.i64_extend_i32_u();
+        Ok(())
+    }
+
     /// Structural equality, slot by slot, with `str` slots compared by
     /// their bytes.
     fn equality(
@@ -2018,15 +2106,10 @@ fn op_symbol(op: BinOp) -> &'static str {
 }
 
 fn width_of(kind: IntKind) -> u32 {
-    match kind {
-        IntKind::I8 | IntKind::U8 => 8,
-        IntKind::I16 | IntKind::U16 => 16,
-        IntKind::I32 | IntKind::U32 => 32,
-        // The usize fork (P07): this backend pins `usize`/`isize` to 64
-        // bits, matching the interpreter's platform — sound only while
-        // the compiled subset has no pointers.
-        IntKind::I64 | IntKind::U64 | IntKind::Usize | IntKind::Isize => 64,
-    }
+    // The usize fork (P07): this backend pins `usize`/`isize` to 64 bits,
+    // matching the interpreter's platform — sound only while the compiled
+    // subset has no pointers.
+    kind.bits().unwrap_or(64)
 }
 
 fn min_of(kind: IntKind) -> i64 {

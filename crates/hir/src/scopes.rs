@@ -13,6 +13,7 @@ use rustc_hash::FxHashMap;
 use crate::body::{BindingId, Body, ExprData, ExprId, Stmt, body};
 use crate::item_tree::{GenericParamData, GenericParamKind, ItemKind, TypeRef, item_tree};
 use crate::library::{ImportTarget, LibraryId, file_imports};
+use crate::ty::{GenericArg, NamedTy, Ty};
 use crate::{ItemId, ItemLoc};
 
 pub type ScopeId = Idx<ScopeData>;
@@ -412,7 +413,22 @@ pub enum Builtin {
     /// a pointer whose target already exists), so it is const-legal on
     /// `copy`'s reasoning rather than `next_char`'s.
     StrBytes,
+    /// `x.into::<T>()`: the integer or `char` `x` as a `T` that holds every
+    /// value of its type ([`crate::Scalar::converts_losslessly_to`]); any
+    /// other target is a check error pointing at [`Builtin::TryInto`].
+    /// SAFE and PURE, so const-legal.
+    Into,
+    /// `x.try_into::<T>()`: `x` as a `T`, or why `T` cannot hold it, as
+    /// [`conversion_result`]. Every pair of integer types and `char`
+    /// converts this way. SAFE and PURE.
+    TryInto,
 }
+
+/// The prelude's `Result::<T, E>` enum.
+pub const RESULT_NAME: &str = "Result";
+
+/// The prelude's empty struct `x.try_into()` answers in `Err`.
+pub const OUT_OF_RANGE_NAME: &str = "OutOfRange";
 
 /// What const evaluation does with a call of a builtin, and when it
 /// refuses, WHY ([`Builtin::const_legality`]).
@@ -471,6 +487,7 @@ impl Builtin {
     pub fn members_of(recv: &crate::Ty) -> &'static [Builtin] {
         match recv {
             crate::Ty::Str => &[Builtin::NextChar, Builtin::StrLen],
+            crate::Ty::Int(_) | crate::Ty::Char => &[Builtin::Into, Builtin::TryInto],
             _ => &[],
         }
     }
@@ -501,6 +518,8 @@ impl Builtin {
             Builtin::StrFromUtf8Unchecked => "str_from_utf8_unchecked",
             Builtin::StrLen => "len",
             Builtin::StrBytes => "str_bytes",
+            Builtin::Into => "into",
+            Builtin::TryInto => "try_into",
         }
     }
 
@@ -539,7 +558,9 @@ impl Builtin {
             | Builtin::ReadLine
             | Builtin::Dangling
             | Builtin::NextChar
-            | Builtin::StrLen => false,
+            | Builtin::StrLen
+            | Builtin::Into
+            | Builtin::TryInto => false,
         }
     }
 
@@ -575,7 +596,9 @@ impl Builtin {
             | Builtin::NextChar
             | Builtin::StrLen
             | Builtin::StrFromUtf8
-            | Builtin::StrFromUtf8Unchecked => ConstLegality::Legal,
+            | Builtin::StrFromUtf8Unchecked
+            | Builtin::Into
+            | Builtin::TryInto => ConstLegality::Legal,
             // They WRITE, but only through a pointer whose target already
             // exists in const memory: nothing outside the evaluation can
             // see it, and the escape rule in `eval` guards the results.
@@ -835,6 +858,30 @@ pub fn alloc_result_loc(db: &dyn Db) -> ItemLoc {
 /// The [`ItemLoc`] of the compiler-provided [`READ_LINE_RESULT_NAME`] enum.
 pub fn read_line_result_loc(db: &dyn Db) -> ItemLoc {
     synthetic_decl_loc(db, READ_LINE_RESULT_NAME)
+}
+
+/// The [`ItemLoc`] of the prelude's [`RESULT_NAME`] enum.
+pub fn result_loc(db: &dyn Db) -> ItemLoc {
+    prelude_loc(db, RESULT_NAME)
+}
+
+/// The prelude's [`OUT_OF_RANGE_NAME`] struct.
+pub fn out_of_range(db: &dyn Db) -> NamedTy {
+    NamedTy {
+        decl: prelude_loc(db, OUT_OF_RANGE_NAME),
+        args: Vec::new(),
+    }
+}
+
+/// What `x.try_into::<to>()` answers: `Result::<to, OutOfRange>`.
+pub fn conversion_result(db: &dyn Db, to: Ty) -> NamedTy {
+    NamedTy {
+        decl: result_loc(db),
+        args: vec![
+            GenericArg::Ty(to),
+            GenericArg::Ty(Ty::Named(out_of_range(db))),
+        ],
+    }
 }
 
 /// The [`ItemLoc`] of the compiler-provided [`NEXT_CHAR_NAME`] enum.
