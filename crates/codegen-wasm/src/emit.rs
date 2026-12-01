@@ -88,11 +88,6 @@ pub fn borrowed_locals(mir: &MirBody) -> Vec<bool> {
         .collect()
 }
 
-/// The maximum array length this backend will generate a dynamic index
-/// for: one `select` chain per element per slot, so a big array would
-/// generate an enormous function. Refused honestly instead.
-const MAX_DYNAMIC_INDEX_LEN: u32 = 1024;
-
 /// Whether a place lives in memory: its root is a frame slot, or it goes
 /// through a deref.
 fn in_memory(ctx: &Ctx<'_>, place: &Place) -> bool {
@@ -502,7 +497,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
                 let (src, ty) = self.operand(ctx, base, origin)?;
                 let (_, element_width, len) =
                     layout::element(self.db(), &ty).map_err(|err| self.refuse(ctx, err, origin))?;
-                let element = self.index_into(ctx, &src, index, element_width, len, 0, origin)?;
+                let element = self.index_into(ctx, &src, index, element_width, len, origin)?;
                 self.push_range(ctx, &Src::Locals(element), 0, element_width, origin)?;
                 Ok(element_width)
             }
@@ -758,7 +753,6 @@ impl<'a, 'db> Emitter<'a, 'db> {
                             index,
                             width,
                             len,
-                            0,
                             origin,
                         )?),
                         At::Memory(addr) => {
@@ -792,8 +786,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
     }
 
     /// Element `index` of the array at `addr`: bounds-checked exactly where
-    /// the interpreter checks it, then plain arithmetic — memory needs no
-    /// select chain.
+    /// the interpreter checks it, then plain arithmetic.
     fn index_address(
         &mut self,
         ctx: &mut Ctx<'db>,
@@ -804,7 +797,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
         origin: ExprId,
     ) -> Result<Addr, Refusal> {
         let stride = width * SLOT_BYTES;
-        let idx = match self.checked_index(ctx, index, len, None, origin)? {
+        let idx = match self.checked_index(ctx, index, len, origin)? {
             Checked::Trapped => return Ok(addr),
             Checked::InRange(value) => {
                 return Ok(Addr {
@@ -829,40 +822,19 @@ impl<'a, 'db> Emitter<'a, 'db> {
 
     /// Resolve an index operand into an array of `len` elements. A constant
     /// index is in range or has already trapped; a runtime one is
-    /// bounds-checked into a local. `max` is the longest array a runtime
-    /// index may reach, or `None` for no limit.
+    /// bounds-checked into a local.
     fn checked_index(
         &mut self,
         ctx: &mut Ctx<'db>,
         index: &Operand,
         len: u32,
-        max: Option<u32>,
         origin: ExprId,
     ) -> Result<Checked, Refusal> {
         if let Some(value) = self.const_int(ctx, index)? {
-            if value >= u128::from(len) {
-                let trap = self
-                    .traps
-                    .intern_key(TrapKey::IndexConstant { len, index: value });
-                // MIR lowers an index the checker refused, so the program
-                // traps with the checker's message.
-                self.trap(ctx, trap);
-                return Ok(Checked::Trapped);
-            }
-            return Ok(Checked::InRange(value as u32));
-        }
-        if let Some(max) = max
-            && len > max
-        {
-            return Err(Refusal::new(
-                format!(
-                    "a runtime index into an array of {len} elements (this backend \
-                     keeps arrays in registers, so it only generates dynamic \
-                     indexing up to {max} elements)"
-                ),
-                &ctx.loc,
-                origin,
-            ));
+            return Ok(match self.known_index(ctx, value, len) {
+                Some(value) => Checked::InRange(value),
+                None => Checked::Trapped,
+            });
         }
         let (index_src, _) = self.operand(ctx, index, origin)?;
         let idx = ctx.claim_scratch(1);
@@ -870,6 +842,42 @@ impl<'a, 'db> Emitter<'a, 'db> {
         ctx.body.local_set(idx);
         self.bounds_check(ctx, idx, len);
         Ok(Checked::Runtime(idx))
+    }
+
+    /// A compile-time index into an array held in wasm locals; `None` once
+    /// an out-of-range one has trapped. A runtime index never reaches one:
+    /// outside the prelude every `a[i]` borrows its array, which puts the
+    /// array in memory.
+    fn constant_index(
+        &mut self,
+        ctx: &mut Ctx<'db>,
+        index: &Operand,
+        len: u32,
+        origin: ExprId,
+    ) -> Result<Option<u32>, Refusal> {
+        let Some(value) = self.const_int(ctx, index)? else {
+            return Err(Refusal::new(
+                "a runtime index into an array held in wasm locals",
+                &ctx.loc,
+                origin,
+            ));
+        };
+        Ok(self.known_index(ctx, value, len))
+    }
+
+    /// A compile-time index `value` into `[_; len]`; `None` once an
+    /// out-of-range one has trapped.
+    fn known_index(&mut self, ctx: &mut Ctx<'db>, value: u128, len: u32) -> Option<u32> {
+        if value >= u128::from(len) {
+            let trap = self
+                .traps
+                .intern_key(TrapKey::IndexConstant { len, index: value });
+            // MIR lowers an index the checker refused, so the program
+            // traps with the checker's message.
+            self.trap(ctx, trap);
+            return None;
+        }
+        Some(value as u32)
     }
 
     /// Trap unless the index in local `idx` is below `len`.
@@ -908,11 +916,6 @@ impl<'a, 'db> Emitter<'a, 'db> {
     /// Read element `index` out of an array value, bounds-checked exactly
     /// where the interpreter checks it. Returns the first wasm local of
     /// the element.
-    ///
-    /// A compile-time index is a plain offset. A runtime index costs one
-    /// `select` per element per slot — the price of keeping arrays in
-    /// locals instead of memory.
-    #[allow(clippy::too_many_arguments)]
     fn index_into(
         &mut self,
         ctx: &mut Ctx<'db>,
@@ -920,51 +923,30 @@ impl<'a, 'db> Emitter<'a, 'db> {
         index: &Operand,
         width: u32,
         len: u32,
-        suffix: u32,
         origin: ExprId,
     ) -> Result<u32, Refusal> {
-        let idx = match self.checked_index(ctx, index, len, Some(MAX_DYNAMIC_INDEX_LEN), origin)? {
-            Checked::Trapped => {
-                return Ok(match src {
-                    Src::Locals(base) => *base,
-                    Src::Consts(_) => ctx.claim_scratch(width),
-                });
-            }
-            Checked::Runtime(idx) => idx,
-            Checked::InRange(value) => {
-                let offset = value * width + suffix;
-                return match src {
-                    Src::Locals(base) => Ok(base + offset),
-                    Src::Consts(values) => {
-                        let scratch = ctx.claim_scratch(width);
-                        for slot in 0..width {
-                            let value = values
-                                .get((offset + slot) as usize)
-                                .copied()
-                                .unwrap_or_default();
-                            ctx.body.i64_const(value);
-                            ctx.body.local_set(scratch + slot);
-                        }
-                        Ok(scratch)
-                    }
-                };
-            }
+        let Some(value) = self.constant_index(ctx, index, len, origin)? else {
+            return Ok(match src {
+                Src::Locals(base) => *base,
+                Src::Consts(_) => ctx.claim_scratch(width),
+            });
         };
-        let out = ctx.claim_scratch(width);
-        for slot in 0..width {
-            self.push_range(ctx, src, suffix + slot, 1, origin)?;
-            for element in 1..len {
-                self.push_range(ctx, src, element * width + suffix + slot, 1, origin)?;
-                ctx.body.local_get(idx);
-                ctx.body.i64_const(i64::from(element));
-                ctx.body.i64_ne();
-                // `select` keeps the accumulator when the index does not
-                // match this element.
-                ctx.body.select();
+        let offset = value * width;
+        match src {
+            Src::Locals(base) => Ok(base + offset),
+            Src::Consts(values) => {
+                let scratch = ctx.claim_scratch(width);
+                for slot in 0..width {
+                    let value = values
+                        .get((offset + slot) as usize)
+                        .copied()
+                        .unwrap_or_default();
+                    ctx.body.i64_const(value);
+                    ctx.body.local_set(scratch + slot);
+                }
+                Ok(scratch)
             }
-            ctx.body.local_set(out + slot);
         }
-        Ok(out)
     }
 
     /// Copy `width` slots from scratch into a place.
@@ -980,11 +962,10 @@ impl<'a, 'db> Emitter<'a, 'db> {
             self.store_memory(ctx, addr, value, width);
             return Ok(());
         }
-        // Walk the static prefix; a dynamic index step switches to the
-        // select-chain write below.
+        // A place in wasm locals: every step is a compile-time offset.
         let mut ty = ctx.ty(place.local);
         let mut base = ctx.base[raw(place.local)];
-        for (position, elem) in place.projection.iter().enumerate() {
+        for elem in &place.projection {
             match elem {
                 ProjElem::Field(index) => {
                     let (offset, field) = self.field_of(ctx, &ty, *index, origin)?;
@@ -994,44 +975,11 @@ impl<'a, 'db> Emitter<'a, 'db> {
                 ProjElem::Index(index) => {
                     let (element_ty, element_width, len) = layout::element(self.db(), &ty)
                         .map_err(|err| self.refuse(ctx, err, origin))?;
-                    let idx = match self.checked_index(
-                        ctx,
-                        index,
-                        len,
-                        Some(MAX_DYNAMIC_INDEX_LEN),
-                        origin,
-                    )? {
-                        Checked::Trapped => return Ok(()),
-                        Checked::InRange(value) => {
-                            base += value * element_width;
-                            ty = element_ty;
-                            continue;
-                        }
-                        Checked::Runtime(idx) => idx,
+                    let Some(element) = self.constant_index(ctx, index, len, origin)? else {
+                        return Ok(());
                     };
-                    // The suffix after the dynamic step must be static:
-                    // one select chain is generated, not a nest of them.
-                    let mut suffix = 0;
-                    let mut suffix_ty = element_ty;
-                    for elem in &place.projection[position + 1..] {
-                        match elem {
-                            ProjElem::Field(index) => {
-                                let (offset, field) =
-                                    self.field_of(ctx, &suffix_ty, *index, origin)?;
-                                suffix += offset;
-                                suffix_ty = field;
-                            }
-                            _ => {
-                                return Err(Refusal::new(
-                                    "an assignment through two runtime array indices",
-                                    &ctx.loc,
-                                    origin,
-                                ));
-                            }
-                        }
-                    }
-                    self.store_dynamic(ctx, base, idx, element_width, len, suffix, value, width);
-                    return Ok(());
+                    base += element * element_width;
+                    ty = element_ty;
                 }
                 // `place_address` takes every place with a deref.
                 ProjElem::Deref => unreachable!("a deref place is a memory place"),
@@ -1042,37 +990,6 @@ impl<'a, 'db> Emitter<'a, 'db> {
             ctx.body.local_set(base + slot);
         }
         Ok(())
-    }
-
-    /// Write `width` slots into element `idx` (a checked runtime index
-    /// local) of the array at `base`, one `select` per element per slot.
-    #[allow(clippy::too_many_arguments)]
-    fn store_dynamic(
-        &mut self,
-        ctx: &mut Ctx<'db>,
-        base: u32,
-        idx: u32,
-        element_width: u32,
-        len: u32,
-        suffix: u32,
-        value: u32,
-        width: u32,
-    ) {
-        for element in 0..len {
-            let target = base + element * element_width + suffix;
-            for slot in 0..width {
-                ctx.body.local_get(target + slot);
-                ctx.body.local_get(value + slot);
-                ctx.body.local_get(idx);
-                ctx.body.i64_const(i64::from(element));
-                // `select` keeps its FIRST operand when the condition
-                // holds, so the condition is "this is not the element
-                // being written".
-                ctx.body.i64_ne();
-                ctx.body.select();
-                ctx.body.local_set(target + slot);
-            }
-        }
     }
 
     fn push_range(
