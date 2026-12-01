@@ -74,6 +74,8 @@ const SUPPORTED: &[(&str, &str)] = &[
         "option.must",
         "{ let o: Option::<usize> = Option::Some(1); o.&.is_some() }",
     ),
+    // Raw pointers: frame slots and address arithmetic, like borrows.
+    ("pointers.must", "main()"),
     ("records.must", "sum_pair"),
     ("records.must", "moved"),
     ("records.must", "same_point"),
@@ -82,18 +84,13 @@ const SUPPORTED: &[(&str, &str)] = &[
 /// `(file, entry expression, what the refusal must name)` — the
 /// invocations this backend does NOT compile, with the diagnostic each
 /// owes the user.
-/// The heap and raw pointers are out of scope for this backend; refusing
-/// them honestly is the requirement, and this is where that is checked.
+/// The heap is out of scope for this backend; refusing it honestly is the
+/// requirement, and this is where that is checked.
 const UNSUPPORTED: &[(&str, &str, &str)] = &[
     (
         "heap.must",
         "main()",
         "the `alloc_array` builtin is not supported by the wasm backend yet",
-    ),
-    (
-        "pointers.must",
-        "main()",
-        "a raw pointer (heap and pointer primitives are out of scope for this backend)",
     ),
     // `read_line` has no wasm import yet — `mono::resolve_call`'s
     // exhaustive `Builtin` match lists it among the refused, so it is
@@ -117,7 +114,7 @@ const UNSUPPORTED: &[(&str, &str, &str)] = &[
     // `alloc_array` — before either of the two things this backend cannot
     // do for it. Those are pinned on their own programs elsewhere, so
     // neither can quietly start compiling behind this one: the `extern`
-    // item `read` (its buffer parameter is a raw pointer) in `structure.rs`'s
+    // item `read` (a raw pointer in an `extern` signature) in `structure.rs`'s
     // `an_extern_item_whose_signature_has_no_wasm_shape_is_refused_by_name`, and
     // the two blesses in `differential.rs`'s `the_blesses_are_refused_by_name`.
     (

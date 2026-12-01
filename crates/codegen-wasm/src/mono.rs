@@ -168,7 +168,23 @@ pub enum CallTarget {
         /// being built.
         site: ExternSite,
     },
+    /// A pointer builtin, with the pointee's stride already worked out
+    /// from this instance's concrete types.
+    Pointer(PointerOp),
     Refused(Refusal),
+}
+
+/// The pointer builtins this backend compiles. A `stride` is the bytes
+/// one pointee spans ([`layout::stride`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PointerOp {
+    /// `add(p, i)` and `offset(p, i)`: `p + i * stride`, wrapping, so a
+    /// signed `i` needs nothing of its own.
+    Step { stride: u32 },
+    /// `copy(src, dst, n)`: a memmove of `n * stride` bytes.
+    Copy { stride: u32 },
+    /// `dangling()`: an address nothing may be read or written through.
+    Dangling,
 }
 
 /// Everything the emitter needs about one instance.
@@ -586,6 +602,29 @@ impl<'db> Mono<'db> {
         }
     }
 
+    /// The stride of the pointee a pointer builtin's first argument points
+    /// to. The emitter checks the call's arity.
+    fn pointer_stride(
+        &mut self,
+        key: &InstanceKey,
+        locals: &[Ty],
+        args: &[Operand],
+        origin: ExprId,
+    ) -> Result<u32, Refusal> {
+        let pointer = args.first().ok_or_else(|| {
+            Refusal::new(
+                "a pointer builtin call with no arguments (that is a bug in the wasm \
+                 backend, not in your program)",
+                &key.func.value.item,
+                origin,
+            )
+        })?;
+        self.operand_ty(key, locals, pointer)
+            .and_then(|ty| layout::referent(&ty))
+            .and_then(|pointee| layout::stride(self.db, &pointee))
+            .map_err(|err| Refusal::from_layout(err, &key.func.value.item, origin))
+    }
+
     /// Resolve one `Call` terminator to a concrete target.
     #[allow(clippy::too_many_arguments)]
     fn resolve_call(
@@ -609,12 +648,21 @@ impl<'db> Mono<'db> {
                     Builtin::Print => return CallTarget::Print,
                     Builtin::Panic => return CallTarget::Panic,
                     Builtin::IndexOutOfBounds => return CallTarget::IndexOutOfBounds,
+                    Builtin::Add | Builtin::Offset => {
+                        return match self.pointer_stride(key, locals, args, origin) {
+                            Ok(stride) => CallTarget::Pointer(PointerOp::Step { stride }),
+                            Err(refusal) => CallTarget::Refused(refusal),
+                        };
+                    }
+                    Builtin::Copy => {
+                        return match self.pointer_stride(key, locals, args, origin) {
+                            Ok(stride) => CallTarget::Pointer(PointerOp::Copy { stride }),
+                            Err(refusal) => CallTarget::Refused(refusal),
+                        };
+                    }
+                    Builtin::Dangling => return CallTarget::Pointer(PointerOp::Dangling),
                     Builtin::AllocArray
                     | Builtin::DeallocArray
-                    | Builtin::Add
-                    | Builtin::Offset
-                    | Builtin::Copy
-                    | Builtin::Dangling
                     | Builtin::ReadLine
                     | Builtin::NextChar
                     | Builtin::StrFromUtf8
@@ -645,6 +693,23 @@ impl<'db> Mono<'db> {
                     call: origin,
                 };
                 let refuse = |err| extern_refusal(&name, &site.blame(self.db), err);
+                // TODO: halvko/must#16: a foreign callee reads bytes where this
+                // backend writes 8-byte slots.
+                // TODO: halvko/must#304: a foreign callee reads struct fields in
+                // definition order where this backend sorts them by name.
+                if let Some(ty) = sig
+                    .params
+                    .iter()
+                    .chain(std::iter::once(&sig.ret))
+                    .find_map(|ty| layout::foreign_layout_mismatch(self.db, ty))
+                {
+                    return refuse(Unsupported::new(format!(
+                        "an address of type `{}` (its pointee is not in the byte layout a \
+                         foreign callee reads: values take 8-byte slots and record fields are \
+                         ordered by name)",
+                        ty.display()
+                    )));
+                }
                 let mut params = Vec::new();
                 for ty in &sig.params {
                     match layout::slots(self.db, ty) {
@@ -899,11 +964,13 @@ impl<'db> Mono<'db> {
                 CallTarget::Instance(callee) => targets.push(callee.clone()),
                 CallTarget::Refused(refusal) => return Err(refusal.clone()),
                 // An `extern` item declares no instance to register — the module
-                // grows an import entry for it in `compile` instead.
+                // grows an import entry for it in `compile` instead. A pointer
+                // builtin is emitted inline.
                 CallTarget::Print
                 | CallTarget::Panic
                 | CallTarget::IndexOutOfBounds
-                | CallTarget::Extern { .. } => {}
+                | CallTarget::Extern { .. }
+                | CallTarget::Pointer(_) => {}
             }
         }
         self.register_path.push(item);
