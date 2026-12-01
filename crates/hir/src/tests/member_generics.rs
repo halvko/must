@@ -215,14 +215,14 @@ fn trait_member_own_type_generic_arguments_are_spendable_in_both_forms() {
     // the one `matched_member_args` every member path shares.
     check_diagnostics(
         r#"
-trait D = requires { n: fn::<T: forget>(T, Self) -> usize; } with {
-    impl usize { n = fn::<T: forget>(t: T, s: usize) -> usize { s }; }
+trait D = requires { n: fn::<T: forget>(Self, T) -> usize; } with {
+    impl usize { n = fn::<T: forget>(s: usize, t: T) -> usize { s }; }
 };
 static value = fn() -> usize {
     let f = D::<Self = usize>::n::<usize>;
     0
 };
-static called = fn(s: usize) -> usize { D::n::<usize>(1, s) };
+static called = fn(s: usize) -> usize { D::n::<usize>(s, 1) };
 "#,
         expect![""],
     );
@@ -259,12 +259,12 @@ fn a_member_reached_through_a_borrow_is_named_by_its_impl_head() {
         r#"
 trait Peek = requires {
     none: fn::<@a>(Self.&::<@a>) -> usize;
-    one: fn::<@a, U: forget>(U, Self.&mut::<@a>) -> usize;
+    one: fn::<@a, U: forget>(Self.&mut::<@a>, U) -> usize;
     counted: fn::<@a, const N: usize>(Self.&::<@a>) -> usize;
 } with {
     impl usize {
         none = fn::<@a>(s: usize.&::<@a>) -> usize { 1 };
-        one = fn::<@a, U: forget>(u: U, s: usize.&mut::<@a>) -> usize { 1 };
+        one = fn::<@a, U: forget>(s: usize.&mut::<@a>, u: U) -> usize { 1 };
         counted = fn::<@a, const N: usize>(s: usize.&::<@a>) -> usize { N };
     }
 };
@@ -287,14 +287,14 @@ fn member_own_generic_arguments_on_a_trait_declaring_its_own_binder() {
     // fn's turbofish argument is.
     check_diagnostics(
         r#"
-trait Write = requires { push: fn(str, Self) -> Self; } with {
-    impl usize { push = fn(s: str, w: usize) -> usize { w }; }
+trait Write = requires { push: fn(Self, str) -> Self; } with {
+    impl usize { push = fn(w: usize, s: str) -> usize { w }; }
 };
-trait Display = requires { fmt: fn::<W: Write>(W, Self) -> W; } with {
-    impl bool { fmt = fn::<W: Write>(w: W, x: bool) -> W { w }; }
+trait Display = requires { fmt: fn::<W: Write>(Self, W) -> W; } with {
+    impl bool { fmt = fn::<W: Write>(x: bool, w: W) -> W { w }; }
 };
-static ok = fn(w: usize, x: bool) -> usize { Display::fmt::<usize>(w, x) };
-static bad = fn(w: str, x: bool) -> str { Display::fmt::<str>(w, x) };
+static ok = fn(w: usize, x: bool) -> usize { Display::fmt::<usize>(x, w) };
+static bad = fn(w: str, x: bool) -> str { Display::fmt::<str>(x, w) };
 "#,
         expect![[r#"
             388..413: the bound `W: Write` is not satisfied here: `str` does not implement `Write`
@@ -405,7 +405,7 @@ fn a_member_own_type_param_is_inferred_from_the_call() {
         r#"
 type Option = enum::<T> { Some(T), None } with {
     impl Self {
-        map_to = fn::<U>(f: fn(T) -> U, s: Self) -> U {
+        map_to = fn::<U>(s: Self, f: fn(T) -> U) -> U {
             match s { ::Some(t) => f(t), ::None => panic("none") }
         }
     }
@@ -424,7 +424,7 @@ static main = fn(o: Option::<usize>) -> bool { o.map_to(width) };
             272..273 'o': Option::<usize>
             300..319 '{ o.map_to(width) }': bool
             302..303 'o': Option::<usize>
-            302..310 'o.map_to': fn(fn(usize) -> bool, Option::<usize>) -> bool
+            302..310 'o.map_to': fn(Option::<usize>, fn(usize) -> bool) -> bool
             302..317 'o.map_to(width)': bool
             311..316 'width': fn(usize) -> bool
         "#]],
@@ -441,16 +441,16 @@ fn a_member_own_type_param_is_spellable_at_both_call_spellings() {
         r#"
 type Option = enum::<T> { Some(T), None } with {
     impl Self {
-        map_to = fn::<U>(f: fn(T) -> U, s: Self) -> U {
+        map_to = fn::<U>(s: Self, f: fn(T) -> U) -> U {
             match s { ::Some(t) => f(t), ::None => panic("none") }
         }
     }
 };
 static width = fn(n: usize) -> bool { n > 2 };
 static dotted = fn(o: Option::<usize>) -> bool { o.map_to::<bool>(width) };
-static pathed = fn(o: Option::<usize>) -> bool { Option::map_to::<bool>(width, o) };
+static pathed = fn(o: Option::<usize>) -> bool { Option::map_to::<bool>(o, width) };
 static owner_and_member = fn(o: Option::<usize>) -> bool {
-    Option::<usize>::map_to::<bool>(width, o)
+    Option::<usize>::map_to::<bool>(o, width)
 };
 "#,
         expect![[r#""#]],
@@ -466,7 +466,7 @@ fn a_written_member_type_argument_is_checked_against_the_call() {
         r#"
 type Option = enum::<T> { Some(T), None } with {
     impl Self {
-        map_to = fn::<U>(f: fn(T) -> U, s: Self) -> U {
+        map_to = fn::<U>(s: Self, f: fn(T) -> U) -> U {
             match s { ::Some(t) => f(t), ::None => panic("none") }
         }
     }
@@ -490,7 +490,7 @@ fn a_member_own_type_param_is_rigid_inside_the_body() {
         r#"
 type Wrap = struct { n: usize } with {
     impl Self {
-        bad = fn::<U>(u: U, w: Self) -> usize { u + w.n };
+        bad = fn::<U>(w: Self, u: U) -> usize { u + w.n };
     }
 };
 "#,
@@ -511,8 +511,8 @@ fn a_member_own_type_param_takes_the_forget_bound_and_it_is_checked_at_the_call(
         r#"
 type Wrap = struct { n: usize } with {
     impl Self {
-        take = fn::<U: forget>(u: U, w: Self) -> usize { w.n };
-        hand_back = fn::<U>(u: U, w: Self) -> U { u };
+        take = fn::<U: forget>(w: Self, u: U) -> usize { w.n };
+        hand_back = fn::<U>(w: Self, u: U) -> U { u };
     }
 };
 type Lin = struct { n: usize } only move with {
@@ -536,7 +536,7 @@ fn a_member_own_type_binder_composes_with_its_region_binder() {
         r#"
 type Cell = struct::<T> { v: T } with {
     impl Self {
-        pick = fn::<@b, U>(alt: U, c: Self.&::<@b>) -> U { alt };
+        pick = fn::<@b, U>(c: Self.&::<@b>, alt: U) -> U { alt };
     }
 };
 static f = fn::<@a>(c: Cell::<usize>.&::<@a>) -> bool { c.pick::<bool>(true) };
@@ -557,7 +557,7 @@ fn a_member_own_type_param_shadows_a_same_named_owner_param() {
         r#"
 type P = struct::<T> { a: T } with {
     impl Self {
-        m = fn::<@r, T>(t: T, p: Self.&::<@r>) -> T { t };
+        m = fn::<@r, T>(p: Self.&::<@r>, t: T) -> T { t };
     }
 };
 static main = fn(p: P::<usize>) -> bool { p.&.m::<bool>(true) };
@@ -638,7 +638,7 @@ fn a_refused_member_turbofish_says_nothing_it_cannot_back_up() {
         r#"
 type Option = enum::<T> { Some(T), None } with {
     impl Self {
-        map_to = fn::<U>(f: fn(T) -> U, s: Self) -> U {
+        map_to = fn::<U>(s: Self, f: fn(T) -> U) -> U {
             match s {
                 ::Some(t) => f(t),
                 ::None => panic("x"),
@@ -701,14 +701,14 @@ fn an_item_turbofish_elides_regions_exactly_as_a_member_one_does() {
     check_diagnostics(
         r#"
 type Opt = enum::<T> { Some(T), None } with {
-    impl Self { pick = fn::<@b, U>(alt: U, s: Self.&::<@b>) -> U { alt }; }
+    impl Self { pick = fn::<@b, U>(s: Self.&::<@b>, alt: U) -> U { alt }; }
 };
 static free = fn::<@b, U>(alt: U, x: usize.&::<@b>) -> U { alt };
 static counted = fn::<@b, T, const N: usize>(x: T.&::<@b>) -> usize { N };
 static main = fn::<@a>(p: usize.&::<@a>, o: Opt::<usize>.&::<@a>) -> usize {
     let a: bool = free::<bool>(true, p);
     let b: bool = o.pick::<bool>(true);
-    let c: bool = Opt::<usize>::pick::<bool>(true, o);
+    let c: bool = Opt::<usize>::pick::<bool>(o, true);
     counted::<usize, 3>(p)
 };
 "#,
@@ -725,14 +725,14 @@ fn a_written_region_argument_is_refused_at_every_mention() {
     check_diagnostics(
         r#"
 type Opt = enum::<T> { Some(T), None } with {
-    impl Self { pick = fn::<@b, U>(alt: U, s: Self.&::<@b>) -> U { alt }; }
+    impl Self { pick = fn::<@b, U>(s: Self.&::<@b>, alt: U) -> U { alt }; }
 };
 static free = fn::<@b, U>(alt: U, x: usize.&::<@b>) -> U { alt };
 static main = fn::<@a>(p: usize.&::<@a>, o: Opt::<usize>.&::<@a>) -> usize {
     let a: bool = free::<@_, bool>(true, p);
     let b: bool = free::<@a, bool>(true, p);
     let c: bool = o.pick::<@_, bool>(true);
-    let d: bool = Opt::<usize>::pick::<@a, bool>(true, o);
+    let d: bool = Opt::<usize>::pick::<@a, bool>(o, true);
     0
 };
 "#,
@@ -755,16 +755,16 @@ fn a_written_region_is_refused_on_a_requirement_and_a_builtin() {
         r#"
 type Counter = struct { n: usize };
 trait Counted = requires {
-    count: fn::<@b, U>(U, Self.&::<@b>) -> U;
+    count: fn::<@b, U>(Self.&::<@b>, U) -> U;
 } with {
-    impl Counter { count = fn::<@b, U>(alt: U, s: Counter.&::<@b>) -> U { alt }; }
+    impl Counter { count = fn::<@b, U>(s: Counter.&::<@b>, alt: U) -> U { alt }; }
 };
 static bounded = fn::<@z, T: Counted>(t: T.&::<@z>) -> usize {
     t.count::<@z, usize>(1)
 };
 static qualified = fn::<@z>(c: Counter.&::<@z>) -> usize {
     let r = alloc_array::<@z, usize>(2);
-    Counted::count::<@_, usize>(1, c)
+    Counted::count::<@_, usize>(c, 1)
 };
 "#,
         expect![[r#"
@@ -831,7 +831,7 @@ fn a_refused_region_argument_does_not_also_miscount_the_list() {
     check_diagnostics(
         r#"
 type Opt = enum { Some(usize), None } with {
-    impl Self { pick = fn::<U>(alt: U, s: Self) -> U { alt }; }
+    impl Self { pick = fn::<U>(s: Self, alt: U) -> U { alt }; }
 };
 static id = fn::<T>(x: T) -> T { x };
 static z1 = fn::<@a, T>(x: T, p: usize.&::<@a>) -> T { x };
@@ -915,7 +915,7 @@ fn a_member_turbofish_has_no_nameable_argument() {
         r#"
 type Option = enum::<T> { Some(T), None } with {
     impl Self {
-        map_to = fn::<U>(f: fn(T) -> U, s: Self) -> U {
+        map_to = fn::<U>(s: Self, f: fn(T) -> U) -> U {
             match s {
                 ::Some(t) => f(t),
                 ::None => panic("x"),
@@ -923,14 +923,14 @@ type Option = enum::<T> { Some(T), None } with {
         };
     }
 };
-trait Pk = requires { pick: fn::<U>(U, Self) -> U; } with {
-    impl usize { pick = fn::<U>(alt: U, s: usize) -> U { alt }; }
+trait Pk = requires { pick: fn::<U>(Self, U) -> U; } with {
+    impl usize { pick = fn::<U>(s: usize, alt: U) -> U { alt }; }
 };
 static width = fn(n: usize) -> bool { n > 2 };
 static dotted = fn(o: Option::<usize>) -> bool { o.map_to::<Self = bool>(width) };
-static pathed = fn(o: Option::<usize>) -> bool { Option::map_to::<Self = bool>(width, o) };
+static pathed = fn(o: Option::<usize>) -> bool { Option::map_to::<Self = bool>(o, width) };
 static impl_dot = fn(n: usize) -> bool { n.pick::<Self = bool>(true) };
-static trait_path = fn(n: usize) -> bool { Pk::pick::<Self = bool>(true, n) };
+static trait_path = fn(n: usize) -> bool { Pk::pick::<Self = bool>(n, true) };
 static bound = fn::<T: Pk>(x: T) -> bool { x.pick::<Self = bool>(true) };
 "#,
         expect![[r#"
@@ -989,8 +989,8 @@ fn a_bound_directed_dot_call_spends_a_member_turbofish() {
     // exactly as a concrete receiver's are.
     check_diagnostics(
         r#"
-trait D = requires { pick: fn::<U>(U, Self) -> U; } with {
-    impl usize { pick = fn::<U>(alt: U, s: usize) -> U { alt }; }
+trait D = requires { pick: fn::<U>(Self, U) -> U; } with {
+    impl usize { pick = fn::<U>(s: usize, alt: U) -> U { alt }; }
 };
 static generic = fn::<T: D>(x: T) -> bool { x.pick::<bool>(true) };
 static inferred = fn::<T: D>(x: T) -> bool { x.pick(true) };
@@ -1010,14 +1010,14 @@ fn a_member_turbofish_argument_is_named_in_the_blame() {
     check_diagnostics(
         r#"
 type Cell = struct { v: usize } with {
-    impl Self { pick = fn::<U>(alt: U, c: Self) -> U { alt }; }
+    impl Self { pick = fn::<U>(c: Self, alt: U) -> U { alt }; }
 };
 static dotted = fn(c: Cell) -> bool { c.pick::<bool>(1) };
-static pathed = fn(c: Cell) -> bool { Cell::pick::<bool>(1, c) };
+static pathed = fn(c: Cell) -> bool { Cell::pick::<bool>(c, 1) };
 "#,
         expect![[r#"
             160..161: type mismatch: expected `bool`, found `{number}` (because this member argument instantiated the parameter to `bool` at 154..158)
-            223..224: type mismatch: expected `bool`, found `{number}` (because this member argument instantiated the parameter to `bool` at 217..221)
+            226..227: type mismatch: expected `bool`, found `{number}` (because this member argument instantiated the parameter to `bool` at 217..221)
         "#]],
     );
 }
@@ -1033,7 +1033,7 @@ fn two_same_named_parameters_are_told_apart_in_the_message() {
         r#"
 type P = struct::<T> { a: T } with {
     impl Self {
-        bad = fn::<T: forget>(t: T, p: Self) -> T { let P(struct { a }) = p; a };
+        bad = fn::<T: forget>(p: Self, t: T) -> T { let P(struct { a }) = p; a };
     }
 };
 "#,
@@ -1051,8 +1051,8 @@ type P = struct::<T> { a: T } with {
         r#"
 type P = struct::<T> { a: T } with {
     impl Self {
-        nested = fn::<T: forget>(t: T, p: Self) -> P::<T> { p };
-        deep = fn::<@x, T: forget>(t: T, p: Self.&::<@x>) -> P::<T>.&::<@x> { p };
+        nested = fn::<T: forget>(p: Self, t: T) -> P::<T> { p };
+        deep = fn::<@x, T: forget>(p: Self.&::<@x>, t: T) -> P::<T>.&::<@x> { p };
     }
 };
 "#,
@@ -1072,8 +1072,8 @@ type P = struct::<T> { a: T } with {
         r#"
 type P = struct::<T> { a: T } with {
     impl Self {
-        one = fn::<T: forget>(t: T, p: Self) -> Self { P::two(t, p) };
-        two = fn::<T: forget>(t: T, p: Self) -> Self { p };
+        one = fn::<T: forget>(p: Self, t: T) -> Self { P::two(p, t) };
+        two = fn::<T: forget>(p: Self, t: T) -> Self { p };
     }
 };
 static f = fn::<T>(x: T) -> T { g(x) };

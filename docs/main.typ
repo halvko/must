@@ -538,7 +538,7 @@ chain. Inside it, `impl Self { ... }` holds *inherent members*: ordinary
 type Counter = struct { n: usize } with {
     impl Self {
         get = fn (c: Self) -> usize { c.n };
-        bump = fn (by: usize, c: Self) -> Self {
+        bump = fn (c: Self, by: usize) -> Self {
             Counter(struct { n = c.n + by })
         };
     }
@@ -625,7 +625,7 @@ cannot be named as a value or written where a type is expected.
 
 ```
 trait Write = requires {
-    push: fn(str, Self) -> Self;
+    push: fn(Self, str) -> Self;
 };
 ```
 
@@ -637,7 +637,7 @@ chain, headed by the trait:
 ```
 type Sink = struct { pushes: usize } with {
     impl Write {
-        push = fn(s: str, w: Self) -> Self {
+        push = fn(w: Self, s: str) -> Self {
             print(s);
             Sink(struct { pushes = w.pushes + 1 })
         };
@@ -651,10 +651,10 @@ scalar, which has no declaration of its own to host a chain:
 
 ```
 trait Display = requires {
-    fmt: fn::<W: Write>(W, Self) -> W;
+    fmt: fn::<W: Write>(Self, W) -> W;
 } with {
     impl usize {
-        fmt = fn::<W: Write>(w: W, x: usize) -> W { w.push("n") };
+        fmt = fn::<W: Write>(x: usize, w: W) -> W { w.push("n") };
     }
 };
 ```
@@ -683,13 +683,13 @@ static show = fn::<T: Display>(x: T) -> usize {
 
 Outside a bound, a trait member is reached through the *qualified short
 form*, `Trait::member(args)`, with `Self` inferred from the arguments —
-`Display::fmt(w, p.x)` picks the `usize` impl because `p.x` is a `usize`:
+`Display::fmt(p.x, w)` picks the `usize` impl because `p.x` is a `usize`:
 
 ```
 type Point = struct { x: usize, y: usize } with {
     impl Display {
-        fmt = fn::<W: Write>(w: W, p: Self) -> W {
-            let w = Display::fmt(w, p.x);
+        fmt = fn::<W: Write>(p: Self, w: W) -> W {
+            let w = Display::fmt(p.x, w);
             w.push(",")
         };
     }
@@ -1584,13 +1584,13 @@ no binder on the owning type can say that.
 ```must
 type Option = enum::<T> { Some(T), None } with {
     impl Self {
-        flat_map = fn::<U>(f: fn(T) -> Option::<U>, s: Self) -> Option::<U> {
+        flat_map = fn::<U>(s: Self, f: fn(T) -> Option::<U>) -> Option::<U> {
             match s {
                 ::Some(v) => { f(v) }
                 ::None => { Option::None }
             }
         }
-        map = fn::<U>(f: fn(T) -> U, s: Self) -> Option::<U> {
+        map = fn::<U>(s: Self, f: fn(T) -> U) -> Option::<U> {
             s.flat_map(fn(t) { Option::Some(f(t)) })
         }
     }
@@ -1609,8 +1609,8 @@ written in a turbofish on the member's own name — in either spelling:
 
 ```
 o.map::<bool>(width)                     // the dot spelling
-Option::map::<bool>(width, o)            // the qualified spelling
-Option::<usize>::map::<bool>(width, o)   // both binders, spelled out
+Option::map::<bool>(o, width)            // the qualified spelling
+Option::<usize>::map::<bool>(o, width)   // both binders, spelled out
 ```
 
 That written list spells the member's *type* parameters, in order, and only

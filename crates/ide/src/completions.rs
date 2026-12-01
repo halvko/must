@@ -364,7 +364,7 @@ fn completion_item_at_tier(
 ///
 /// `escape` is a G13 escape's (qualifier, receiver argument): the row is
 /// labeled `Qualifier::label` and always writes the call
-/// `Qualifier::label($1, receiver)`, so it ranks by the call's return type.
+/// `Qualifier::label(receiver, $1)`, so it ranks by the call's return type.
 fn fn_shaped_item(
     label: impl Into<String>,
     provenance: Provenance,
@@ -419,17 +419,17 @@ fn fn_call_insert(name: &str, written_params: usize, tier: u8) -> InsertText {
     call_insert(name, written_params, None)
 }
 
-/// `name($1)` / `name()`, or with `last` written as the final argument
-/// after the tab stop: `name($1, last)` / `name(last)`.
-fn call_insert(name: &str, written_params: usize, last: Option<&str>) -> InsertText {
-    let last = last.unwrap_or_default();
-    let plain = format!("{name}({last})");
+/// `name($1)` / `name()`, or with `first` written as the first argument
+/// before the tab stop: `name(first, $1)` / `name(first)`.
+fn call_insert(name: &str, written_params: usize, first: Option<&str>) -> InsertText {
+    let first = first.unwrap_or_default();
+    let plain = format!("{name}({first})");
     if written_params == 0 {
         return InsertText::Plain(plain);
     }
-    let sep = if last.is_empty() { "" } else { ", " };
+    let sep = if first.is_empty() { "" } else { ", " };
     InsertText::Snippet {
-        snippet: format!("{name}($1{sep}{last})"),
+        snippet: format!("{name}({first}{sep}$1)"),
         plain,
     }
 }
@@ -2024,7 +2024,7 @@ fn field_items(
     items
 }
 
-/// The receiver a G13 escape passes as its last argument: its source
+/// The receiver a G13 escape passes as its first argument: its source
 /// text, where it starts, and how the dot row would have reached it.
 struct EscapeReceiver<'a> {
     text: &'a str,
@@ -2034,7 +2034,7 @@ struct EscapeReceiver<'a> {
 }
 
 /// A dot member row whose dot-call would be ambiguous (G13), written as
-/// the escape `Qualifier::name($1, x)`: the receiver goes last, spelled as
+/// the escape `Qualifier::name(x, $1)`: the receiver goes first, spelled as
 /// the dot reaches it (`x.*`, `x.&`). The edit takes back the receiver, so
 /// the filter text starts with it.
 fn escape_item(

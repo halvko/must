@@ -55,10 +55,9 @@
 //   type's own generic binder (`T` below) in scope and `Self` naming the
 //   type at its full binders.
 // - There is no `self` keyword. Dot-callability is STRUCTURAL: a member
-//   whose LAST parameter is `Self`-typed — or a safe borrow of `Self` — is
-//   callable as `value.name(args)`, which is exactly `name(args, value)`:
-//   the receiver is the last argument, so the written arguments evaluate
-//   BEFORE the receiver binds.
+//   whose FIRST parameter is `Self`-typed — or a safe borrow of `Self` — is
+//   callable as `value.name(args)`, which is exactly `name(value, args)`,
+//   evaluated left to right (a borrow receiver is minted at the call).
 // - Module-level fns are deliberately NOT dot-callable — `heapvec_new`
 //   below stays an ordinary call because construction has no receiver.
 // - No auto-deref, no auto-ref, ever. The one bounded exception is a
@@ -83,7 +82,7 @@ type HeapVec = struct::<T> { ptr: T.&raw, len: usize, cap: usize } with {
         // `v = v.push(x);`. On `Err` this push traps — the ruled v1
         // policy: a plain `push` never reports OOM upward; a `try_push`
         // returning the result shape is the additive fallible sibling.
-        push = fn(x: T, mut v: Self) -> Self {
+        push = fn(mut v: Self, x: T) -> Self {
             if v.len == v.cap {
                 let new_cap = if v.cap == 0 { 4 } else { v.cap * 2 };
                 let fresh = match alloc_array::<T>(new_cap) {
@@ -119,7 +118,7 @@ type HeapVec = struct::<T> { ptr: T.&raw, len: usize, cap: usize } with {
         // feature, `v[i]` will lower to this shape — the builtin `a[i]`
         // must stay semantically identical to it, and this member is the
         // identity's fixture.
-        get = fn(i: usize, v: Self) -> T {
+        get = fn(v: Self, i: usize) -> T {
             if i < v.len {
                 unsafe { add(v.ptr, i).* }
             } else {
@@ -162,7 +161,7 @@ type Arena = struct::<T> { state: ArenaState::<T>.&raw } with {
         // and unlike the builtin's, its `Err` arm is reachable today:
         // exhaustion is an ordinary answer, not a trap, so callers choose
         // their own policy (the demo below matches on it).
-        alloc = fn(n: usize, a: Self) -> AllocResult::<T> {
+        alloc = fn(a: Self, n: usize) -> AllocResult::<T> {
             let cap = unsafe { a.state.*.cap };
             let cursor = unsafe { a.state.*.cursor };
             if cap - cursor < n {
@@ -178,7 +177,7 @@ type Arena = struct::<T> { state: ArenaState::<T>.&raw } with {
 
         // Individual free is deliberately nothing: arena memory dies all
         // at once.
-        dealloc = fn(_: T.&raw, _: usize, _: Self) -> () { };
+        dealloc = fn(_: Self, _: T.&raw, _: usize) -> () { };
 
         deinit = fn(a: Self) -> () {
             unsafe {
@@ -229,7 +228,7 @@ static main = fn () -> () {
 
     // HeapVec: pushes past the initial capacity force a growth (fresh
     // buffer, copy, free old) — invisible from here, which is the point.
-    // `v.push(x)` is `push(x, v)`: the receiver is the LAST argument.
+    // `v.push(x)` is `push(v, x)`: the receiver is the FIRST argument.
     let mut v = heapvec_new::<usize>();
     let mut i = 0;
     loop {

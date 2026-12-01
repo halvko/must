@@ -375,7 +375,7 @@ fn errors_checks_dirty_with_the_documented_count() {
                 |                                               ^^^^^^^^^^^^^
                = note: a module-level `plain_len` is defined here — statics are never dot-callable; call `plain_len(...)` instead (examples/errors.must:184:8)
 
-            error: `scaled` is not dot-callable: its last parameter is neither `Self` nor a safe borrow of `Self` (dot-call resolution is structural)
+            error: `scaled` is not dot-callable: its first parameter is neither `Self` nor a safe borrow of `Self` (dot-call resolution is structural)
               --> examples/errors.must:196:56
                 |
             196 | static wrong_self_position = fn (s: Scaler) -> usize { s.scaled(2) };

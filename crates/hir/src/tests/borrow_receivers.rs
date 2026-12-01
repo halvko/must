@@ -65,7 +65,7 @@ fn a_member_own_region_is_per_call_never_the_callers_universal() {
         r#"
 type Cell = struct { n: usize } with {
     impl Self {
-        pass = fn::<@b>(p: usize.&::<@b>, m: Self.&::<@b>) -> usize.&::<@b> { p };
+        pass = fn::<@b>(m: Self.&::<@b>, p: usize.&::<@b>) -> usize.&::<@b> { p };
     }
 };
 static dot = fn::<@a>(c: Cell.&::<@a>) -> usize {
@@ -74,7 +74,7 @@ static dot = fn::<@a>(c: Cell.&::<@a>) -> usize {
 };
 static qualified = fn::<@a>(c: Cell.&::<@a>) -> usize {
     let short: usize = 5;
-    Cell::pass(short.&, c).*
+    Cell::pass(c, short.&).*
 };
 "#,
         expect![[r#""#]],
@@ -90,10 +90,10 @@ fn a_member_own_region_still_carries_its_declared_outlives_bounds() {
         r#"
 type Cell = struct { n: usize } with {
     impl Self {
-        widen = fn::<@b, @c: @b>(p: usize.&::<@c>, m: Self.&::<@b>) -> usize.&::<@b> { p };
+        widen = fn::<@b, @c: @b>(m: Self.&::<@b>, p: usize.&::<@c>) -> usize.&::<@b> { p };
     }
 };
-static f = fn::<@a>(c: Cell.&::<@a>, p: usize.&::<@a>) -> usize { c.widen(p).* };
+static f = fn::<@a>(p: usize.&::<@a>, c: Cell.&::<@a>) -> usize { c.widen(p).* };
 "#,
         expect![[r#""#]],
     );
@@ -121,7 +121,7 @@ type Measured = struct { n: usize } with {
 
 #[test]
 fn a_borrow_receiver_dot_call_reborrows_into_the_members_region() {
-    // G14 and TR01 say the receiver IS the last argument, so a member whose last
+    // G14 and TR01 say the receiver IS the first argument, so a member whose first
     // parameter is a BORROW of `Self` takes a borrow receiver — through
     // exactly the reborrow every other argument position gets. This is G14's
     // exception clause 1: the inserted borrow is of `map.*`, where `map` is
@@ -288,12 +288,12 @@ fn a_trait_requirement_may_carry_a_region_binder() {
     check_diagnostics(
         r#"
 type Cell = struct { n: usize };
-trait A = requires { f: fn(usize, Self) -> usize; }
-  with { impl Cell { f = fn(x: usize, s: Self) -> usize { x }; } };
-trait B = requires { g: fn::<T: forget>(T, Self) -> usize; }
-  with { impl Cell { g = fn::<T: forget>(x: T, s: Self) -> usize { 1 }; } };
-trait C = requires { h: fn::<@b>(usize.&::<@b>, Self) -> usize; }
-  with { impl Cell { h = fn::<@b>(x: usize.&::<@b>, s: Self) -> usize { 1 }; } };
+trait A = requires { f: fn(Self, usize) -> usize; }
+  with { impl Cell { f = fn(s: Self, x: usize) -> usize { x }; } };
+trait B = requires { g: fn::<T: forget>(Self, T) -> usize; }
+  with { impl Cell { g = fn::<T: forget>(s: Self, x: T) -> usize { 1 }; } };
+trait C = requires { h: fn::<@b>(Self, usize.&::<@b>) -> usize; }
+  with { impl Cell { h = fn::<@b>(s: Self, x: usize.&::<@b>) -> usize { 1 }; } };
 "#,
         expect![""],
     );
@@ -309,18 +309,18 @@ fn a_region_binders_outlives_bounds_must_agree_positionally() {
     check_diagnostics(
         r#"
 type Cell = struct { n: usize };
-trait Renamed = requires { f: fn::<@a, @b: @a>(usize.&::<@b>, Self) -> usize; }
-  with { impl Cell { f = fn::<@x, @y: @x>(p: usize.&::<@y>, s: Self) -> usize { 1 }; } };
+trait Renamed = requires { f: fn::<@a, @b: @a>(Self, usize.&::<@b>) -> usize; }
+  with { impl Cell { f = fn::<@x, @y: @x>(s: Self, p: usize.&::<@y>) -> usize { 1 }; } };
 "#,
         expect![[r#"
-            135..136: member `f` does not match `Renamed`'s requirement: expected `fn(usize.&::<@b>, Cell) -> usize`, found `fn(usize.&::<@y>, Cell) -> usize` (`f` is required by `Renamed` here at 61..62)
+            135..136: member `f` does not match `Renamed`'s requirement: expected `fn(Cell, usize.&::<@b>) -> usize`, found `fn(Cell, usize.&::<@y>) -> usize` (`f` is required by `Renamed` here at 61..62)
         "#]],
     );
     check_diagnostics(
         r#"
 type Cell = struct { n: usize };
-trait Dropped = requires { f: fn::<@a, @b: @a>(usize.&::<@b>, Self) -> usize; }
-  with { impl Cell { f = fn::<@x, @y>(p: usize.&::<@y>, s: Self) -> usize { 1 }; } };
+trait Dropped = requires { f: fn::<@a, @b: @a>(Self, usize.&::<@b>) -> usize; }
+  with { impl Cell { f = fn::<@x, @y>(s: Self, p: usize.&::<@y>) -> usize { 1 }; } };
 "#,
         // TODO: halvko/must#163: bounds may come in any order; the message stops naming one.
         expect![[r#"
@@ -488,7 +488,7 @@ fn a_broken_receiver_does_not_also_get_accused_of_a_raw_deref() {
     check_diagnostics(
         r#"
 type Cell = struct { n: usize } with {
-    impl Self { take = fn(x: usize, s: Self) -> usize { 1 }; }
+    impl Self { take = fn(s: Self, x: usize) -> usize { 1 }; }
 };
 static f = fn(c: Cell) -> usize { c.nosuch().* };
 "#,

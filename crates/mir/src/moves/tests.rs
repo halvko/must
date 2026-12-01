@@ -1149,9 +1149,9 @@ fn a_capability_bound_is_part_of_a_requirements_contract() {
     // `outlives` positionally. Strict-first, so loosening stays additive.
     check_diagnostics(
         r#"
-trait Adds = requires { m: fn::<W>(W, Self) -> W; } with { impl usize { m = fn::<W: forget>(w: W, x: usize) -> W { w }; } };
-trait Omits = requires { m: fn::<W: forget>(W, Self) -> W; } with { impl usize { m = fn::<W>(w: W, x: usize) -> W { w }; } };
-trait Agrees = requires { m: fn::<W: forget>(W, Self) -> W; } with { impl usize { m = fn::<W: forget>(w: W, x: usize) -> W { w }; } };
+trait Adds = requires { m: fn::<W>(Self, W) -> W; } with { impl usize { m = fn::<W: forget>(x: usize, w: W) -> W { w }; } };
+trait Omits = requires { m: fn::<W: forget>(Self, W) -> W; } with { impl usize { m = fn::<W>(x: usize, w: W) -> W { w }; } };
+trait Agrees = requires { m: fn::<W: forget>(Self, W) -> W; } with { impl usize { m = fn::<W: forget>(x: usize, w: W) -> W { w }; } };
 "#,
         // TODO: halvko/must#163: bounds may come in any order; the message stops naming one.
         expect![[r#"
@@ -1783,13 +1783,13 @@ const OPTION_MEMBERS: &str = r#"    impl Self {
                 ::None => panic("unwrap was called on a ::None value"),
             }
         }
-        flat_map = fn::<U>(f: fn(T) -> Option::<U>, s: Self) -> Option::<U> {
+        flat_map = fn::<U>(s: Self, f: fn(T) -> Option::<U>) -> Option::<U> {
             match s {
                 ::Some(v) => { f(v) }
                 ::None => { Option::None }
             }
         }
-        map = fn::<U>(f: fn(T) -> U, s: Self) -> Option::<U> {
+        map = fn::<U>(s: Self, f: fn(T) -> U) -> Option::<U> {
             match s {
                 ::Some(t) => Option::Some(f(t)),
                 ::None => Option::None,

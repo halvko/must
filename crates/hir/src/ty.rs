@@ -1639,14 +1639,14 @@ pub fn member_self_ty(db: &dyn Db, item: ItemId<'_>) -> Option<Ty> {
     }))
 }
 
-/// Where a dot-callable member's `Self` sits in its LAST parameter —
+/// Where a dot-callable member's `Self` sits in its FIRST parameter —
 /// dot-callability is structural (TR01: there is no `self` token), and this
 /// is the whole of the structure it reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SelfPosition {
-    /// `fn(..., s: Self)` — the receiver IS the value.
+    /// `fn(s: Self, ...)` — the receiver IS the value.
     Value,
-    /// `fn::<@b>(..., s: Self.&::<@b>)` / `Self.&mut::<@b>` — the receiver
+    /// `fn::<@b>(s: Self.&::<@b>, ...)` / `Self.&mut::<@b>` — the receiver
     /// is a BORROW of the value.
     Borrow { mutable: bool },
 }
@@ -1723,8 +1723,8 @@ pub fn self_position_of(sig: &Ty, self_ty: &Ty) -> Option<SelfPosition> {
     let Ty::Fn(f) = sig else {
         return None;
     };
-    match f.params.last()? {
-        last if last == self_ty => Some(SelfPosition::Value),
+    match f.params.first()? {
+        first if first == self_ty => Some(SelfPosition::Value),
         Ty::Borrow {
             mutable, referent, ..
         } if &**referent == self_ty => Some(SelfPosition::Borrow { mutable: *mutable }),

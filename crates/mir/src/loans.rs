@@ -109,6 +109,14 @@
 //! run between the copy and the access, and the access would be judged
 //! against the new `p.*` while it goes through the old one.
 //!
+//! A call's `.&mut` operand is minted at the call, after every operand
+//! (G24), so its place is also FROZEN from where the operand is written
+//! to the call: a loan with no holder and no runtime mint, live exactly
+//! over that window, against which the later operands may read the place
+//! but not write, move or `&mut`-borrow it ([`LoanDiagnostic::Frozen`]).
+//! Its start is the read a mint on the spot would make, so an exclusive
+//! loan of the place that an operand still uses is refused there.
+//!
 //! An ASSIGNMENT is shallow: `p = q` overwrites the pointer and touches
 //! nothing it points at, so it does not conflict with a loan through
 //! `p.*` — it KILLS that loan, which was of the old pointee. Every other
@@ -204,6 +212,19 @@ pub enum LoanDiagnostic {
         /// The access that still goes through the old pointer.
         used: ExprId,
     },
+    /// An operand of a call changed a place that an earlier operand of
+    /// the same call borrows with `.&mut`: the borrow is minted at the
+    /// call, after every operand, so the operands after it may read the
+    /// place but not change it (G24).
+    Frozen {
+        /// The access that changes the place (a statement's origin).
+        access: ExprId,
+        kind: AccessKind,
+        /// The place the access names, rendered for diagnostics.
+        place: String,
+        /// The borrow operand.
+        borrow: ExprId,
+    },
     /// A loan of a local's own storage is still live where that storage
     /// ends. No later use in this body is left to blame, so the borrow is
     /// blamed, with `exit` as the note.
@@ -278,7 +299,8 @@ impl LoanDiagnostic {
     pub fn expr(&self) -> ExprId {
         match self {
             LoanDiagnostic::Invalidated { access, .. }
-            | LoanDiagnostic::Repointed { access, .. } => *access,
+            | LoanDiagnostic::Repointed { access, .. }
+            | LoanDiagnostic::Frozen { access, .. } => *access,
             LoanDiagnostic::Escapes { borrow, .. } => *borrow,
         }
     }
@@ -322,6 +344,9 @@ impl LoanDiagnostic {
                 }
                 notes
             }
+            LoanDiagnostic::Frozen { borrow, .. } => {
+                vec![(at(*borrow), "the call borrows the place here")]
+            }
             LoanDiagnostic::Repointed { used, .. } => {
                 vec![(
                     at(*used),
@@ -341,6 +366,26 @@ impl LoanDiagnostic {
             .into_iter()
             .filter_map(|(range, note)| Some((range?, note)))
             .collect()
+    }
+
+    /// The quick fix offered when an operand of a call changes a place an
+    /// earlier operand of the same call borrows ([`Self::Frozen`], or
+    /// [`Self::Invalidated`] of a `.&` operand): every operand up to the
+    /// offending one, except the borrows, moves into a `let`
+    /// ([`crate::hoist`]), so it runs before the borrowed places are
+    /// evaluated.
+    pub fn fix(&self, db: &dyn Db, item: ItemId<'_>) -> Option<syntax::Fix> {
+        let (access, borrow) = match self {
+            LoanDiagnostic::Frozen { access, borrow, .. } => (*access, *borrow),
+            LoanDiagnostic::Invalidated {
+                access,
+                kind,
+                borrow,
+                ..
+            } if !matches!(kind, AccessKind::StorageEnd(_)) => (*access, *borrow),
+            _ => return None,
+        };
+        crate::hoist::hoist_through(db, item, borrow, access)
     }
 
     pub fn message(&self) -> String {
@@ -410,6 +455,18 @@ impl LoanDiagnostic {
                     }
                 };
                 format!("{did} invalidates {victim} that is still live: {because}")
+            }
+            LoanDiagnostic::Frozen { kind, place, .. } => {
+                let did = match kind {
+                    AccessKind::MutBorrow => format!("using {place} mutably here"),
+                    AccessKind::Move => format!("moving {place} here"),
+                    _ => format!("writing to {place} here"),
+                };
+                format!(
+                    "{did} changes a place this call borrows: the call takes the borrow \
+                     after all its arguments run, so they may read the place but not \
+                     change it"
+                )
             }
             LoanDiagnostic::Repointed { kind, place, .. } => {
                 let did = match kind {
@@ -487,14 +544,32 @@ pub fn loan_check<'db>(db: &'db dyn Db, item: ItemId<'db>) -> &'db [LoanDiagnost
     &loan_findings(db, item).diagnostics
 }
 
-/// One loan: what a [`ValueExpr::Borrow`] minted, with its place resolved
-/// through any temp that stands for a place.
+/// One loan, with its place resolved through any temp that stands for a
+/// place.
 #[derive(Debug, Clone)]
 struct Loan {
     origin: ExprId,
+    /// Where it enters scope: the mint, or for a freeze where the place
+    /// is evaluated.
     mint: Point,
-    mutable: bool,
     place: Place,
+    kind: LoanKind,
+}
+
+#[derive(Debug, Clone)]
+enum LoanKind {
+    /// What a [`ValueExpr::Borrow`] minted.
+    Borrow(Borrowed),
+    /// The place of a call's `.&mut` operand, held shared from where it is
+    /// evaluated until the call (G24, M22), so the operands after it may
+    /// read the place but not change it. `origin` is the operand. Live
+    /// exactly at `window`, with no holder and nothing minted at runtime.
+    Freeze { window: FxHashSet<Point> },
+}
+
+#[derive(Debug, Clone)]
+struct Borrowed {
+    mutable: bool,
     /// The lowest universal the region covers: the caller's region the
     /// borrow has to last for, which no storage of this body outlives.
     universal: Option<u32>,
@@ -509,12 +584,29 @@ struct Loan {
     flows_everywhere: bool,
 }
 
+impl Loan {
+    fn borrowed(&self) -> Option<&Borrowed> {
+        match &self.kind {
+            LoanKind::Borrow(borrowed) => Some(borrowed),
+            LoanKind::Freeze { .. } => None,
+        }
+    }
+
+    fn is_freeze(&self) -> bool {
+        matches!(self.kind, LoanKind::Freeze { .. })
+    }
+}
+
 /// One access, in the model's terms.
 struct Access {
     kind: AccessKind,
     place: Place,
     /// An assignment touches the place and nothing it points through.
     shallow: bool,
+    /// The `.&mut` operand to blame, for the read a freeze's start makes
+    /// (see [`BodyCheck::step`]); else the point's own expression is
+    /// blamed.
+    blame: Option<ExprId>,
 }
 
 struct BodyCheck<'a> {
@@ -868,29 +960,99 @@ impl<'a> BodyCheck<'a> {
                 loans.push(Loan {
                     origin: stmt.origin,
                     mint: Point { block, index },
-                    mutable: *mutable,
                     place: self.resolve(place),
-                    universal: covers.iter().copied().find(|&n| self.cover.is_universal(n)),
-                    covers,
-                    flow_points,
-                    flows_everywhere,
+                    kind: LoanKind::Borrow(Borrowed {
+                        mutable: *mutable,
+                        universal: covers.iter().copied().find(|&n| self.cover.is_universal(n)),
+                        covers,
+                        flow_points,
+                        flows_everywhere,
+                    }),
                 });
             }
         }
+        if self.body.deferred_borrows.is_empty() {
+            return loans;
+        }
+        let preds = cfg::predecessors(self.body);
+        for deferred in &self.body.deferred_borrows {
+            let (block, index) = deferred.minted;
+            let stmt = &self.body.blocks[block].statements[index];
+            let StatementKind::Assign {
+                value: ValueExpr::Borrow { place, .. },
+                ..
+            } = &stmt.kind
+            else {
+                unreachable!("only a `.&mut` mint is held for its call");
+            };
+            let point = |(block, index)| Point { block, index };
+            let placed = point(deferred.placed);
+            let call = point(deferred.call);
+            // Nothing runs between: nothing to freeze against.
+            if placed == call {
+                continue;
+            }
+            loans.push(Loan {
+                origin: stmt.origin,
+                mint: placed,
+                place: self.resolve(place),
+                kind: LoanKind::Freeze {
+                    window: self.window(&preds, placed, call),
+                },
+            });
+        }
         loans
+    }
+
+    /// The points from which control reaches `call` without passing
+    /// `placed` again, where a freeze evaluated at `placed` still waits for
+    /// its call. Both ends are left out: the freeze starts at `placed` in
+    /// [`Self::step`], and ends at `call`.
+    fn window(&self, preds: &[Vec<BlockId>], placed: Point, call: Point) -> FxHashSet<Point> {
+        let mut window = FxHashSet::default();
+        let mut entered: FxHashSet<BlockId> = FxHashSet::default();
+        // (block, the point to walk back from, exclusive)
+        let mut stack = vec![(call.block, call.index)];
+        while let Some((block, end)) = stack.pop() {
+            let mut hit_start = false;
+            for index in (0..end).rev() {
+                let at = Point { block, index };
+                if at == placed {
+                    hit_start = true;
+                    break;
+                }
+                window.insert(at);
+            }
+            if hit_start {
+                continue;
+            }
+            for &pred in &preds[cfg::block_index(block)] {
+                if entered.insert(pred) {
+                    stack.push((pred, self.body.blocks[pred].statements.len() + 1));
+                }
+            }
+        }
+        window
     }
 
     /// Whether a loan is live at a point: a live local's value mentions a
     /// region it covers, or it has flowed into a universal on the way here.
     fn loan_live(&self, loan: &Loan, point: Point) -> bool {
-        loan.flows_everywhere
-            || loan
+        let borrowed = match &loan.kind {
+            LoanKind::Borrow(borrowed) => borrowed,
+            LoanKind::Freeze { window } => return window.contains(&point),
+        };
+        borrowed.flows_everywhere
+            || borrowed
                 .flow_points
                 .iter()
                 .any(|&flow| self.reaches(flow, point))
             || {
                 let live = &self.live_regions[cfg::block_index(point.block)][point.index];
-                loan.covers.iter().any(|&node| live.contains(node as usize))
+                borrowed
+                    .covers
+                    .iter()
+                    .any(|&node| live.contains(node as usize))
             }
     }
 
@@ -899,7 +1061,12 @@ impl<'a> BodyCheck<'a> {
             .local_regions
             .iter()
             .flatten()
-            .chain(self.loans.iter().flat_map(|loan| &loan.covers))
+            .chain(
+                self.loans
+                    .iter()
+                    .filter_map(Loan::borrowed)
+                    .flat_map(|borrowed| &borrowed.covers),
+            )
             .map(|&node| node as usize + 1)
             .max()
             .unwrap_or(0);
@@ -948,7 +1115,8 @@ impl<'a> BodyCheck<'a> {
         live.iter().filter(move |&local| {
             let regions = &self.local_regions[local];
             let mut a = regions.iter().peekable();
-            let mut b = loan.covers.iter().peekable();
+            let covers = loan.borrowed().map_or(&[][..], |borrowed| &borrowed.covers);
+            let mut b = covers.iter().peekable();
             while let (Some(&x), Some(&y)) = (a.peek(), b.peek()) {
                 match x.cmp(y) {
                     std::cmp::Ordering::Less => {
@@ -993,6 +1161,7 @@ impl<'a> BodyCheck<'a> {
             },
             place: self.resolve(place),
             shallow: false,
+            blame: None,
         });
     }
 
@@ -1019,6 +1188,7 @@ impl<'a> BodyCheck<'a> {
                 kind: AccessKind::StorageEnd(*scope),
                 place: (*local).into(),
                 shallow: true,
+                blame: None,
             }),
             Some(Statement {
                 kind: StatementKind::Assign { dest, value },
@@ -1070,6 +1240,7 @@ impl<'a> BodyCheck<'a> {
                             },
                             place: self.resolve(place),
                             shallow: false,
+                            blame: None,
                         });
                     }
                     // Minting a raw pointer touches nothing (M08): it is
@@ -1091,6 +1262,7 @@ impl<'a> BodyCheck<'a> {
                     kind: AccessKind::Write,
                     place,
                     shallow: true,
+                    blame: None,
                 });
             }
             None => match &data.terminator.kind {
@@ -1109,12 +1281,14 @@ impl<'a> BodyCheck<'a> {
                         kind: AccessKind::Write,
                         place: (*dest).into(),
                         shallow: true,
+                        blame: None,
                     });
                 }
                 TerminatorKind::Trap { dest, .. } => out.push(Access {
                     kind: AccessKind::Write,
                     place: (*dest).into(),
                     shallow: true,
+                    blame: None,
                 }),
                 // The frame's storage end: every local's, as one shallow
                 // write each, like a block's `StorageDead`.
@@ -1123,6 +1297,7 @@ impl<'a> BodyCheck<'a> {
                         kind: AccessKind::StorageEnd(Scope::Frame),
                         place: local.into(),
                         shallow: true,
+                        blame: None,
                     }));
                 }
                 TerminatorKind::Goto { .. }
@@ -1140,7 +1315,7 @@ impl<'a> BodyCheck<'a> {
         {
             return false;
         }
-        if !access.kind.is_write() && !loan.mutable {
+        if !access.kind.is_write() && !loan.borrowed().is_some_and(|borrowed| borrowed.mutable) {
             return false;
         }
         // A shallow write into a prefix of the loan's place does not reach
@@ -1171,6 +1346,21 @@ impl<'a> BodyCheck<'a> {
     /// path. In scope therefore implies live.
     fn step(&self, point: Point, scope: &mut BitSet, mut on_access: impl FnMut(&Access, &BitSet)) {
         scope.intersect_with(&self.live_loans[cfg::block_index(point.block)][point.index]);
+        // A freeze starts with the read its place makes where it is
+        // written: an exclusive loan still used later dies here, as it
+        // would at a borrow minted on the spot.
+        for (index, loan) in self.loans.iter().enumerate() {
+            if loan.is_freeze() && loan.mint == point {
+                let access = Access {
+                    kind: AccessKind::SharedBorrow,
+                    place: loan.place.clone(),
+                    shallow: false,
+                    blame: Some(loan.origin),
+                };
+                on_access(&access, scope);
+                scope.insert(index);
+            }
+        }
         for access in self.accesses_at(point) {
             on_access(&access, scope);
             if access.shallow {
@@ -1181,7 +1371,11 @@ impl<'a> BodyCheck<'a> {
                 }
             }
         }
-        if let Some(index) = self.loans.iter().position(|loan| loan.mint == point) {
+        if let Some(index) = self
+            .loans
+            .iter()
+            .position(|loan| !loan.is_freeze() && loan.mint == point)
+        {
             scope.insert(index);
         }
     }
@@ -1226,7 +1420,12 @@ impl<'a> BodyCheck<'a> {
             let mut scope = scope_in[cfg::block_index(block)].clone();
             for point in cfg::points_of(self.body, block) {
                 self.step(point, &mut scope, |access, scope| {
-                    let origin = cfg::origin_at(self.body, point);
+                    // A freeze's start is checked as a read and reported
+                    // as the `.&mut` written there.
+                    let (origin, kind) = match access.blame {
+                        Some(borrow) => (borrow, AccessKind::MutBorrow),
+                        None => (cfg::origin_at(self.body, point), access.kind),
+                    };
                     if let Some(temp) = self.pinned_by(point, access) {
                         out.report(point, &mut repointed, origin, || {
                             let used = self.nearest_after(point, |at| {
@@ -1234,7 +1433,7 @@ impl<'a> BodyCheck<'a> {
                             })?;
                             Some(LoanDiagnostic::Repointed {
                                 access: origin,
-                                kind: access.kind,
+                                kind,
                                 place: self.render_place(&access.place, false),
                                 used: cfg::origin_at(self.body, used),
                             })
@@ -1246,7 +1445,8 @@ impl<'a> BodyCheck<'a> {
                     // what cannot be honored.
                     let escapes = |loan: &Loan| match access.kind {
                         AccessKind::StorageEnd(exit) => {
-                            exit == Scope::Frame || loan.universal.is_some()
+                            exit == Scope::Frame
+                                || loan.borrowed().is_some_and(|b| b.universal.is_some())
                         }
                         _ => false,
                     };
@@ -1260,29 +1460,69 @@ impl<'a> BodyCheck<'a> {
                             }
                         }
                     }
+                    // A borrow a freeze already refused is the one mistake;
+                    // its loan conflicting again later adds no second
+                    // diagnostic, and the access is still checked against
+                    // every other loan.
                     let victim = scope.iter().find(|&index| {
                         let loan = &self.loans[index];
-                        !escapes(loan) && self.conflicts(access, loan)
+                        !escapes(loan)
+                            && self.conflicts(access, loan)
+                            && !self.refused_by_freeze(loan)
                     });
                     let Some(index) = victim else {
                         return;
                     };
                     out.report(point, &mut reported, (origin, index), || {
                         let loan = &self.loans[index];
+                        if loan.is_freeze() {
+                            return Some(LoanDiagnostic::Frozen {
+                                access: origin,
+                                kind,
+                                place: self.render_place(
+                                    &access.place,
+                                    self.is_inserted_reborrow(origin, access),
+                                ),
+                                borrow: loan.origin,
+                            });
+                        }
                         Some(LoanDiagnostic::Invalidated {
                             access: origin,
-                            kind: access.kind,
+                            kind,
                             place: self.render_place(
                                 &access.place,
                                 self.is_inserted_reborrow(origin, access),
                             ),
                             borrow: loan.origin,
-                            still_used: self.still_used(point, loan),
+                            still_used: self.still_used(point, loan, access.blame.is_some()),
                         })
                     });
                 });
             }
         }
+    }
+
+    /// Whether a borrow's own mint is refused by a freeze (reported as
+    /// [`LoanDiagnostic::Frozen`]): a `&mut` minted while a freeze is in
+    /// scope, over an overlapping part of its place.
+    fn refused_by_freeze(&self, loan: &Loan) -> bool {
+        if !loan.borrowed().is_some_and(|borrowed| borrowed.mutable) {
+            return false;
+        }
+        let mint = Access {
+            kind: AccessKind::MutBorrow,
+            place: loan.place.clone(),
+            shallow: false,
+            blame: None,
+        };
+        self.loans.iter().any(|freeze| match &freeze.kind {
+            // The statement at a freeze's start already runs under it.
+            LoanKind::Freeze { window } => {
+                (freeze.mint == loan.mint || window.contains(&loan.mint))
+                    && self.conflicts(&mint, freeze)
+            }
+            LoanKind::Borrow(_) => false,
+        })
     }
 
     /// The place temp, live past `point`, whose pointer `access` replaces:
@@ -1334,13 +1574,18 @@ impl<'a> BodyCheck<'a> {
     /// a universal reaches the access — always true then, where a holder's
     /// use may name another loan the holder's region also covers — or
     /// else where a holder is used next, from the access onward.
-    fn still_used(&self, from: Point, loan: &Loan) -> StillUsed {
-        if loan.flows_everywhere
-            || loan
-                .flow_points
-                .iter()
-                .any(|&flow| self.reaches(flow, from))
-        {
+    ///
+    /// `before`: the access happens just ahead of the statement at `from`
+    /// (a freeze's start), so a holder that statement uses is used later,
+    /// not at the access.
+    fn still_used(&self, from: Point, loan: &Loan, before: bool) -> StillUsed {
+        if loan.borrowed().is_some_and(|borrowed| {
+            borrowed.flows_everywhere
+                || borrowed
+                    .flow_points
+                    .iter()
+                    .any(|&flow| self.reaches(flow, from))
+        }) {
             return StillUsed::HandedBack;
         }
         let live = self.live_at(from);
@@ -1354,7 +1599,11 @@ impl<'a> BodyCheck<'a> {
                 .any(|local| holders.contains(&cfg::local_index(*local)))
         };
         if uses_holder(from) {
-            return StillUsed::AtTheAccess;
+            return if before {
+                StillUsed::Later(cfg::origin_at(self.body, from))
+            } else {
+                StillUsed::AtTheAccess
+            };
         }
         let Some(point) = self.nearest_after(from, uses_holder) else {
             return StillUsed::HandedBack;
@@ -1433,7 +1682,8 @@ impl<'a> BodyCheck<'a> {
             exit,
             scope,
             region: loan
-                .universal
+                .borrowed()
+                .and_then(|borrowed| borrowed.universal)
                 .map(|node| hir::outlives::universal_name(self.db, self.item, node)),
             temporary: self.is_temporary(loan.place.local),
         }

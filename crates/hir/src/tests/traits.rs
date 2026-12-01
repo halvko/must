@@ -9,28 +9,28 @@ use super::*;
 /// qualified short form. Must be diagnostics-clean.
 const TRAIT_FIXTURE: &str = r#"
 trait Write = requires {
-    push: fn(str, Self) -> Self;
+    push: fn(Self, str) -> Self;
 };
 trait Display = requires {
-    fmt: fn::<W: Write>(W, Self) -> W;
+    fmt: fn::<W: Write>(Self, W) -> W;
 } with {
     impl str {
-        fmt = fn::<W: Write>(w: W, x: str) -> W { w.push(x) };
+        fmt = fn::<W: Write>(x: str, w: W) -> W { w.push(x) };
     }
     impl usize {
-        fmt = fn::<W: Write>(w: W, x: usize) -> W { w.push("n") };
+        fmt = fn::<W: Write>(x: usize, w: W) -> W { w.push("n") };
     }
 };
 type Sink = struct { pushes: usize } with {
     impl Write {
-        push = fn(s: str, w: Self) -> Self { Sink(struct { pushes = w.pushes + 1 }) };
+        push = fn(w: Self, s: str) -> Self { Sink(struct { pushes = w.pushes + 1 }) };
     }
 };
 type Point = struct { x: usize, y: usize } with {
     impl Display {
-        fmt = fn::<W: Write>(w: W, p: Self) -> W {
-            let w = Display::fmt(w, p.x);
-            Display::fmt(w, p.y)
+        fmt = fn::<W: Write>(p: Self, w: W) -> W {
+            let w = Display::fmt(p.x, w);
+            Display::fmt(p.y, w)
         };
     }
 };
@@ -45,7 +45,7 @@ static main = fn() -> () {
     let c = show::<Point>(Point(struct { x = 1, y = 2 }));
     let n: usize = 7;
     let d = n.fmt(Sink(struct { pushes = 0 }));
-    let e = Display::fmt(Sink(struct { pushes = 0 }), "q");
+    let e = Display::fmt("q", Sink(struct { pushes = 0 }));
     let _ = a + b + c + d.pushes + e.pushes;
 };
 "#;
@@ -117,7 +117,7 @@ trait Ord = requires {
 };
 type P = struct { a: usize } with {
     impl Ord {
-        ord = fn::<@a>(x: Self.&::<@a>, y: Self.&::<@a>) -> Cmp { 1 };
+        ord = fn::<@a>(y: Self.&::<@a>, x: Self.&::<@a>) -> Cmp { 1 };
     }
 };
 "#,
@@ -185,9 +185,9 @@ trait Ord = requires {
 fn add_missing_members_goes_after_the_last_member() {
     check_missing_members_fix(
         r#"
-trait Write = requires { push: fn(str, Self) -> Self; };
+trait Write = requires { push: fn(Self, str) -> Self; };
 trait Show = requires {
-    fmt: fn::<W: Write>(W, Self) -> W;
+    fmt: fn::<W: Write>(Self, W) -> W;
     width: fn(Self) -> usize;
 };
 type P = struct { a: usize } with {
@@ -197,15 +197,15 @@ type P = struct { a: usize } with {
 };
 "#,
         r#"
-trait Write = requires { push: fn(str, Self) -> Self; };
+trait Write = requires { push: fn(Self, str) -> Self; };
 trait Show = requires {
-    fmt: fn::<W: Write>(W, Self) -> W;
+    fmt: fn::<W: Write>(Self, W) -> W;
     width: fn(Self) -> usize;
 };
 type P = struct { a: usize } with {
     impl Show {
         width = fn(_p: Self) -> usize { 1 };
-        fmt = fn::<W: Write>(a: W, b: Self) -> W { panic("unimplemented fmt") };
+        fmt = fn::<W: Write>(a: Self, b: W) -> W { panic("unimplemented fmt") };
     }
 };
 "#,
@@ -486,8 +486,8 @@ fn impl_member_binder_mismatch() {
 trait W = requires { p: fn(Self) -> usize; } with {
     impl usize { p = fn(x: usize) -> usize { 1 }; }
 };
-trait D = requires { m: fn::<X: W>(X, Self) -> usize; } with {
-    impl usize { m = fn::<X: forget>(v: X, x: usize) -> usize { 1 }; }
+trait D = requires { m: fn::<X: W>(Self, X) -> usize; } with {
+    impl usize { m = fn::<X: forget>(x: usize, v: X) -> usize { 1 }; }
 };
 "#,
         // TODO: halvko/must#163: bounds may come in any order; the message stops naming one.
@@ -505,8 +505,8 @@ fn impl_member_binder_with_reordered_bounds() {
         r#"
 trait A = requires { a: fn(Self) -> usize; };
 trait B = requires { b: fn(Self) -> usize; };
-trait D = requires { m: fn::<X: A + B>(X, Self) -> usize; } with {
-    impl usize { m = fn::<X: B + A>(v: X, x: usize) -> usize { 1 }; }
+trait D = requires { m: fn::<X: A + B>(Self, X) -> usize; } with {
+    impl usize { m = fn::<X: B + A>(x: usize, v: X) -> usize { 1 }; }
 };
 "#,
         // TODO: halvko/must#163: bounds may come in any order, and this impl is accepted.
@@ -749,21 +749,21 @@ fn requirement_params_are_bare_types() {
     // read the types alone.
     check_diagnostics(
         r#"
-trait Write = requires { push: fn(str, Self) -> Self; };
+trait Write = requires { push: fn(Self, str) -> Self; };
 trait Display = requires {
-    fmt: fn::<@a, @b, W: Write>(W.&mut::<@a>, Self.&::<@b>) -> ();
+    fmt: fn::<@a, @b, W: Write>(Self.&::<@b>, W.&mut::<@a>) -> ();
 } with {
     impl usize {
-        fmt = fn::<@a, @b, W: Write>(w: W.&mut::<@a>, x: usize.&::<@b>) -> () {};
+        fmt = fn::<@a, @b, W: Write>(x: usize.&::<@b>, w: W.&mut::<@a>) -> () {};
     }
 };
 type Sink = struct { n: usize } with {
     impl Write {
-        push = fn(s: str, w: Self) -> Self { Sink(struct { n = w.n + 1 }) };
+        push = fn(w: Self, s: str) -> Self { Sink(struct { n = w.n + 1 }) };
     }
 };
 static direct = fn(s: Sink) -> Sink { s.push("x") };
-static generic = fn::<W: Write>(w: W) -> W { Write::push("x", w) };
+static generic = fn::<W: Write>(w: W) -> W { Write::push(w, "x") };
 static shown = fn::<@z, @y, T: Display>(w: Sink.&mut::<@z>, t: T.&::<@y>) -> () {
     t.fmt(w)
 };
@@ -773,13 +773,13 @@ static shown = fn::<@z, @y, T: Display>(w: Sink.&mut::<@z>, t: T.&::<@y>) -> () 
     // Conformance compares the types position by position.
     check_diagnostics(
         r#"
-trait Write = requires { push: fn(str, Self) -> Self; };
+trait Write = requires { push: fn(Self, str) -> Self; };
 type Sink = struct { n: usize } with {
-    impl Write { push = fn(s: usize, w: Self) -> Self { w }; }
+    impl Write { push = fn(w: Self, s: usize) -> Self { w }; }
 };
 "#,
         expect![[r#"
-            114..118: member `push` does not match `Write`'s requirement: expected `fn(str, Sink) -> Sink`, found `fn(usize, Sink) -> Sink` (`push` is required by `Write` here at 26..30)
+            114..118: member `push` does not match `Write`'s requirement: expected `fn(Sink, str) -> Sink`, found `fn(Sink, usize) -> Sink` (`push` is required by `Write` here at 26..30)
         "#]],
     );
 }
@@ -837,12 +837,12 @@ fn trait_member_call_types_flow() {
     // argument).
     check_infer(
         r#"
-trait W = requires { push: fn(str, Self) -> Self; };
-trait D = requires { fmt: fn::<X: W>(X, Self) -> X; } with {
-    impl usize { fmt = fn::<X: W>(w: X, v: usize) -> X { w.push("n") }; }
+trait W = requires { push: fn(Self, str) -> Self; };
+trait D = requires { fmt: fn::<X: W>(Self, X) -> X; } with {
+    impl usize { fmt = fn::<X: W>(v: usize, w: X) -> X { w.push("n") }; }
 };
 type S = struct { c: usize } with {
-    impl W { push = fn(s: str, w: Self) -> Self { w }; }
+    impl W { push = fn(w: Self, s: str) -> Self { w }; }
 };
 static f = fn(n: usize) -> S { n.fmt(S(struct { c = 0 })) };
 "#,
@@ -851,7 +851,7 @@ static f = fn(n: usize) -> S { n.fmt(S(struct { c = 0 })) };
             302..303 'n': usize
             317..347 '{ n.fmt(S(struct ...': S
             319..320 'n': usize
-            319..324 'n.fmt': fn(S, usize) -> S
+            319..324 'n.fmt': fn(usize, S) -> S
             319..345 'n.fmt(S(struct { ...': S
             325..326 'S': fn(struct { c: usize }) -> S
             325..344 'S(struct { c = 0 })': S
@@ -1086,7 +1086,7 @@ static escapes = fn::<T: A + B>(x: T, y: T) -> usize { A::m(x) + B::<Self = T>::
 
 #[test]
 fn qualified_inherent_member_is_a_value() {
-    // An inherent member is an ordinary fn (its `Self` is just the last
+    // An inherent member is an ordinary fn (its `Self` is just the first
     // parameter), so the qualified reference is its plain fn VALUE — no
     // dictionary is involved anywhere.
     check_infer(
@@ -1378,9 +1378,9 @@ fn named_self_reservations_survive() {
 trait Gen = requires::<T> { g: fn(Self) -> T; };
 trait D = requires {
     type Item;
-    m: fn::<W: D + forget>(W, Self) -> usize;
+    m: fn::<W: D + forget>(Self, W) -> usize;
 } with {
-    impl usize { m = fn::<W: D + forget>(w: W, x: usize) -> usize { x }; }
+    impl usize { m = fn::<W: D + forget>(x: usize, w: W) -> usize { x }; }
 };
 static a = fn(x: usize) -> usize { D::<Self = usize>::Item };
 static b = fn(x: usize) -> usize { Gen::<Self = usize>::g(x) };

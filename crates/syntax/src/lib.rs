@@ -81,6 +81,24 @@ pub fn line_indent(text: &str, offset: TextSize) -> String {
         .collect()
 }
 
+/// Names for bindings a fix introduces: `base`, `base2`, `base3`, …,
+/// skipping every word `text` already uses, so a new binding never
+/// shadows or is shadowed by a name in the file.
+pub fn fresh_names<'a>(text: &'a str, base: &'a str) -> impl Iterator<Item = String> + 'a {
+    let used: std::collections::HashSet<&str> = text
+        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .collect();
+    (1..)
+        .map(move |n: usize| {
+            if n == 1 {
+                base.to_owned()
+            } else {
+                format!("{base}{n}")
+            }
+        })
+        .filter(move |name| !used.contains(name.as_str()))
+}
+
 /// A [`Fix`] inserting `lines` into a braced list at `anchor` (the end of
 /// its last entry, or of its `{`), one per line, one [`INDENT_UNIT`] deeper
 /// than `indent`, after `prefix` (a separator the last entry still needs).

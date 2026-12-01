@@ -153,7 +153,7 @@ static f = fn () {
 #[test]
 fn next_char_is_a_builtin_member_of_str() {
     // Reached through the dot on a `str` receiver, so its type has the
-    // dot-callable shape every member has — `str` last (TR01) — and it
+    // dot-callable shape every member has — `str` first (TR01) — and it
     // answers the prelude's `NextChar` decl, the way `read_line` answers
     // `ReadLineResult`.
     check_infer(
@@ -168,7 +168,7 @@ static f = fn (s: str) {
             24..55 '{     let n = s.n...': ()
             34..35 'n': NextChar
             38..39 's': str
-            38..49 's.next_char': fn(usize, str) -> NextChar
+            38..49 's.next_char': fn(str, usize) -> NextChar
             38..52 's.next_char(0)': NextChar
             50..51 '0': usize
         "#]],
@@ -178,14 +178,14 @@ static f = fn (s: str) {
 #[test]
 fn a_builtin_member_call_counts_only_the_written_arguments() {
     // The receiver supplies one parameter, so arity is reported against
-    // what was written. Not a rule of its own: this is the shared
-    // receiver-appending tail, down to the follow-on mismatch an extra
-    // argument gets from landing in the receiver's slot.
+    // what was written. Not a rule of its own: this is the shared dot-call
+    // tail. An extra argument lands past the last parameter, so it gets no
+    // follow-on mismatch.
     check_diagnostics(
         r#"
 type Cell = struct { v: usize } with {
     impl Self {
-        plus = fn(extra: usize, c: Self) -> usize { c.v + extra };
+        plus = fn(c: Self, extra: usize) -> usize { c.v + extra };
     }
 };
 static f = fn (s: str, c: Cell) {
@@ -198,10 +198,8 @@ static f = fn (s: str, c: Cell) {
         expect![[r#"
             178..191: expected 1 argument(s), found 0
             205..222: expected 1 argument(s), found 2
-            220..221: type mismatch: expected `str`, found `{number}`
             236..244: expected 1 argument(s), found 0
             258..270: expected 1 argument(s), found 2
-            268..269: type mismatch: expected `Cell`, found `{number}`
         "#]],
     );
 }
@@ -410,10 +408,10 @@ fn a_user_member_shadows_the_builtin_next_char() {
     check_infer(
         r#"
 trait Chars = requires {
-    next_char: fn(usize, Self) -> usize;
+    next_char: fn(Self, usize) -> usize;
 } with {
     impl str {
-        next_char = fn (i: usize, s: str) -> usize { i };
+        next_char = fn (s: str, i: usize) -> usize { i };
     }
 };
 static f = fn (s: str) {
@@ -426,7 +424,7 @@ static f = fn (s: str) {
             181..212 '{     let n = s.n...': ()
             191..192 'n': usize
             195..196 's': str
-            195..206 's.next_char': fn(usize, str) -> usize
+            195..206 's.next_char': fn(str, usize) -> usize
             195..209 's.next_char(0)': usize
             207..208 '0': usize
         "#]],

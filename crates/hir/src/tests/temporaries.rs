@@ -81,14 +81,14 @@ fn the_playground_shape_borrows_a_temporary() {
         r#"
 type Printer = struct { count: usize } with {
     impl Self {
-        emit = fn::<@a>(s: str, p: Self.&mut::<@a>) -> () {
+        emit = fn::<@a>(p: Self.&mut::<@a>, s: str) -> () {
             p.*.count = p.*.count + 1;
         };
     }
 };
 type Inner = struct { label: str } with {
     impl Self {
-        fmt = fn::<@a>(p: Printer.&mut::<@a>, i: Self) -> usize {
+        fmt = fn::<@a>(i: Self, p: Printer.&mut::<@a>) -> usize {
             p.emit(i.label);
             p.*.count
         };
@@ -111,7 +111,7 @@ fn a_borrow_reaches_into_the_temporary_it_materialized() {
 type Pair = struct { a: usize, b: usize };
 type Cell = struct { v: usize } with {
     impl Self {
-        bump = fn::<@a>(by: usize, c: Self.&mut::<@a>) -> usize {
+        bump = fn::<@a>(c: Self.&mut::<@a>, by: usize) -> usize {
             c.*.v = c.*.v + by;
             c.*.v
         };

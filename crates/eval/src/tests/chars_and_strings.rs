@@ -211,11 +211,11 @@ static first_boundary = const {
 }
 
 #[test]
-fn a_builtin_dot_calls_arguments_evaluate_before_its_receiver() {
+fn a_builtin_dot_calls_receiver_evaluates_before_its_arguments() {
     // A builtin member is not an exception to TR01: like every other
-    // dot-call it means `next_char(at(0), text("ab"))`, so the written
-    // argument runs before the receiver expression. Both sides print, so
-    // the order is observable rather than asserted.
+    // dot-call it means `next_char(text("ab"), at(0))`, so the receiver
+    // runs before the written argument (G24). Both sides print, so the
+    // order is observable rather than asserted.
     check_run(
         r#"
 static text = fn (s: str) -> str { print("recv "); s };
@@ -229,7 +229,7 @@ static main = fn () -> usize {
 "#,
         "main()",
         expect![[r#"
-            output: "arg recv "
+            output: "recv arg "
             => 1
         "#]],
     );

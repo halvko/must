@@ -50,6 +50,17 @@ pub(crate) fn successors(body: &MirBody, block: BlockId) -> Vec<BlockId> {
     }
 }
 
+/// Each block's predecessors, indexed by block.
+pub(crate) fn predecessors(body: &MirBody) -> Vec<Vec<BlockId>> {
+    let mut preds = vec![Vec::new(); body.blocks.len()];
+    for (block, _) in body.blocks.iter() {
+        for succ in successors(body, block) {
+            preds[block_index(succ)].push(block);
+        }
+    }
+    preds
+}
+
 /// Every point of a block: its statements, then its terminator.
 pub(crate) fn points_of(body: &MirBody, block: BlockId) -> impl Iterator<Item = Point> + '_ {
     (0..=body.blocks[block].statements.len()).map(move |index| Point { block, index })

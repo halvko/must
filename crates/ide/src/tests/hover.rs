@@ -607,14 +607,14 @@ fn hover_on_a_member_with_its_own_type_binder_shows_the_binder() {
         r#"
 type Option = enum::<T> { Some(T), None } with {
     impl Self {
-        map_to$0 = fn::<U>(f: fn(T) -> U, s: Self) -> U {
+        map_to$0 = fn::<U>(s: Self, f: fn(T) -> U) -> U {
             match s { ::Some(t) => f(t), ::None => panic("none") }
         }
     }
 };
 "#,
         "```must
-map_to: fn(fn(T) -> U, Option::<T>) -> U
+map_to: fn(Option::<T>, fn(T) -> U) -> U
 ```",
     );
 }
@@ -627,7 +627,7 @@ fn hover_on_a_member_turbofish_call_shows_the_instantiated_signature() {
         r#"
 type Option = enum::<T> { Some(T), None } with {
     impl Self {
-        map_to = fn::<U>(f: fn(T) -> U, s: Self) -> U {
+        map_to = fn::<U>(s: Self, f: fn(T) -> U) -> U {
             match s { ::Some(t) => f(t), ::None => panic("none") }
         }
     }
@@ -636,7 +636,7 @@ static width = fn(n: usize) -> bool { n > 2 };
 static main = fn(o: Option::<usize>) -> bool { o.map_to$0::<bool>(width) };
 "#,
         "```must
-map_to: fn(fn(usize) -> bool, Option::<usize>) -> bool
+map_to: fn(Option::<usize>, fn(usize) -> bool) -> bool
 ```",
     );
 }
@@ -708,10 +708,10 @@ static f = fn(n: usize) -> str { n.m$0() };
 fn hover_on_a_requirement_with_bare_param_types() {
     check_hover(
         r#"
-trait Sh$0ow = requires { show: fn(usize, Self) -> str; };
+trait Sh$0ow = requires { show: fn(Self, usize) -> str; };
 "#,
         r#"```must
-trait Show = requires { show: fn(usize, Self) -> str; }
+trait Show = requires { show: fn(Self, usize) -> str; }
 ```"#,
     );
     check_hover(
