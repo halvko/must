@@ -4,6 +4,8 @@
 //! expected type and whether the checker refuses it, so completion ranks
 //! and renders what it is handed.
 
+use std::ops::ControlFlow;
+
 use base_db::Db;
 
 use crate::ItemId;
@@ -180,31 +182,54 @@ impl<'a, 'db> Judge<'a, 'db> {
             ty: Ty::borrow(mutable, region.clone(), referent.clone()),
             fit: Some(Fit::Same),
             refused: self.place.borrow_refused(mutable, layers)
-                || self.loan_too_short(layers, region),
+                || self.loan_too_short(layers, region)
+                || self.inner_regions_differ(referent, wanted),
         })
     }
 
     /// Whether reading `value` out through `layers` and the place's own is
     /// refused: a non-copyable value read through a borrow, a `&mut`
     /// reborrowed through a shared layer (unless the position degrades it,
-    /// M07), or a loan or borrow region shorter than the position's.
+    /// M07), a loan or borrow region shorter than the position's, or a
+    /// region below the value's own borrow that isn't the position's.
     fn read_refused(&self, value: &Ty, fit: Fit, layers: &[(bool, Region)]) -> bool {
         let through_borrow = !layers.is_empty() || !self.place.layers.is_empty();
-        let wanted = self.wanted.map(|(_, region, _)| region);
         match value {
             Ty::Borrow {
-                mutable, region, ..
+                mutable,
+                region,
+                referent,
             } => {
                 let reborrow = *mutable && through_borrow;
                 (reborrow && fit != Fit::Taken && self.place.borrow_refused(true, layers))
-                    || wanted.is_some_and(|wanted| {
+                    || self.wanted.is_some_and(|(_, wanted, wanted_referent)| {
                         self.outlives(region, wanted) == Some(false)
                             || (reborrow && self.loan_too_short(layers, wanted))
+                            || self.inner_regions_differ(referent, wanted_referent)
                     })
             }
-            // TODO: halvko/must#282: regions inside a copied value.
-            _ => through_borrow && !crate::capability::is_copyable(self.db, value),
+            _ => {
+                (through_borrow && !crate::capability::is_copyable(self.db, value))
+                    || self
+                        .expected
+                        .is_some_and(|expected| self.inner_regions_differ(value, expected))
+            }
         }
+    }
+
+    /// Whether a region inside `value` (below its own borrow) provably isn't
+    /// the one at the same spot of `expected` (M09).
+    fn inner_regions_differ(&self, value: &Ty, expected: &Ty) -> bool {
+        crate::ty::zip_regions(value, expected, &mut Ty::clone, &mut |region, wanted| {
+            let differ = self.outlives(region, wanted) == Some(false)
+                || self.outlives(wanted, region) == Some(false);
+            if differ {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .is_break()
     }
 
     /// Whether a loan through `layers` and the place's own provably can't

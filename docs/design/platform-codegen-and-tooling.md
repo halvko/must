@@ -202,8 +202,9 @@
   the checker would refuse is offered and sorted last, as in P16, judged through every borrow
   the written place goes through: a borrow the place can't give (a `&mut` through a shared
   layer or a non-`mut` root, either flavor straight through a raw pointer), a value that
-  can't be copied out of its borrow (M07), or a borrow that can't live as long as the
-  signature region the position asks for.
+  can't be copied out of its borrow (M07), a borrow that can't live as long as the
+  signature region the position asks for, or a region below the value's own borrow that
+  isn't the same as the position's (M09).
 - **P13** The examples smoke target checks and runs every example against recorded snapshots
   under a timeout, so a hang fails naming the file, and a coverage guard fails if an example
   ships untested.

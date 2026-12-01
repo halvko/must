@@ -1285,6 +1285,55 @@ static f = fn::<BINDER>(p: struct { r: usize.&::<@c> }) -> usize.&::<@a> { p.$0 
 }
 
 #[test]
+fn dot_completions_refuse_a_value_whose_inner_region_differs() {
+    // `@c: @a` alone doesn't make the inner `@c` the position's `@a`.
+    const COPY: &str = r#"
+static f = fn::<@a, @b, @c: @a>(
+    p: struct { s: struct { r: usize.&::<INNER> } }.&::<@b>,
+) -> struct { r: usize.&::<@a> } {
+    p.$0
+};
+"#;
+    check_chain_refusal_matches_checker(&COPY.replace("INNER", "@c"), "*.s", true);
+    check_chain_refusal_matches_checker(&COPY.replace("INNER", "@a"), "*.s", false);
+    // Below a borrow read out.
+    const READ: &str = r#"
+static f = fn::<@a, @b, @c: @a>(
+    p: struct { r: usize.&::<INNER>.&::<@b> },
+) -> usize.&::<@a>.&::<@b> {
+    p.$0
+};
+"#;
+    check_chain_refusal_matches_checker(&READ.replace("INNER", "@c"), "r", true);
+    check_chain_refusal_matches_checker(&READ.replace("INNER", "@a"), "r", false);
+    // Inside a generic argument and an array.
+    const HELD: &str = r#"
+type Opt = enum::<T> { Some(T), None };
+static f = fn::<@a, @b, @c: @a>(p: struct { s: HOLDER }.&::<@b>) -> WANTED {
+    p.$0
+};
+"#;
+    for (holder, wanted) in [
+        ("Opt::<usize.&::<INNER>>", "Opt::<usize.&::<@a>>"),
+        ("[usize.&::<INNER>; 2]", "[usize.&::<@a>; 2]"),
+    ] {
+        let text = HELD.replace("HOLDER", holder).replace("WANTED", wanted);
+        check_chain_refusal_matches_checker(&text.replace("INNER", "@c"), "*.s", true);
+        check_chain_refusal_matches_checker(&text.replace("INNER", "@a"), "*.s", false);
+    }
+    // In the place a new borrow takes.
+    const BORROW: &str = r#"
+static f = fn::<@a, @b: @a, @c: @a>(
+    p: struct { s: struct { r: usize.&::<INNER> } }.&::<@b>,
+) -> struct { r: usize.&::<@a> }.&::<@a> {
+    p.$0
+};
+"#;
+    check_chain_refusal_matches_checker(&BORROW.replace("INNER", "@c"), "*.s.&", true);
+    check_chain_refusal_matches_checker(&BORROW.replace("INNER", "@a"), "*.s.&", false);
+}
+
+#[test]
 fn dot_completions_refuse_a_borrow_minted_through_a_raw_pointer() {
     const TEXT: &str = r#"
 static g = fn::<@a>(n: WANT.&::<@a>) -> () { () };

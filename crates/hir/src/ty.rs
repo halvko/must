@@ -1,5 +1,6 @@
 //! The type representation and the per-item signature query.
 
+use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use base_db::{Db, SourceFile};
@@ -2593,5 +2594,71 @@ fn substitute_region(region: &Region, decl: &ItemLoc, args: &[GenericArg]) -> Re
                 .collect(),
         ),
         other => other.clone(),
+    }
+}
+
+/// Calls `f` with each pair of regions at the same spot in `a` and `b` (a
+/// borrow's own region included), stopping at the first `Break`. These are
+/// the positions that unifying two types relates invariantly (M09).
+/// `resolve` looks through type variables.
+pub fn zip_regions(
+    a: &Ty,
+    b: &Ty,
+    resolve: &mut impl FnMut(&Ty) -> Ty,
+    f: &mut impl FnMut(&Region, &Region) -> ControlFlow<()>,
+) -> ControlFlow<()> {
+    let (a, b) = (resolve(a), resolve(b));
+    match (&a, &b) {
+        (
+            Ty::Borrow {
+                region: ra,
+                referent: ta,
+                ..
+            },
+            Ty::Borrow {
+                region: rb,
+                referent: tb,
+                ..
+            },
+        ) => {
+            f(ra, rb)?;
+            zip_regions(ta, tb, resolve, f)
+        }
+        (Ty::RawPtr { pointee: pa }, Ty::RawPtr { pointee: pb }) => zip_regions(pa, pb, resolve, f),
+        (Ty::Array { elem: ea, .. }, Ty::Array { elem: eb, .. }) => zip_regions(ea, eb, resolve, f),
+        (Ty::Fn(fa), Ty::Fn(fb)) => {
+            for (pa, pb) in fa.params.iter().zip(&fb.params) {
+                zip_regions(pa, pb, resolve, f)?;
+            }
+            zip_regions(&fa.ret, &fb.ret, resolve, f)
+        }
+        (Ty::Record(ra), Ty::Record(rb)) => {
+            for ((_, ta), (_, tb)) in ra.fields.iter().zip(&rb.fields) {
+                zip_regions(ta, tb, resolve, f)?;
+            }
+            ControlFlow::Continue(())
+        }
+        // A nominal type's generic ARGS are its identity, and a borrow may
+        // sit in one (`Option::<V.&mut::<@b>>`). The declared shape stays
+        // out of it: no `type` can name a region today (region params on
+        // type declarations are reserved), so the args are the whole story.
+        // `Ty::contains_borrow` carries the note about the day that changes.
+        (Ty::Named(NamedTy { args: aa, .. }), Ty::Named(NamedTy { args: ab, .. })) => {
+            for pair in aa.iter().zip(ab) {
+                match pair {
+                    (GenericArg::Ty(ta), GenericArg::Ty(tb)) => zip_regions(ta, tb, resolve, f)?,
+                    // Unreachable until a type declaration may take a
+                    // region; exhaustive so the day it can is a compile
+                    // error here, not a silent skip.
+                    (GenericArg::Region(ra), GenericArg::Region(rb)) => f(ra, rb)?,
+                    // A const argument carries no region.
+                    (GenericArg::Const(_), GenericArg::Const(_)) => {}
+                    // Mismatched kinds: `unify` carries that error.
+                    (GenericArg::Ty(_) | GenericArg::Region(_) | GenericArg::Const(_), _) => {}
+                }
+            }
+            ControlFlow::Continue(())
+        }
+        _ => ControlFlow::Continue(()),
     }
 }
