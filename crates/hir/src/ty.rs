@@ -2240,6 +2240,44 @@ fn map_table_vars(ty: &Ty, var: &mut impl FnMut(TyVar) -> Ty, numbers: bool) -> 
     }
 }
 
+/// `ty` with each type variable replaced by `var`'s answer, within one
+/// table: regions and fn safety are kept as they are.
+pub(crate) fn map_infer_vars(ty: &Ty, var: &mut impl FnMut(TyVar) -> Ty) -> Ty {
+    match ty {
+        Ty::Infer(v) => var(*v),
+        Ty::Fn(f) => {
+            let params = f.params.iter().map(|p| map_infer_vars(p, var)).collect();
+            let ret = map_infer_vars(&f.ret, var);
+            Ty::fn_type_safety(f.safety, params, ret)
+        }
+        Ty::RawPtr { pointee } => Ty::raw_ptr(map_infer_vars(pointee, var)),
+        Ty::Borrow {
+            mutable,
+            region,
+            referent,
+        } => Ty::borrow(*mutable, region.clone(), map_infer_vars(referent, var)),
+        Ty::Array { elem, len } => Ty::array(map_infer_vars(elem, var), len.clone()),
+        Ty::Record(rec) => Ty::record(
+            rec.fields
+                .iter()
+                .map(|(name, ty)| (name.clone(), map_infer_vars(ty, var)))
+                .collect(),
+        ),
+        Ty::Named(named) => Ty::Named(NamedTy {
+            decl: named.decl.clone(),
+            args: named
+                .args
+                .iter()
+                .map(|arg| match arg {
+                    GenericArg::Ty(ty) => GenericArg::Ty(map_infer_vars(ty, var)),
+                    other => other.clone(),
+                })
+                .collect(),
+        }),
+        other => other.clone(),
+    }
+}
+
 /// A region variable is as local to its table as a type variable: a region
 /// containing one becomes [`Region::Error`].
 fn erase_region_vars(region: &Region) -> Region {

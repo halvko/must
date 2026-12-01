@@ -387,8 +387,7 @@ type Option = enum::<T> { Some(T), None };
 static f: fn(bool) -> Option::<usize> = fn(b) { if b { 1 } else { ::None } };
 "#,
         expect![[r#"
-            92..94: every branch produces `{number}`, but `Option::<usize>` is needed (expected `Option::<usize>` because of this annotation at 54..81)
-            110..116: cannot resolve `::None` without an expected type — write `Enum::None`
+            99..100: type mismatch: expected `Option::<usize>`, found `{number}` (expected `Option::<usize>` because of this annotation at 54..81)
         "#]],
     );
 }
@@ -432,10 +431,9 @@ static main = fn(n: usize) -> usize { apply(fn(t) { t.n }, n) };
 }
 
 #[test]
-fn known_gap_the_expectation_does_not_reach_a_fn_literal_in_a_join_leaf() {
-    // A fn literal in a join leaf gets no expectation, so its elided
-    // `::Some` has no enum to resolve against and is refused. See
-    // "Expectations reach join leaves" in `types-and-data.md`.
+fn the_expectation_reaches_a_fn_literal_in_a_join_leaf() {
+    // A fn literal in a join leaf takes its signature from the construct's
+    // known expectation, so its elided `::Some` resolves.
     check_diagnostics(
         r#"
 type Option = enum::<T> { Some(T), None };
@@ -443,9 +441,6 @@ static pick = fn(b: bool) -> fn(usize) -> Option::<usize> {
     if b { fn(t) { ::Some(t) } } else { fn(t) { ::Some(t) } }
 };
 "#,
-        expect![[r#"
-            123..129: cannot resolve `::Some` without an expected type — write `Enum::Some`
-            152..158: cannot resolve `::Some` without an expected type — write `Enum::Some`
-        "#]],
+        expect![""],
     );
 }

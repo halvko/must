@@ -528,7 +528,7 @@ static g = fn () -> () { loop { break 1,000; } };
             item g:
             fn b0() -> () {
               _0: ()  // return
-              _1: {error}
+              _1: ()
               _2: !
               _3: {error}
               bb0:
@@ -1012,6 +1012,76 @@ static apply = const fn (f: fn() -> usize) -> usize { f() };
             }
             fn b1() -> fn(fn() -> usize) -> usize {
               _0: fn(fn() -> usize) -> usize  // return
+              bb0:
+                _0 = fn b0
+                return
+            }
+        "#]],
+    );
+}
+
+#[test]
+fn a_diverging_leaf_under_a_partly_known_expectation_has_no_open_type() {
+    // The `panic` leaf is checked against `Option::<?>`, a payload variable
+    // of its own, yet its local is `!`: no type is left undetermined.
+    check_mir(
+        r#"
+type Option = enum::<T> { Some(T), None };
+static take = fn::<T: forget>(o: Option::<T>) -> () { let _o = o; };
+static f = fn(c: bool, n: u8) -> () { take(if c { panic("x") } else { ::Some(n) }) };
+"#,
+        expect![[r#"
+            item Option:
+            item take:
+            fn b0(_1: Option::<T>) -> () {
+              _0: ()  // return
+              _1: Option::<T>  // param o
+              _2: Option::<T>
+              _3: Option::<T>  // _o
+              bb0:
+                _2 = _1
+                _3 = _2
+                _0 = ()
+                return
+            }
+            fn b1() -> fn(Option::<T>) {
+              _0: fn(Option::<T>)  // return
+              bb0:
+                _0 = fn b0
+                return
+            }
+            item f:
+            fn b0(_1: bool, _2: u8) -> () {
+              _0: ()  // return
+              _1: bool  // param c
+              _2: u8  // param n
+              _3: bool
+              _4: Option::<u8>
+              _5: !
+              _6: u8
+              _7: Option::<u8>
+              _8: ()
+              bb0:
+                _3 = _1
+                if _3 -> [then: bb1, else: bb2]
+              bb1:
+                _5 = call builtin panic("x") -> !
+              bb2:
+                _6 = _2
+                _7 = Option::Some(_6)
+                _4 = _7
+                goto -> bb4
+              bb3:
+                _4 = _5
+                goto -> bb4
+              bb4:
+                _8 = call item take(_4) -> bb5
+              bb5:
+                _0 = _8
+                return
+            }
+            fn b1() -> fn(bool, u8) {
+              _0: fn(bool, u8)  // return
               bb0:
                 _0 = fn b0
                 return

@@ -34,8 +34,8 @@ use crate::traits::BoundDotCandidate;
 use crate::ty::{
     ConstArgValue, GenericArg, IntKind, IntValue, NamedTy, ParamScope, ReceiverShape, Region,
     ResolvedVariant, Safety, SelfPosition, Ty, TyVar, TyVarValue, builtin_type_by_name,
-    dot_callable, enum_variants, generic_param_scope, lower_type_ref_in, member_self_position,
-    member_self_ty, self_position_of, signature, type_underlying_for,
+    dot_callable, enum_variants, generic_param_scope, lower_type_ref_in, map_infer_vars,
+    member_self_position, member_self_ty, self_position_of, signature, type_underlying_for,
 };
 use crate::usefulness;
 use crate::{ItemId, ItemLoc, Severity, TypeRef, item_loc};
@@ -2813,6 +2813,9 @@ pub(crate) struct InferCtx<'db> {
     /// variable resolves to an integer type, even when it resolves to
     /// `{error}` (a name being completed is unresolved).
     number_expectations: rustc_hash::FxHashSet<ExprId>,
+    /// Expressions whose `!` was coerced to their expected type by
+    /// [`Self::check`]: a join leaf that diverged still diverges.
+    coerced_never: rustc_hash::FxHashSet<ExprId>,
     /// Bound obligations from instantiation edges, resolved in
     /// [`Self::finish`] once joins have solved: per KEY expression, in
     /// canonical slot order (push order — see
@@ -3045,6 +3048,22 @@ struct JoinSink {
     /// Fresh variable standing for the whole nest's type.
     result: Ty,
     witnesses: Vec<Witness>,
+    /// What the root's context knows of the nest's type.
+    context: LeafContext,
+}
+
+/// The expectation a join hands its leaves, classified once when the root
+/// opens.
+#[derive(Clone)]
+enum LeafContext {
+    /// Nothing known: each leaf gets a fresh variable.
+    Open,
+    /// Known in part: each leaf gets it with every unknown part a fresh
+    /// variable of its own, so what is unknown stays the join's to decide.
+    Shape(Ty, Option<Cause>),
+    /// Known completely: each leaf is checked against it, and the join has
+    /// nothing left to decide.
+    Known(Ty, Option<Cause>),
 }
 
 impl<'db> InferCtx<'db> {
@@ -3089,6 +3108,7 @@ impl<'db> InferCtx<'db> {
             broken_pats: rustc_hash::FxHashSet::default(),
             negated_literals: rustc_hash::FxHashSet::default(),
             number_expectations: rustc_hash::FxHashSet::default(),
+            coerced_never: rustc_hash::FxHashSet::default(),
             pending_obligations: Vec::new(),
             const_block_depth: 0,
             direct_callees: body
@@ -4914,28 +4934,9 @@ impl<'db> InferCtx<'db> {
                 // resolves as one flat join where the outermost `if`'s
                 // value meets a non-join consumer. Anywhere else the join
                 // resolves here: open a fresh sink.
-                let (sink_index, is_root) = match sink {
-                    Some(index) => (index, false),
-                    None => {
-                        let result = self.fresh_var();
-                        self.join_sinks.push(JoinSink {
-                            result,
-                            witnesses: Vec::new(),
-                        });
-                        (self.join_sinks.len() - 1, true)
-                    }
-                };
-                // Each branch gets an independent fresh variable so outer
-                // expectation pressure never leaks in: the branches' honest
-                // types are what the join judges.
-                let then_fresh = self.fresh_var();
-                self.witness_sink = Some(sink_index);
-                let then_ty = self.infer_expr(*then_branch, &then_fresh);
-                self.contribute_witness(sink_index, *then_branch, &then_ty);
-                let else_fresh = self.fresh_var();
-                self.witness_sink = Some(sink_index);
-                let else_ty = self.infer_expr(*else_branch, &else_fresh);
-                self.contribute_witness(sink_index, *else_branch, &else_ty);
+                let (sink_index, is_root) = self.open_join(sink, expected, cause);
+                let then_ty = self.infer_witness(sink_index, *then_branch);
+                let else_ty = self.infer_witness(sink_index, *else_branch);
                 let diverges = matches!(self.resolve_shallow(&then_ty), Ty::Never)
                     && matches!(self.resolve_shallow(&else_ty), Ty::Never);
                 if !is_root {
@@ -4949,36 +4950,7 @@ impl<'db> InferCtx<'db> {
                         self.join_sinks[sink_index].result.clone()
                     }
                 } else {
-                    let JoinSink { result, witnesses } =
-                        self.join_sinks.pop().expect("sink pushed above");
-                    match witnesses.len() {
-                        // Every leaf diverges: so does the `if`.
-                        0 => {
-                            self.adopt(&result, &Ty::Never);
-                            Ty::Never
-                        }
-                        // One surviving leaf (the rest diverged): its type
-                        // is the `if`'s type outright, no agreement left to
-                        // defer. Unified into `result` so nested `if`s that
-                        // routed the leaf here still resolve.
-                        1 => {
-                            self.sole_witness(expr, &result, witnesses.into_iter().next().unwrap())
-                        }
-                        // Leaf agreement is a join: deferred so axioms
-                        // arriving later in the traversal (an annotation
-                        // above, the call this feeds into below) pick the
-                        // winner before the leaves are played against each
-                        // other.
-                        _ => {
-                            self.constraints.push_join(Join {
-                                expr,
-                                depth: self.scope_depth,
-                                result: result.clone(),
-                                witnesses,
-                            });
-                            result
-                        }
-                    }
+                    self.close_join(expr)
                 }
             }
             ExprData::Block { stmts, tail } => {
@@ -5356,16 +5328,15 @@ impl<'db> InferCtx<'db> {
                     self.join_sinks.push(JoinSink {
                         result: result.clone(),
                         witnesses: Vec::new(),
+                        context: LeafContext::Open,
                     });
                     let sink_index = self.join_sinks.len() - 1;
                     for &element in &elements {
-                        let fresh = self.fresh_var();
-                        self.witness_sink = Some(sink_index);
-                        let element_ty = self.infer_expr(element, &fresh);
-                        self.contribute_witness(sink_index, element, &element_ty);
+                        self.infer_witness(sink_index, element);
                     }
-                    let JoinSink { result, witnesses } =
-                        self.join_sinks.pop().expect("sink pushed above");
+                    let JoinSink {
+                        result, witnesses, ..
+                    } = self.join_sinks.pop().expect("sink pushed above");
                     match witnesses.len() {
                         // `[]` (or every element diverges): the element
                         // type is the context's to decide; a genuinely
@@ -5705,17 +5676,7 @@ impl<'db> InferCtx<'db> {
                 // position, exactly as for `if`/`match`: a loop in witness
                 // position contributes its break values to the enclosing
                 // join, anywhere else it resolves a join of its own.
-                let (sink_index, is_root) = match sink {
-                    Some(index) => (index, false),
-                    None => {
-                        let result = self.fresh_var();
-                        self.join_sinks.push(JoinSink {
-                            result,
-                            witnesses: Vec::new(),
-                        });
-                        (self.join_sinks.len() - 1, true)
-                    }
-                };
+                let (sink_index, is_root) = self.open_join(sink, expected, cause);
                 let witnesses_before = self.join_sinks[sink_index].witnesses.len();
                 // The body's own tail value is discarded — running off the
                 // body's end continues the loop — so it is inferred free:
@@ -5741,27 +5702,7 @@ impl<'db> InferCtx<'db> {
                         Ty::Never
                     }
                 } else {
-                    let JoinSink { result, witnesses } =
-                        self.join_sinks.pop().expect("sink pushed above");
-                    match witnesses.len() {
-                        // No break carries a value out: an infinite loop.
-                        0 => {
-                            self.adopt(&result, &Ty::Never);
-                            Ty::Never
-                        }
-                        1 => {
-                            self.sole_witness(expr, &result, witnesses.into_iter().next().unwrap())
-                        }
-                        _ => {
-                            self.constraints.push_join(Join {
-                                expr,
-                                depth: self.scope_depth,
-                                result: result.clone(),
-                                witnesses,
-                            });
-                            result
-                        }
-                    }
+                    self.close_join(expr)
                 }
             }
             ExprData::Break { value } => match self.loop_sinks.last().copied() {
@@ -5772,13 +5713,10 @@ impl<'db> InferCtx<'db> {
                             // loop's join: an `if`/`match`/`loop` at its
                             // core flattens its leaves into the same join,
                             // so blame speaks about the leaves.
-                            let fresh = self.fresh_var();
-                            self.witness_sink = Some(sink_index);
-                            let value_ty = self.infer_expr(*value, &fresh);
-                            self.contribute_witness(sink_index, *value, &value_ty);
+                            self.infer_witness(sink_index, *value);
                         }
                         // `break;` is a witness of type `()`.
-                        None => self.contribute_witness(sink_index, expr, &Ty::Unit),
+                        None => self.contribute_unit_break(sink_index, expr),
                     }
                     // The break expression itself never produces a value.
                     Ty::Never
@@ -8187,9 +8125,9 @@ impl<'db> InferCtx<'db> {
     ///
     /// 1. It reads `expected` and nothing else. It never runs inference
     ///    backwards, never scans siblings, never defers. A position whose
-    ///    expectation is still a variable — a match arm's body, an `if`
-    ///    branch, an unannotated `let` — has no enum in view and is
-    ///    REFUSED, with the qualified spelling named.
+    ///    expectation is still a variable (an unannotated `let`) has no
+    ///    enum in view and is REFUSED, with the qualified spelling named.
+    ///    A join leaf reads its construct's expectation (`leaf_expectation`).
     /// 2. It resolves to exactly what the qualified spelling resolves to,
     ///    `variant_of_expr` included, so everything downstream (MIR,
     ///    hover) sees no difference at all.
@@ -9227,17 +9165,7 @@ impl<'db> InferCtx<'db> {
         }
 
         // Statement vs. witness position, exactly as for `if` (see there).
-        let (sink_index, is_root) = match sink {
-            Some(index) => (index, false),
-            None => {
-                let result = self.fresh_var();
-                self.join_sinks.push(JoinSink {
-                    result,
-                    witnesses: Vec::new(),
-                });
-                (self.join_sinks.len() - 1, true)
-            }
-        };
+        let (sink_index, is_root) = self.open_join(sink, expected, cause);
 
         let mut all_diverge = true;
         for arm in arms {
@@ -9249,10 +9177,7 @@ impl<'db> InferCtx<'db> {
             if !self.check_pat_in(arm.pat, &scrut_ty, site) {
                 self.result.refused_arms.insert(arm.pat);
             }
-            let arm_fresh = self.fresh_var();
-            self.witness_sink = Some(sink_index);
-            let arm_ty = self.infer_expr(arm.body, &arm_fresh);
-            self.contribute_witness(sink_index, arm.body, &arm_ty);
+            let arm_ty = self.infer_witness(sink_index, arm.body);
             if !matches!(self.resolve_shallow(&arm_ty), Ty::Never) {
                 all_diverge = false;
             }
@@ -9309,24 +9234,7 @@ impl<'db> InferCtx<'db> {
                 self.join_sinks[sink_index].result.clone()
             }
         } else {
-            let JoinSink { result, witnesses } = self.join_sinks.pop().expect("sink pushed above");
-            match witnesses.len() {
-                // Every arm diverges (or there are none): so does the match.
-                0 => {
-                    self.adopt(&result, &Ty::Never);
-                    Ty::Never
-                }
-                1 => self.sole_witness(expr, &result, witnesses.into_iter().next().unwrap()),
-                _ => {
-                    self.constraints.push_join(Join {
-                        expr,
-                        depth: self.scope_depth,
-                        result: result.clone(),
-                        witnesses,
-                    });
-                    result
-                }
-            }
+            self.close_join(expr)
         };
         let ty = self.check(expr, ty, expected, cause);
         self.result.type_of_expr.insert(expr, ty.clone());
@@ -10576,6 +10484,113 @@ impl<'db> InferCtx<'db> {
         }
     }
 
+    /// The join an `if`/`match`/`loop` contributes its leaves to: the
+    /// enclosing one when it sits in witness position (`sink`), else a
+    /// fresh root (`true`) that keeps `expected` for its leaves.
+    fn open_join(
+        &mut self,
+        sink: Option<usize>,
+        expected: &Ty,
+        cause: Option<Cause>,
+    ) -> (usize, bool) {
+        if let Some(index) = sink {
+            return (index, false);
+        }
+        let resolved = self.resolve(expected);
+        let context = match resolved {
+            Ty::Infer(_) => LeafContext::Open,
+            shape if shape.contains_infer() => LeafContext::Shape(shape, cause),
+            known => LeafContext::Known(known, cause),
+        };
+        let result = self.fresh_var();
+        self.join_sinks.push(JoinSink {
+            result,
+            witnesses: Vec::new(),
+            context,
+        });
+        (self.join_sinks.len() - 1, true)
+    }
+
+    /// Resolve the root join `expr` opened: `!` when no leaf produced a
+    /// value, the expectation itself when it had no unknown part (every
+    /// leaf was checked against it already), else the leaves' agreement.
+    fn close_join(&mut self, expr: ExprId) -> Ty {
+        let JoinSink {
+            result,
+            witnesses,
+            context,
+        } = self.join_sinks.pop().expect("a root join is open");
+        if witnesses.is_empty() {
+            self.adopt(&result, &Ty::Never);
+            return Ty::Never;
+        }
+        if let LeafContext::Known(known, _) = context {
+            self.adopt(&result, &known);
+            return result;
+        }
+        match witnesses.len() {
+            // One surviving leaf (the rest diverged): its type is the
+            // construct's outright. Unified into `result` so nested
+            // constructs that routed the leaf here still resolve.
+            1 => self.sole_witness(expr, &result, witnesses.into_iter().next().unwrap()),
+            // Leaf agreement is a join: deferred so axioms arriving later
+            // in the traversal (an annotation above, the call this feeds
+            // into below) pick the winner before the leaves are played
+            // against each other.
+            _ => {
+                self.constraints.push_join(Join {
+                    expr,
+                    depth: self.scope_depth,
+                    result: result.clone(),
+                    witnesses,
+                });
+                result
+            }
+        }
+    }
+
+    /// Infer one leaf of the join `sink` (a branch, an arm, a `break`
+    /// value) against the join's expectation and contribute it. A leaf
+    /// whose `!` the check coerced stays `!`.
+    fn infer_witness(&mut self, sink: usize, leaf: ExprId) -> Ty {
+        let (expected, cause) = self.leaf_expectation(sink);
+        self.witness_sink = Some(sink);
+        let mut ty = self.infer_expr_with(leaf, &expected, cause);
+        if self.coerced_never.contains(&peel_blocks(self.body, leaf)) {
+            // The wrappers too: the leaf's own fresh variables would
+            // otherwise stay unbound in their types.
+            let mut expr = Some(leaf);
+            while let Some(wrapper) = expr {
+                self.result.type_of_expr.insert(wrapper, Ty::Never);
+                expr = peel_block(self.body, wrapper);
+            }
+            ty = Ty::Never;
+        }
+        self.contribute_witness(sink, leaf, &ty);
+        ty
+    }
+
+    /// A bare `break;` is a `()` leaf of its loop's join.
+    fn contribute_unit_break(&mut self, sink: usize, expr: ExprId) {
+        let (expected, cause) = self.leaf_expectation(sink);
+        let ty = self.check(expr, Ty::Unit, &expected, cause);
+        self.contribute_witness(sink, expr, &ty);
+    }
+
+    /// What one leaf of the join `sink` is checked against (see
+    /// [`LeafContext`]). Fresh variables are plain ones even where the
+    /// context's was number-class: the class is the join's to judge, as for
+    /// a bare variable.
+    fn leaf_expectation(&mut self, sink: usize) -> (Ty, Option<Cause>) {
+        match self.join_sinks[sink].context.clone() {
+            LeafContext::Open => (self.fresh_var(), None),
+            LeafContext::Shape(shape, cause) => {
+                (map_infer_vars(&shape, &mut |_| self.fresh_var()), cause)
+            }
+            LeafContext::Known(known, cause) => (known, cause),
+        }
+    }
+
     /// Register the value of a branch as a witness of the join being
     /// assembled in `sink` — the witness-contribution seam every joining
     /// construct plugs into: `if`/`else` branches, match arms, and
@@ -10645,7 +10660,10 @@ impl<'db> InferCtx<'db> {
             match self.resolve_shallow(expected) {
                 Ty::Never => {}
                 Ty::Infer(_) => return actual,
-                _ => return expected.clone(),
+                _ => {
+                    self.coerced_never.insert(expr);
+                    return expected.clone();
+                }
             }
         }
         // A borrow meeting a borrow is a REBORROW, not an equation: the
@@ -10918,15 +10936,22 @@ fn place_positions(body: &Body) -> rustc_hash::FxHashSet<ExprId> {
 /// sub-expression that should carry a squiggle — both are transparent, so
 /// blame belongs on whatever is actually inside.
 fn peel_blocks(body: &Body, mut expr: ExprId) -> ExprId {
-    loop {
-        expr = match &body.exprs[expr] {
-            ExprData::Block {
-                tail: Some(tail), ..
-            } => *tail,
-            ExprData::ConstBlock { body: inner } => *inner,
-            ExprData::Unsafe { body: inner } => *inner,
-            _ => return expr,
-        };
+    while let Some(inner) = peel_block(body, expr) {
+        expr = inner;
+    }
+    expr
+}
+
+/// The expression a transparent wrapper (a block's tail, a `const` or
+/// `unsafe` block's body) hands its value through, if `expr` is one.
+fn peel_block(body: &Body, expr: ExprId) -> Option<ExprId> {
+    match &body.exprs[expr] {
+        ExprData::Block {
+            tail: Some(tail), ..
+        } => Some(*tail),
+        ExprData::ConstBlock { body: inner } => Some(*inner),
+        ExprData::Unsafe { body: inner } => Some(*inner),
+        _ => None,
     }
 }
 

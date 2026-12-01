@@ -263,6 +263,8 @@ fn a_whole_value_binder_through_a_borrow_copies_the_pointer() {
     // the value exactly as it always did — which through a borrow means
     // copying the pointer, not minting a node. It also decides no tag, so
     // there is no switch and nothing is read through the borrow.
+    // The arm's value is then reborrowed into the return type, as a direct
+    // tail is.
     check_mir(
         r#"
 type Opt = enum { Some(usize), None };
@@ -280,14 +282,16 @@ static f = fn::<@a>(s: Opt.&::<@a>) -> Opt.&::<@a> {
               _3: Opt.&
               _4: Opt.&  // whole
               _5: Opt.&
+              _6: Opt.&
               bb0:
                 _2 = _1
                 goto -> bb1
               bb1:
                 _4 = _2
                 _5 = _4
+                _6 = _5.*.&
                 storage_dead _4
-                _3 = _5
+                _3 = _6
                 goto -> bb2
               bb2:
                 _0 = _3

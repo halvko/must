@@ -584,9 +584,9 @@ static f = fn (n: usize) -> () {
 
 #[test]
 fn let_annotation_mismatch_on_agreeing_if_branches_blames_annotation_not_then_branch() {
-    // Branches agree (both usize) but the annotation says str. Must produce
-    // exactly one every-branch diagnostic on the if-expression pointing at
-    // the annotation, not a spurious IfBranchMismatch blaming the then-branch.
+    // Branches agree (both usize) but the annotation says str. Each branch
+    // is checked against the known annotation and points at it; no
+    // spurious IfBranchMismatch blames the then-branch.
     let src = r#"
 static f = fn (n: usize) -> () {
     let x: str = if n == 0 { n } else { n + 1 };
@@ -595,27 +595,24 @@ static f = fn (n: usize) -> () {
 "#;
     let (analysis, file, _pos) = fixture(&format!("{src}$0"));
     let diagnostics = analysis.diagnostics(file);
-    assert!(
-        diagnostics
-            .iter()
-            .all(|d| !d.message.contains("incompatible types")),
-        "got a spurious IfBranchMismatch: {diagnostics:?}"
-    );
-    let mismatch = diagnostics
+    let errors: Vec<_> = diagnostics
         .iter()
-        .find(|d| d.severity == crate::Severity::Error && d.message.contains("every branch"))
-        .expect("expected an every-branch diagnostic");
-    assert_eq!(
-        mismatch.message,
-        "every branch produces `usize`, but `str` is needed"
-    );
-    assert_eq!(mismatch.related.len(), 1);
-    assert_eq!(
-        mismatch.related[0].message,
-        "expected `str` because of this annotation"
-    );
-    let hint_text = &src[mismatch.related[0].range];
-    assert_eq!(hint_text, "str");
+        .filter(|d| d.severity == crate::Severity::Error)
+        .collect();
+    assert_eq!(errors.len(), 2, "diagnostics: {diagnostics:?}");
+    for (error, branch) in errors.iter().zip(["n", "n + 1"]) {
+        assert_eq!(
+            error.message,
+            "type mismatch: expected `str`, found `usize`"
+        );
+        assert_eq!(&src[error.range], branch);
+        assert_eq!(error.related.len(), 1);
+        assert_eq!(
+            error.related[0].message,
+            "expected `str` because of this annotation"
+        );
+        assert_eq!(&src[error.related[0].range], "str");
+    }
 }
 
 #[test]

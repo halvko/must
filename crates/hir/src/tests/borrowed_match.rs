@@ -142,59 +142,19 @@ fn the_owners_project_in_checks_clean() {
     // shorter and *able* to be exactly `@a`. Had the projection pinned the
     // binder to something shorter, this signature would be unwritable; had
     // it emitted no edge at all, the two rejections below would not fire.
-    //
-    // FLAGGED — the arm bodies name the enum instead of writing the elided
-    // `::Some(t)`. That is not about borrows: a match arm's body is a JOIN
-    // LEAF, which by design has no expected type to read the sigil against
-    // (`an_elided_variant_expression_is_refused_in_a_join_position`), and
-    // the owned twin below fails identically. Lifting it is the second
-    // expectation channel that test names, and it is a separate ruling.
     check_diagnostics(
         &format!(
-            "{OPT}static project_in = fn::<@a, T>(s: Opt::<T>.&::<@a>) -> Opt::<T.&::<@a>> {{\n\
-                 match s {{\n\
-                     ::Some(t) => Opt::<T.&::<@a>>::Some(t),\n\
-                     ::None => Opt::<T.&::<@a>>::None,\n\
-                 }}\n\
-             }};"
+            r#"
+{OPT}static project_in = fn::<@a, T>(s: Opt::<T>.&::<@a>) -> Opt::<T.&::<@a>> {{
+    match s {{
+        ::Some(t) => ::Some(t),
+        ::None => ::None,
+    }}
+}};
+"#
         ),
         expect![[r#""#]],
     );
-}
-
-#[test]
-fn the_elided_sigil_in_an_arm_body_fails_the_same_way_owned() {
-    // The control for the flag above: the join-leaf limitation is not
-    // something the projection introduced. Borrowed and owned spellings of
-    // the same program produce the same two rejections, in the same
-    // places.
-    let borrowed = format!(
-        "{OPT}static f = fn::<@a, T>(s: Opt::<T>.&::<@a>) -> Opt::<T.&::<@a>> {{\n\
-             match s {{ ::Some(t) => ::Some(t), ::None => ::None }}\n\
-         }};"
-    );
-    let owned = format!(
-        "{OPT}static f = fn::<T>(s: Opt::<T>) -> Opt::<T> {{\n\
-             match s {{ ::Some(t) => ::Some(t), ::None => ::None }}\n\
-         }};"
-    );
-    let db = RootDatabase::default();
-    let messages = |text: &str| {
-        let file = SourceFile::new(&db, "test.must".to_owned(), text.to_owned());
-        crate::file_diagnostics(&db, file)
-            .into_iter()
-            .map(|d| d.message)
-            .collect::<Vec<_>>()
-    };
-    let borrowed = messages(&borrowed);
-    assert_eq!(
-        borrowed,
-        vec![
-            "cannot resolve `::Some` without an expected type — write `Enum::Some`".to_owned(),
-            "cannot resolve `::None` without an expected type — write `Enum::None`".to_owned(),
-        ]
-    );
-    assert_eq!(borrowed, messages(&owned));
 }
 
 // ---- the region half: a payload borrow can never outlive its scrutinee --
