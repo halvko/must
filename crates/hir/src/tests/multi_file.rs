@@ -208,8 +208,8 @@ static d: usize = 1;
 static d: usize = 2;
 "#,
         expect![[r#"
-            a.must 4..11: no module `nowhere` in this library to import from
-            a.must 25..31: no module `sub::b` in this library to import from
+            a.must 4..11: no module `nowhere` in this project to import from
+            a.must 25..31: no module `sub::b` in this project to import from
             a.must 49..50: `b` declares no `g`
             a.must 55..56: `b` declares `d` more than once (declared here at b.must 39..40) (declared here at b.must 60..61)
             b.must 39..40: `d` is defined multiple times (also defined here at b.must 60..61)
@@ -352,7 +352,7 @@ use b::g as h;
 static y = fn() -> usize { g() };
 "#,
         expect![[r#"
-            sub/c.must 19..20: no module `b` in this library to import from
+            sub/c.must 19..20: no module `b` in this project to import from
         "#]],
     );
 }
@@ -377,7 +377,7 @@ static h = fn() -> usize { 2 };
 static t = fn() -> usize { 3 };
 "#,
         expect![[r#"
-            sub/b.must 47..71: no module `super::super::super::top` in this library to import from
+            sub/b.must 47..71: no module `super::super::super::top` in this project to import from
         "#]],
     );
 }

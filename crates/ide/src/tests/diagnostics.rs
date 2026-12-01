@@ -940,3 +940,47 @@ static f = fn::<@a>(c: C.&mut::<@a>) -> usize {
     "#]]
     .assert_eq(&fixed[BUMP.len()..]);
 }
+
+#[test]
+fn a_standalone_file_cannot_import() {
+    // No `must.toml` above it: an error at each `use`, offering to create
+    // the manifest.
+    let mut host = AnalysisHost::new();
+    let text = r#"
+use util::{a, b};
+static main = fn {};
+"#;
+    let file = host.create_file("main.must".to_owned(), text.to_owned());
+    host.set_membership(file, base_db::Membership::Standalone);
+    let rendered: String = (host.snapshot().diagnostics(file).iter())
+        .map(|d| {
+            let fix = d.fix.as_ref().expect("the error offers the manifest");
+            assert!(fix.edits.is_empty());
+            let new_files: Vec<_> = (fix.new_files.iter())
+                .map(|f| (f.beside, f.name.as_str()))
+                .collect();
+            assert_eq!(new_files, [(file, "must.toml")]);
+            format!(
+                "{:?} {:?} '{}': {} [{}]\n",
+                d.severity, d.range, &text[d.range], d.message, fix.label
+            )
+        })
+        .collect();
+    expect_test::expect![[r#"
+        Error 5..9 'util': this file isn't in a project (no `must.toml` above it), so it cannot import from `util` [Create `must.toml` here, making this directory a project]
+    "#]].assert_eq(&rendered);
+
+    // A file loaded by itself without looking for its library keeps saying
+    // just that, with nothing to create.
+    host.set_membership(file, base_db::Membership::Unknown);
+    let messages: Vec<_> = (host.snapshot().diagnostics(file).into_iter())
+        .map(|d| (d.message, d.fix))
+        .collect();
+    assert_eq!(
+        messages,
+        [(
+            "this file is loaded on its own, so it cannot import from `util`".to_owned(),
+            None
+        )]
+    );
+}
