@@ -57,15 +57,19 @@
   spurious errors that follow are ones users cannot attribute, because the two regions look
   identical in source. The un-retrofittable part is library API shape: a slice's region arity
   and narrowing signature are public from day one, so split read-only from mutable views then.
-- **M10** Tree Borrows' structure, strictly: the shape, not Rust's policy. Three commitments:
-  a tree of provenance, not a stack; per-node, per-location permission state machines driven
-  by access, which buys read-read reordering for the planned optimizer; and a raw borrow
-  inherits its parent's node, forced by M08. Posture: more UB than TB wherever Must is unsure,
-  relaxed additively. Specifically, no reservation phase at launch and `&mut` starts `Unique`;
-  Rust cannot do this because of two-phase borrows, Must can because self-last evaluation made
-  them unnecessary, and relaxing later is pure UB removal. Underneath, everything lives by
-  access. The borrow checker is what makes safe references appear to live by existence,
-  statically. The aliasing model is the dynamic layer and must not know about lifetimes.
+- **M10** Tree Borrows' structure, strictly: the shape, not Rust's policy. Three commitments: a
+  tree of provenance, not a stack; per-node, per-location permission state machines driven by
+  access, which buys read-read reordering for the planned optimizer; and a raw borrow inherits
+  its parent's node, forced by M08. Posture: more UB than TB wherever Must is unsure, relaxed
+  additively. Specifically, no reservation phase at launch and `&mut` starts `Unique`; Rust
+  cannot do this because of two-phase borrows, Must can because a `.&mut` operand's access
+  begins at the call (G24), which made them unnecessary, and relaxing later is pure UB removal.
+  The licence this buys is kept: a `&mut` counts as written from its mint, so it may be written
+  spuriously (a store hoisted out of a loop that may not run, a read-modify-write made
+  unconditional), and a foreign read after the mint ends its write permission. Rust loses this
+  to the `Reserved` state. Underneath, everything lives by access. The borrow checker is what
+  makes safe references appear to live by existence, statically. The aliasing model is the
+  dynamic layer and must not know about lifetimes.
 - **M11** The aliasing tree is path-granular and reads are path-exact. Every node carries the
   element path it was minted over, and a foreign node reacts only when the two paths overlap
   (one is a prefix of the other), so disjoint fields and elements of one allocation are
@@ -162,7 +166,10 @@
   before its index operands run, and the access goes through that pointer; so from the read
   to the access, assigning the pointer's place or a prefix of it, or moving its root, is
   refused at that write. This is what lets the loan pass judge the access at the place the
-  user wrote. The same pin as Rust's shallow borrow of an index or a match guard.
+  user wrote. The same pin as Rust's shallow borrow of an index or a match guard. For a
+  call's `.&mut` operand the access is the call (G24), so the pin lasts across every later
+  operand, and the place itself is frozen there: a static shared loan from where the operand
+  is written to the call, with nothing minted at runtime.
 
 ### Ruled, not built
 
