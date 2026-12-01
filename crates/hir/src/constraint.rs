@@ -21,6 +21,8 @@
 //! result variable says why the winning type won, and the sibling witnesses
 //! that match it say who voted for it.
 
+use std::ops::ControlFlow;
+
 use ena::unify::{InPlace, InPlaceUnificationTable, Snapshot};
 use la_arena::ArenaMap;
 
@@ -506,81 +508,11 @@ impl Constraints {
         b: &Ty,
         origin: ExprId,
     ) {
-        let (a, b) = (resolve_shallow(table, a), resolve_shallow(table, b));
-        match (&a, &b) {
-            (
-                Ty::Borrow {
-                    region: ra,
-                    referent: ta,
-                    ..
-                },
-                Ty::Borrow {
-                    region: rb,
-                    referent: tb,
-                    ..
-                },
-            ) => {
+        let _ =
+            crate::ty::zip_regions(a, b, &mut |ty| resolve_shallow(table, ty), &mut |ra, rb| {
                 self.relate_regions_invariant(ra, rb, origin);
-                self.relate_type_regions(table, ta, tb, origin);
-            }
-            (Ty::RawPtr { pointee: pa, .. }, Ty::RawPtr { pointee: pb, .. }) => {
-                self.relate_type_regions(table, pa, pb, origin);
-            }
-            (Ty::Array { elem: ea, .. }, Ty::Array { elem: eb, .. }) => {
-                self.relate_type_regions(table, ea, eb, origin);
-            }
-            (Ty::Fn(fa), Ty::Fn(fb)) => {
-                for (pa, pb) in fa.params.iter().zip(&fb.params) {
-                    self.relate_type_regions(table, pa, pb, origin);
-                }
-                let (ra, rb) = (fa.ret.clone(), fb.ret.clone());
-                self.relate_type_regions(table, &ra, &rb, origin);
-            }
-            (Ty::Record(ra), Ty::Record(rb)) => {
-                for ((_, ta), (_, tb)) in ra.fields.iter().zip(&rb.fields) {
-                    let (ta, tb) = (ta.clone(), tb.clone());
-                    self.relate_type_regions(table, &ta, &tb, origin);
-                }
-            }
-            // A nominal type's generic ARGS are its identity, and a borrow
-            // may sit in one (`Option::<V.&mut::<@b>>`). Without this arm a
-            // generic type constructor is a laundry: `unify` agrees the two
-            // mentions are the same type (it is region-blind by design) and
-            // nothing relates the regions inside, so a borrow of a local
-            // flows into a caller's region with no diagnostic at all. Same
-            // obligation as `Ty::Record`'s, one constructor along.
-            //
-            // The declared SHAPE stays out of it, correctly: no `type` can
-            // name a region today (region params on type declarations are
-            // reserved), so a declaration cannot hide one — the args are
-            // the whole story. `Ty::contains_borrow` carries the note about
-            // the day that changes.
-            (Ty::Named(NamedTy { args: aa, .. }), Ty::Named(NamedTy { args: ab, .. })) => {
-                for (ga, gb) in aa.iter().zip(ab) {
-                    match (ga, gb) {
-                        (GenericArg::Ty(ta), GenericArg::Ty(tb)) => {
-                            let (ta, tb) = (ta.clone(), tb.clone());
-                            self.relate_type_regions(table, &ta, &tb, origin);
-                        }
-                        // A region ARGUMENT is invariant exactly as a
-                        // borrow's own region is — a generic argument is
-                        // the type's identity, so it may neither grow nor
-                        // shrink. Unreachable until a type declaration may
-                        // take a region; exhaustive so the day it can is a
-                        // compile error here, not a silent skip.
-                        (GenericArg::Region(ra), GenericArg::Region(rb)) => {
-                            let (ra, rb) = (ra.clone(), rb.clone());
-                            self.relate_regions_invariant(&ra, &rb, origin);
-                        }
-                        // A const argument carries no region.
-                        (GenericArg::Const(_), GenericArg::Const(_)) => {}
-                        // Mismatched kinds: `unify` carries that error.
-                        (GenericArg::Ty(_) | GenericArg::Region(_) | GenericArg::Const(_), _) => {}
-                    }
-                }
-            }
-            _ => {}
-        }
+                ControlFlow::Continue(())
+            });
     }
 
     /// Every region in `ty` replaced by a fresh variable — the join
