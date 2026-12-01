@@ -45,7 +45,9 @@
   copying later (copy-on-write is an optimization of copy); implicit copying would foreclose
   the move guarantees.
 - **T10** Joins resolve at statement boundaries, function return included; nested joins
-  flatten to one, and blame treats the nest as one statement.
+  flatten to one, and blame treats the nest as one statement. Each leaf is checked against
+  the construct's expectation (T05), so a leaf that disagrees with what is already known is
+  reported at that leaf; only what is still unknown is left to the join.
 - **T11** Inference groups use bidirected edges, not pure SCCs, because higher-order functions
   need their call sites in the same group to constrain type variables. Generic and fully-typed
   items are firewall items, checked once against their own contract and never against
@@ -135,7 +137,7 @@
   | a call argument | the callee's parameter type |
   | an argument at a trait member's `Self` position | none — checked once `Self` is known |
   | a record-literal field | the field's declared type |
-  | an array element | the expected element type |
+  | an array element | the expected element type, one for every element (not a join leaf) |
   | an assignment's RHS | the assigned place's type |
   | a `Newtype` constructor's argument | the declared underlying type |
   | a const generic argument | the declared const parameter's type |
@@ -147,7 +149,7 @@
   | a `let` destructured by a `Newtype` pattern | the pattern's type |
   | an unannotated `fn` literal's parameters and return | the position's, taken apart |
   | a block's tail, a `const` or `unsafe` block's body | the enclosing expectation, unchanged |
-  | a join leaf (an `if`/`match` branch, a `break` value) | none; see the Re-evaluate entry |
+  | a join leaf (an `if`/`match` branch, a `break` value) | the construct's expectation, its unknown parts fresh per leaf |
   | a scrutinee, a `let` variant pattern's initializer, a callee, an expression statement, an unannotated `let` | none |
   | a receiver — of a field, an index, a deref, a borrow or `&raw` | none |
 
@@ -324,13 +326,6 @@
 - **Linear types meet concurrency** — a linear inside a shared handle, sent across a thread,
   or stranded in a deadlocked one are combinations no API can build today. That API's ruling
   decides whether "exactly once on every path" survives threads. **T20**
-- **Expectations reach join leaves.** An `if`/`match` branch or a `break` value in witness
-  position is inferred against a fresh variable, so outer pressure cannot leak into a
-  branch's honest type and the construct's expectation meets the join's result only after
-  every leaf has been visited. Both rules that read the register stop there: the `::` sigil
-  (G25) does not resolve in a leaf, and a `fn` literal in one takes nothing from the position.
-  Lifting it means a second expectation channel threaded through the join solver, which fixes
-  both at once and is purely additive. **T05 T12**
 - **Fn-literal arguments are checked in argument order.** A literal handed to a GENERIC callee
   ahead of the argument that would pin the callee's variables sees free parameter types, so
   `apply(fn(t) { t.n }, c)` is refused when `apply` is generic in its parameter — while the

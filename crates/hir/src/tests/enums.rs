@@ -383,27 +383,63 @@ static no_such_variant = fn() -> Shape { ::Square };
 }
 
 #[test]
-fn an_elided_variant_expression_is_refused_in_a_join_position() {
-    // FLAGGED, and deliberate. A match arm's body and an `if` branch are
-    // JOIN leaves: each is inferred against a fresh variable so "outer
-    // expectation pressure never leaks in" (the join's own comment), and
-    // the construct's expectation is applied to the RESULT after every leaf
-    // has been visited. So there is genuinely no enum in view at the leaf,
-    // and the sigil is refused with the escape named.
-    //
-    // Lifting this is a second expectation channel through the join — an
-    // inference-shape decision, not sugar — and it is purely additive: it
-    // would only ever turn these errors into acceptances.
+fn an_elided_variant_expression_resolves_in_a_join_position() {
+    // A match arm's body and an `if` branch are join leaves. When the whole
+    // construct's expected type is known, each leaf is inferred against it,
+    // so the sigil has an enum to resolve against.
     check_diagnostics(
         r#"
 type Shape = enum { Circle(usize), Point };
 static in_arm = fn(c: bool) -> Shape { match c { _ => ::Point } };
 static in_branch = fn(c: bool) -> Shape { if c { ::Point } else { ::Point } };
 "#,
+        expect![""],
+    );
+}
+
+#[test]
+fn an_elided_variant_resolves_in_every_kind_of_join_leaf() {
+    // A return type, a `let` annotation and a loop's `break` value all
+    // reach the leaves, through nested `if`s and block tails.
+    check_diagnostics(
+        r#"
+type Option = enum::<T> { Some(T), None };
+static digit = fn(c: char) -> Option::<u64> { match c { '0' => ::Some(0), _ => ::None } };
+static nested = fn(a: bool, b: bool) -> Option::<u64> {
+    if a { ::Some(1) } else if b { { ::None } } else { ::Some(2) }
+};
+static first = fn() -> Option::<u64> { loop { break ::None; } };
+static annotated = fn(a: bool) -> () { let _x: Option::<u64> = if a { ::None } else { ::Some(3) }; };
+"#,
+        expect![""],
+    );
+}
+
+#[test]
+fn an_elided_variant_resolves_in_a_leaf_under_a_partly_known_expectation() {
+    // `take`'s parameter is `Option::<?T>`: each leaf gets the enum head with
+    // a payload variable of its own, and the join still decides `T`.
+    check_diagnostics(
+        r#"
+type Option = enum::<T> { Some(T), None };
+static take = fn::<T: forget>(o: Option::<T>) -> () { let _o = o; };
+static a = fn(c: bool, n: u8) -> () { take(if c { ::None } else { ::Some(n) }) };
+static b = fn(c: char, n: u8) -> () { take(match c { 'a' => ::Some(n), _ => ::None }) };
+"#,
+        expect![""],
+    );
+}
+
+#[test]
+fn an_elided_variant_in_a_leaf_under_an_erroneous_expectation_is_silent() {
+    // The broken return type has its own diagnostic; the leaves add none.
+    check_diagnostics(
+        r#"
+type Option = enum::<T> { Some(T), None };
+static f = fn(c: bool) -> Option::<Missing> { if c { ::None } else { ::None } };
+"#,
         expect![[r#"
-            99..106: cannot resolve `::Point` without an expected type — write `Enum::Point`
-            161..168: cannot resolve `::Point` without an expected type — write `Enum::Point`
-            178..185: cannot resolve `::Point` without an expected type — write `Enum::Point`
+            79..86: unknown type `Missing`
         "#]],
     );
 }

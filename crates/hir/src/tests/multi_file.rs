@@ -714,8 +714,9 @@ fn mismatched_match_with_diverging_arms_squiggles_the_live_arm() {
 }
 
 #[test]
-fn mismatch_every_branch_shares_squiggles_the_keyword() {
-    // No one branch is to blame when they all agree with each other.
+fn mismatch_against_a_known_return_type_squiggles_every_leaf() {
+    // The return type is known before the leaves are inferred, so each
+    // leaf is checked against it.
     check_diagnostics(
         r#"
 static f = fn (b: bool) -> usize { if b { "a" } else { "b" } };
@@ -723,9 +724,12 @@ static g = fn (n: usize) -> usize { match n { 0 => "a", _ => "b" } };
 static h = fn (b: bool) -> usize { loop { if b { break "a"; }; break "b"; } };
 "#,
         expect![[r#"
-            36..38: every branch produces `str`, but `usize` is needed (expected `usize` because of this return type at 25..33)
-            101..106: every branch produces `str`, but `usize` is needed (expected `usize` because of this return type at 90..98)
-            170..174: every branch produces `str`, but `usize` is needed (expected `usize` because of this return type at 159..167)
+            43..46: type mismatch: expected `usize`, found `str` (expected `usize` because of this return type at 25..33)
+            56..59: type mismatch: expected `usize`, found `str` (expected `usize` because of this return type at 25..33)
+            116..119: type mismatch: expected `usize`, found `str` (expected `usize` because of this return type at 90..98)
+            126..129: type mismatch: expected `usize`, found `str` (expected `usize` because of this return type at 90..98)
+            190..193: type mismatch: expected `usize`, found `str` (expected `usize` because of this return type at 159..167)
+            204..207: type mismatch: expected `usize`, found `str` (expected `usize` because of this return type at 159..167)
         "#]],
     );
 }

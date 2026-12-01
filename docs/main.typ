@@ -799,11 +799,11 @@ It reads the expected type and nothing else — it never runs inference
 backwards to find one. So it works wherever the position already has a
 type: an annotation, a return type, a call argument, an annotated `let`,
 a record-literal field, an array element, an assignment's right-hand
-side, a returned value, and the right operand of `==`/`!=`. Where
-nothing pins the position — an unannotated `let`, and today also a
-`match` arm's body or an `if` branch, whose types are decided by the
-join *after* the branches are checked — it is a plain error naming the
-qualified spelling. The qualified form is always available and stays the
+side, a returned value, and the right operand of `==`/`!=`. A `match`
+arm's body, an `if` branch and a `break` value read the whole
+construct's expected type. Where nothing pins the position, as in an
+unannotated `let`, the sigil is a plain error naming the qualified
+spelling. The qualified form is always available and stays the
 canonical one; the sigil only ever removes a rejection, so nothing is
 expressible with it that is not expressible without it.
 
@@ -1440,8 +1440,10 @@ reborrows into the result, so `if c { p } else { q }` over two unrelated
 regions is fine and its type is good for as long as both branches are — no
 relation between `@a` and `@b` is demanded, and a `&mut` branch degrades
 into a `&` context exactly as it would at a direct call. `match` arms, a
-`loop`'s `break` values and an array literal's elements are the same join
-through other spellings, and cost the same.
+`loop`'s `break` values and the elements of an array literal with no
+expected array type are the same join through other spellings, and cost
+the same. Under an expected array type every element is checked against
+its one element type, as the arguments of a call are.
 
 One consequence worth knowing, because it is the same limitation twice. A
 value whose type comes from a join is not resolved until the end of the

@@ -263,10 +263,9 @@ static f = fn (n: usize) -> () {
 }
 
 #[test]
-fn nested_leaves_unanimous_against_annotation_blame_the_whole_nest() {
-    // Every leaf across both nesting levels produces `str`: one diagnostic
-    // on the whole (outermost) construct, not per leaf and not on the
-    // inner if.
+fn nested_leaves_against_a_known_annotation_are_each_checked() {
+    // The annotation is known before the leaves are inferred, so every leaf
+    // across both nesting levels is checked against it and blamed itself.
     check_diagnostics(
         r#"
 static f = fn (n: usize) -> () {
@@ -275,7 +274,9 @@ static f = fn (n: usize) -> () {
 }
 "#,
         expect![[r#"
-            53..55: every branch produces `str`, but `usize` is needed (expected `usize` because of this annotation at 45..50)
+            77..80: type mismatch: expected `usize`, found `str` (expected `usize` because of this annotation at 45..50)
+            90..93: type mismatch: expected `usize`, found `str` (expected `usize` because of this annotation at 45..50)
+            105..108: type mismatch: expected `usize`, found `str` (expected `usize` because of this annotation at 45..50)
         "#]],
     );
 }
@@ -410,11 +411,9 @@ static f = fn (n: usize) -> () {
 }
 
 #[test]
-fn fn_internal_inconsistency_not_resolved_by_use() {
-    // The function's branches disagree with each other; the annotation on
-    // `x` must not settle that argument from outside — a function has to
-    // be internally consistent on its own. The tie is reported inside the
-    // function, and the conflicting use at the call, as a unit.
+fn a_known_annotation_settles_a_call_in_a_join_leaf() {
+    // The function's branches disagree; the annotation on `x` reaches the
+    // call in the leaf and settles the tie.
     check_diagnostics(
         r#"
 static f = fn (n: usize) -> () {
@@ -423,19 +422,37 @@ static f = fn (n: usize) -> () {
 }
 "#,
         expect![[r#"
-            78..79: type mismatch: expected `str`, found `{number}` (this branch has type `str` at 89..91)
+            78..79: type mismatch: expected `str`, found `{number}` (expected `str` because of this annotation at 45..48)
         "#]],
     );
 }
 
 #[test]
-fn agreeing_branches_against_return_annotation_get_one_diagnostic() {
-    // Both branches say str; the return annotation says usize. One
-    // diagnostic on the whole `if`, not a squiggle per branch.
+fn without_an_annotation_a_call_in_a_join_leaf_keeps_its_own_tie() {
+    // Nothing outside decides the function's `0` vs `""`: the tie is
+    // reported inside it.
+    check_diagnostics(
+        r#"
+static f = fn (n: usize) -> () {
+    let x = if n == 0 { fn { if true { 0 } else { "" } }() } else { "s" };
+    print(x);
+}
+"#,
+        expect![[r#"
+            73..74: type mismatch: expected `str`, found `{number}` (this branch has type `str` at 84..86)
+        "#]],
+    );
+}
+
+#[test]
+fn agreeing_branches_against_return_annotation_are_each_checked() {
+    // Both branches say str; the return annotation says usize, and is known
+    // before the branches are inferred: each branch gets its own squiggle.
     check_diagnostics(
         r#"static f = fn (n: usize) -> usize { if n == 0 { "a" } else { "b" } };"#,
         expect![[r#"
-            36..38: every branch produces `str`, but `usize` is needed (expected `usize` because of this return type at 25..33)
+            48..51: type mismatch: expected `usize`, found `str` (expected `usize` because of this return type at 25..33)
+            61..64: type mismatch: expected `usize`, found `str` (expected `usize` because of this return type at 25..33)
         "#]],
     );
 }
@@ -473,6 +490,39 @@ fn if_without_else_is_unit() {
         expect![[r#"
             47..48: type mismatch: expected `()`, found `usize` (this `if` has no `else`, so its value is `()` at 36..38)
             49..50: type mismatch: expected `usize`, found `()` (expected `usize` because of this return type at 25..33)
+        "#]],
+    );
+}
+
+#[test]
+fn arms_that_all_diverge_under_a_known_expectation_stay_diverging() {
+    // Each arm is checked against `usize`, yet stays `!`; the match takes
+    // the expected type.
+    check_infer(
+        r#"static f = fn (n: usize) -> usize { match n { 0 => panic("a"), _ => return 1 } };"#,
+        expect![[r#"
+            11..80 'fn (n: usize) -> ...': fn(usize) -> usize
+            15..16 'n': usize
+            34..80 '{ match n { 0 => ...': usize
+            36..78 'match n { 0 => pa...': usize
+            42..43 'n': usize
+            51..56 'panic': fn(str) -> !
+            51..61 'panic("a")': !
+            57..60 '"a"': str
+            68..76 'return 1': !
+            75..76 '1': usize
+        "#]],
+    );
+}
+
+#[test]
+fn a_bare_break_is_checked_against_a_known_expectation() {
+    // A bare `break;` is a `()` leaf like any other, so it is blamed against
+    // the return type at the `break`.
+    check_diagnostics(
+        r#"static f = fn (c: bool) -> usize { loop { if c { break; }; break 1; } };"#,
+        expect![[r#"
+            49..54: type mismatch: expected `usize`, found `()` (expected `usize` because of this return type at 24..32)
         "#]],
     );
 }

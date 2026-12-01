@@ -48,25 +48,22 @@ type Fill = enum {
     Failed,
 };
 
-// The arms below are QUALIFIED. `::Failed` reads better, but an `if`/`else`
-// leaf has no expected type of its own to resolve the sigil against — the
-// join's result type is decided after the leaves are inferred, not before.
 static fill = fn(at: u8.&raw, room: usize) -> Fill {
     // A zero-length request is not a question, so it cannot be answered
     // `End` — asking it would make a full buffer look like end-of-input.
     if room == 0 {
-        return Fill::Failed;
+        return ::Failed;
     }
     let n = unsafe { read(at, room) };
     if n < 0 {
-        Fill::Failed
+        ::Failed
     } else if n == 0 {
-        Fill::End
+        ::End
     } else {
         // `n > 0`, so this only ever moves forward — `offset`'s one real
         // precondition (never below the allocation's start) is met by the
         // branch above it.
-        Fill::More(unsafe { offset(at, n) })
+        ::More(unsafe { offset(at, n) })
     }
 };
 
