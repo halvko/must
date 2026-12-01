@@ -407,7 +407,7 @@ static f = fn (s: str) {
 "#,
         expect_test::expect![[r#"
             len Function (fn(str) -> usize)
-            next_char Function (fn(usize, str) -> NextChar)
+            next_char Function (fn(str, usize) -> NextChar)
         "#]],
     );
 }
@@ -419,10 +419,10 @@ fn completions_dot_skips_a_builtin_member_a_trait_member_shadows() {
     check_completions(
         r#"
 trait Scan = requires {
-    next_char: fn(usize, Self) -> usize;
+    next_char: fn(Self, usize) -> usize;
 } with {
     impl str {
-        next_char = fn(i: usize, _s: Self) -> usize { i };
+        next_char = fn(_s: Self, i: usize) -> usize { i };
     }
 };
 static f = fn (s: str) {
@@ -430,7 +430,7 @@ static f = fn (s: str) {
 };
 "#,
         expect_test::expect![[r#"
-            next_char Function (fn(usize, str) -> usize)
+            next_char Function (fn(str, usize) -> usize)
             len Function (fn(str) -> usize)
         "#]],
     );
@@ -443,10 +443,10 @@ fn completions_dot_keeps_a_builtin_member_the_trait_member_leaves_owned() {
     check_completions_applied(
         r#"
 trait Scan = requires {
-    next_char: fn::<@a>(usize, Self.&::<@a>) -> usize;
+    next_char: fn::<@a>(Self.&::<@a>, usize) -> usize;
 } with {
     impl str {
-        next_char = fn::<@a>(i: usize, _s: Self.&::<@a>) -> usize { i };
+        next_char = fn::<@a>(_s: Self.&::<@a>, i: usize) -> usize { i };
     }
 };
 static f = fn (s: str) {
@@ -454,9 +454,9 @@ static f = fn (s: str) {
 };
 "#,
         expect_test::expect![[r#"
-            fn(usize, str.&::<@a>) -> usize: s.&.next_char($1)
+            fn(str.&::<@a>, usize) -> usize: s.&.next_char($1)
             fn(str) -> usize: s.len()
-            fn(usize, str) -> NextChar: s.next_char($1)
+            fn(str, usize) -> NextChar: s.next_char($1)
         "#]],
     );
 }
@@ -1988,13 +1988,13 @@ fn completions_survive_a_member_turbofish() {
     for fixture_text in [
         r#"
 type Option = enum::<T> { Some(T), None } with {
-    impl Self { map_to = fn::<U>(f: fn(T) -> U, s: Self) -> U { panic("x") }; }
+    impl Self { map_to = fn::<U>(s: Self, f: fn(T) -> U) -> U { panic("x") }; }
 };
 static main = fn(o: Option::<usize>, w: fn(usize) -> bool) -> bool { o.map_to::<b$0>(w) };
 "#,
         r#"
 type Option = enum::<T> { Some(T), None } with {
-    impl Self { map_to = fn::<U>(f: fn(T) -> U, s: Self) -> U { panic("x") }; }
+    impl Self { map_to = fn::<U>(s: Self, f: fn(T) -> U) -> U { panic("x") }; }
 };
 static main = fn(o: Option::<usize>, w: fn(usize) -> bool) -> bool { o.map_to::<bool>$0(w) };
 "#,
@@ -2005,7 +2005,7 @@ static main = fn(o: Option::<usize>, w: fn(usize) -> bool) -> bool { o.map_to::<
     check_completions_head(
         r#"
 type Option = enum::<T> { Some(T), None } with {
-    impl Self { map_to = fn::<U>(f: fn(T) -> U, s: Self) -> U { panic("x") }; }
+    impl Self { map_to = fn::<U>(s: Self, f: fn(T) -> U) -> U { panic("x") }; }
 };
 static main = fn(o: Option::<usize>, wide: fn(usize) -> bool) -> bool {
     o.map_to::<bool>(wid$0)
@@ -2030,7 +2030,7 @@ fn completions_do_not_panic_anywhere_in_a_bound_shaped_document() {
     // stops at are not the ones a hand-written fixture picks.
     let source = r#"
 trait Write = requires {
-    push: fn::<@r>(char, Self.&mut::<@r>) -> ();
+    push: fn::<@r>(Self.&mut::<@r>, char) -> ();
 };
 trait Show = requires { show: fn(Self) -> str; };
 static fmt_usize = fn::<@a, W: Write>(w: W.&mut::<@a>, n: usize) -> () {

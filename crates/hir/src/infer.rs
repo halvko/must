@@ -92,12 +92,12 @@ pub struct InferenceResult {
     pub const_args_of_expr: ArenaMap<ExprId, Vec<(u32, ExprId)>>,
     /// Every dot-call (`recv.name(a, b)`) that resolved STRUCTURALLY to an
     /// inherent member (TR01: `name` is a member fn of recv's type whose
-    /// LAST parameter is Self-typed) — or to a trait-impl member
+    /// FIRST parameter is Self-typed) — or to a trait-impl member
     /// on a concrete receiver (impl-directed resolution) — keyed by the
     /// CALL expression and mapping to the member's location. MIR lowers
     /// these as ordinary direct calls of the member with the receiver
-    /// appended as the LAST argument (so the written arguments evaluate
-    /// BEFORE the receiver binds).
+    /// passed as the FIRST argument (G24: it evaluates first; a borrow
+    /// receiver's mint waits for the call, like any borrow operand).
     pub member_of_expr: ArenaMap<ExprId, ItemLoc>,
     /// Qualified short-form calls (`Display::fmt(w, x)`) whose inferred
     /// `Self` resolved to a concrete implementer: the impl's member, keyed
@@ -114,7 +114,7 @@ pub struct InferenceResult {
     /// Dot-calls that resolved to a BUILTIN member (`line.next_char(i)`),
     /// keyed by the CALL expression. MIR lowers these exactly as it lowers
     /// a user member's dot-call: a direct call of the builtin's value with
-    /// the receiver appended LAST, because dot-callability is structural
+    /// the receiver passed FIRST, because dot-callability is structural
     /// and a builtin member is spelled to the same shape (TR01) — no
     /// second convention for the backend or the interpreter to learn.
     pub builtin_member_of_expr: ArenaMap<ExprId, Builtin>,
@@ -216,10 +216,10 @@ pub struct BoundMemberCall {
     pub trait_: ItemLoc,
     /// The requirement's index in the trait's declaration order.
     pub member_index: u32,
-    /// Whether MIR appends the receiver as the last (written) argument —
-    /// true for dot-form calls, false for the qualified short form (whose
-    /// Self argument is written explicitly).
-    pub receiver_appended: bool,
+    /// Whether this is a dot-form call, whose receiver MIR passes as the
+    /// first argument; false for the qualified short form, whose Self
+    /// argument is written explicitly.
+    pub dot_form: bool,
 }
 
 /// One dictionary slot's resolution at an instantiation edge — see
@@ -1072,7 +1072,7 @@ pub enum InferenceDiagnostic {
         name: String,
         receiver_ty: Ty,
     },
-    /// A dot-call of a member whose LAST parameter is not Self-typed —
+    /// A dot-call of a member whose FIRST parameter is not Self-typed —
     /// TR01 makes dot-callability structural, and this member doesn't have
     /// the shape.
     NotDotCallable {
@@ -1729,7 +1729,7 @@ impl InferenceDiagnostic {
                 name, receiver_ty, ..
             } => format!("no field or member `{name}` on `{}`", receiver_ty.display()),
             InferenceDiagnostic::NotDotCallable { name, .. } => format!(
-                "`{name}` is not dot-callable: its last parameter is neither `Self` nor a \
+                "`{name}` is not dot-callable: its first parameter is neither `Self` nor a \
                  safe borrow of `Self` (dot-call resolution is structural)"
             ),
             InferenceDiagnostic::MemberWantsBorrowReceiver { name, mutable, .. } => {
@@ -2696,7 +2696,7 @@ pub(crate) struct InferCtx<'db> {
     /// and an assignment target. A `.*` there is a projection STEP, not a
     /// value read — see [`InferCtx::finish_deref_reads`].
     place_positions: rustc_hash::FxHashSet<ExprId>,
-    /// The dot-call receivers a MEMBER took (as its last argument), so
+    /// The dot-call receivers a MEMBER took (as its first argument), so
     /// they were consumed BY VALUE after all. The exception to
     /// [`Self::place_positions`], and filled during inference because
     /// only resolution knows it: an fn-typed field called with the same
@@ -2724,7 +2724,7 @@ struct DotCall<'a> {
     receiver: ExprId,
     /// The written member name.
     name: &'a str,
-    /// The written arguments; the receiver is appended as the LAST one.
+    /// The written arguments, which follow the receiver.
     args: &'a [ExprId],
     /// The receiver's inferred type.
     receiver_ty: Ty,
@@ -3229,7 +3229,7 @@ impl<'db> InferCtx<'db> {
     /// with an exclusive `q` is refused as the copy it is.
     ///
     /// Its one exception is resolution-dependent: a dot-call's receiver
-    /// becomes the member's last argument BY VALUE (G13's structural
+    /// becomes the member's first argument BY VALUE (G13's structural
     /// selection), but the same syntax on an fn-typed FIELD reads the
     /// field and leaves the receiver a place. Only the resolved call
     /// knows which, so it records the by-value ones in
@@ -4597,8 +4597,7 @@ impl<'db> InferCtx<'db> {
                 // (G13): under call syntax the MEMBER resolves
                 // first — a dot-callable member shadows a same-named field
                 // — then the field; the call desugars to the member with
-                // recv as the LAST argument (arguments evaluate BEFORE the
-                // receiver binds).
+                // recv as the FIRST argument (G24: source order).
                 if *dot_call
                     && let Some(ty) = self.infer_dot_call(expr, *callee, args, expected, cause)
                 {
@@ -6018,7 +6017,7 @@ impl<'db> InferCtx<'db> {
     ///
     /// (Bare `recv.name` selects the FIELD; `(recv.name)(...)` is a value
     /// call of the field — neither reaches this function.) The member
-    /// call desugars to the member with recv as the LAST argument.
+    /// call desugars to the member with recv as the FIRST argument.
     /// Module-level statics never resolve here (G13's deliberate opt-out);
     /// NO auto-deref, NO auto-ref. `None` when `callee` is no field
     /// access, so the call is not a dot-call after all.
@@ -6138,7 +6137,7 @@ impl<'db> InferCtx<'db> {
             && !name.is_empty()
         {
             let param = param.clone();
-            // A member takes the receiver as its LAST ARGUMENT, so this
+            // A member takes the receiver as its FIRST ARGUMENT, so this
             // mention is a value position however it is written — the
             // answer `place_positions` could not have.
             self.value_receivers.insert(receiver);
@@ -6423,7 +6422,7 @@ impl<'db> InferCtx<'db> {
     /// the turbofish a dot-call never spells for the OWNER's half) plus its
     /// own binder (which a dot-call MAY spell: `s.flat_map::<usize>(f)`),
     /// record the resolution for MIR/IDE, and check the written arguments
-    /// plus the receiver-as-last-argument. Returns the call's (pre-`check`)
+    /// plus the receiver-as-first-argument. Returns the call's (pre-`check`)
     /// type.
     fn infer_member_call(
         &mut self,
@@ -6472,18 +6471,17 @@ impl<'db> InferCtx<'db> {
         let inst = substitute_regions(&inst, &member_loc, &region_subst);
         self.result.member_of_expr.insert(expr, member_loc);
         // Arity is checked by `finish_receiver_call`; the receiver IS the
-        // last argument, checked against the instantiated Self param —
+        // first argument, checked against the instantiated Self param —
         // identical by construction (a plain unification that lets
         // leftover inference variables flow).
         self.finish_receiver_call(call, inst)
     }
 
-    /// The shared tail of every receiver-appending call resolution
-    /// (inherent, trait-impl and bound-directed dot-calls, once each has
-    /// resolved its own member and instantiated `inst`): check the
-    /// callee against `inst`, check arity, infer each written argument
-    /// against its param, then check the receiver against the LAST
-    /// param.
+    /// The shared tail of every dot-call resolution (inherent, trait-impl
+    /// and bound-directed), once each has resolved its member and
+    /// instantiated `inst`: check the callee against `inst`, check arity,
+    /// check the receiver against the first param, then infer each written
+    /// argument.
     fn finish_receiver_call(&mut self, call: &DotCall<'_>, inst: Ty) -> Ty {
         let DotCall {
             expr,
@@ -6510,15 +6508,15 @@ impl<'db> InferCtx<'db> {
                     found: args.len(),
                 });
         }
-        for (i, &arg) in args.iter().enumerate() {
-            let param = f.params.get(i).cloned().unwrap_or(Ty::Error);
-            self.infer_expr_with(arg, &param, Some(Cause::CallSite { call: expr, arg }));
-        }
-        // The receiver IS the last argument: check it against the
+        // The receiver IS the first argument: check it against the
         // instantiated Self param — identical by construction (a plain
         // unification that lets leftover inference variables flow).
-        if let Some(last) = f.params.last() {
-            self.check(receiver, receiver_ty.clone(), last, None);
+        if let Some(first) = f.params.first() {
+            self.check(receiver, receiver_ty.clone(), first, None);
+        }
+        for (i, &arg) in args.iter().enumerate() {
+            let param = f.params.get(i + 1).cloned().unwrap_or(Ty::Error);
+            self.infer_expr_with(arg, &param, Some(Cause::CallSite { call: expr, arg }));
         }
         f.ret.clone()
     }
@@ -6539,7 +6537,7 @@ impl<'db> InferCtx<'db> {
     /// The BUILTIN-member half of a dot-call (`line.next_char(i)`):
     /// [`Self::infer_member_call`]'s shape with none of the instantiation
     /// (a builtin member has no binder, no owner and no regions), so it is
-    /// just the signature and the shared receiver-appending tail.
+    /// just the signature and the shared dot-call tail.
     fn infer_builtin_member_call(&mut self, call: &DotCall<'_>, builtin: Builtin) -> Ty {
         self.result
             .builtin_member_of_expr
@@ -6958,7 +6956,7 @@ impl<'db> InferCtx<'db> {
         }
     }
 
-    /// Where a member's `Self` sits (structural: its LAST parameter is
+    /// Where a member's `Self` sits (structural: its FIRST parameter is
     /// `Self`-typed, or a SAFE borrow of `Self`), or `None` when the member
     /// has no dot-callable shape at all.
     ///
@@ -7323,7 +7321,7 @@ impl<'db> InferCtx<'db> {
                 param_index: param.index,
                 trait_: trait_loc,
                 member_index,
-                receiver_appended: true,
+                dot_form: true,
             },
         );
         self.finish_receiver_call(call, inst)
@@ -7544,7 +7542,7 @@ impl<'db> InferCtx<'db> {
                                 param_index: p.index,
                                 trait_: trait_loc,
                                 member_index: member_index as u32,
-                                receiver_appended: false,
+                                dot_form: false,
                             },
                         );
                     }
@@ -8047,7 +8045,7 @@ impl<'db> InferCtx<'db> {
 
     /// `Point::len` — a qualified reference to an INHERENT member (the G13
     /// escape naming the type's own member). An inherent member is an
-    /// ordinary fn whose `Self` is simply its last parameter, so the
+    /// ordinary fn whose `Self` is simply its first parameter, so the
     /// reference IS its fn value: `Point::len(p)` is an ordinary call, and
     /// `let f = Point::len;` is legal (no dictionary is involved anywhere).
     /// Written type arguments on the FIRST segment belong to the TYPE
@@ -10714,14 +10712,13 @@ fn builtin_type_unpriced(db: &dyn Db, builtin: Builtin) -> Ty {
             Ty::Named(NamedTy::plain(crate::read_line_result_loc(db))),
         ),
         // `s.next_char(i)` — a DOT-CALLABLE shape, so its `str` parameter
-        // is LAST, which is what makes it reachable through the dot at all
+        // is FIRST, which is what makes it reachable through the dot at all
         // (TR01 is structural, and it does not have one rule for builtins).
         Builtin::NextChar => Ty::fn_type(
-            vec![Ty::Int(IntKind::Usize), Ty::Str],
+            vec![Ty::Str, Ty::Int(IntKind::Usize)],
             Ty::Named(NamedTy::plain(crate::next_char_loc(db))),
         ),
-        // `s.len()` — the receiver is the only parameter, so `next_char`'s
-        // receiver-LAST shape is the whole signature here.
+        // `s.len()` — the receiver is the only parameter.
         Builtin::StrLen => Ty::fn_type(vec![Ty::Str], Ty::Int(IntKind::Usize)),
         // `str_bytes(s, dst)` — `s.len()` bytes of `s`, written to `dst`.
         Builtin::StrBytes => {

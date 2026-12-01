@@ -29,7 +29,7 @@ type Option = enum::<T> {
     None,
 } with {
     impl Self {
-        // A member's `Self` is just its LAST parameter (G14, TR01 — dot-call
+        // A member's `Self` is just its FIRST parameter (G14, TR01 — dot-call
         // resolution is structural, and there is no `self` token). The
         // owner's binder `T` is already in scope here.
         unwrap = fn(s: Self) -> T {
@@ -66,7 +66,7 @@ type Map = struct {
         //
         // It is instantiated FRESH at every call, exactly like a free
         // function's — two calls in one body get two independent regions.
-        get = fn::<@b>(key: usize, m: Self.&mut::<@b>) -> Option::<usize.&mut::<@b>> {
+        get = fn::<@b>(m: Self.&mut::<@b>, key: usize) -> Option::<usize.&mut::<@b>> {
             // `::Some(...)` — the elided sigil in expression position, the
             // mirror of the pattern spelling. The enum comes from the
             // position's expected type, which here is the `return`'s: the
@@ -78,7 +78,7 @@ type Map = struct {
             ::None
         };
 
-        insert = fn::<@b>(key: usize, val: usize, m: Self.&mut::<@b>) -> () {
+        insert = fn::<@b>(m: Self.&mut::<@b>, key: usize, val: usize) -> () {
             if m.*.used0 == false {
                 m.*.k0 = key;
                 m.*.v0 = val;
@@ -99,7 +99,7 @@ type Map = struct {
 // It REBORROWS: the checker inserts a borrow of `map.*`, licensed because
 // `map` is already a borrow, and constrains the new loan against the
 // member's `@b`. That is the G14 exception, and it is the same reborrow any
-// other argument position gets — the receiver is simply the last argument.
+// other argument position gets — the receiver is simply the first argument.
 //
 // Note what this makes legal: `map` is mentioned THREE times, in a function
 // that hands a borrow back out. A `&mut` is affine, so none of those

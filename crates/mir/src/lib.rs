@@ -22,6 +22,7 @@
 //! source map only at the diagnostic/debugger boundary.
 
 mod cfg;
+pub mod hoist;
 pub mod loans;
 mod lower;
 pub mod moves;
@@ -78,6 +79,22 @@ pub struct MirBody {
     /// Parameter locals, in order. Empty for const bodies.
     pub params: Vec<LocalId>,
     pub entry: BlockId,
+    /// The `.&mut` operands of calls, whose place is evaluated where it is
+    /// written and minted at the call (G24). Static facts only: the loan
+    /// check freezes each place over the window between.
+    pub deferred_borrows: Vec<DeferredBorrow>,
+}
+
+/// One call's `.&mut` operand: its place is evaluated before
+/// statement `placed.1` of block `placed.0`, and the call's operands have
+/// all run before statement `call.1` of block `call.0`, where the call's
+/// first mint sits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeferredBorrow {
+    pub placed: (BlockId, usize),
+    pub call: (BlockId, usize),
+    /// The mint itself: statement `minted.1` of block `minted.0`.
+    pub minted: (BlockId, usize),
 }
 
 impl MirBody {

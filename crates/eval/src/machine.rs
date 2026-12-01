@@ -2623,10 +2623,10 @@ impl<'db, M: Mode> Machine<'db, M> {
             // special case here.
             Builtin::NextChar => {
                 expect_args(self, 2)?;
-                // Dot-callable shape: the receiver is the LAST argument
-                // (TR01), so the `str` is `args[1]` and the index is
-                // `args[0]` — the order they were written in, too.
-                self.builtin_next_char(&args[1], &args[0], loc, origin)
+                // Dot-callable shape: the receiver is the FIRST argument
+                // (TR01), so the `str` is `args[0]` and the index is
+                // `args[1]`.
+                self.builtin_next_char(&args[0], &args[1], loc, origin)
             }
             // No const fence either, for the same reason: deciding whether
             // bytes are UTF-8 observes nothing outside the arguments. Both
@@ -3761,9 +3761,10 @@ fn root_origin(db: &dyn Db, loc: &ItemLoc) -> Option<(ItemLoc, ExprId)> {
 // through one node changes the state of every node it is foreign to. The
 // launch configuration is the ruled one: there is NO `Reserved` phase —
 // `&mut` starts `Unique`. Rust cannot do that (two-phase borrows depend on
-// it); Must can, because self-last evaluation made two-phase borrows
-// unnecessary. Relaxing to `Reserved` later is pure UB removal, so nothing
-// written against this can break.
+// it); Must can, because a borrow operand is minted at the call (G24),
+// after every operand, which made two-phase borrows unnecessary. Relaxing
+// to `Reserved` later is pure UB removal, so nothing written against this
+// can break.
 //
 // Scope: a raw pointer minted through a deref inherits the node its
 // parent pointer speaks through, per the ruling that `.&raw` is not a

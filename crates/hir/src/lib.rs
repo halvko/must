@@ -1374,7 +1374,7 @@ pub fn file_diagnostics(db: &dyn Db, file: SourceFile) -> Vec<Diagnostic> {
                         })
                     })
                     .collect(),
-                // The member's definition (its last parameter) is what
+                // The member's definition (its first parameter) is what
                 // makes it not dot-callable — one click away. The two
                 // receiver-shape refusals point at the same place for the
                 // same reason: the `Self` parameter is what disagrees.

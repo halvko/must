@@ -850,7 +850,7 @@ impl<'a> BodyCheck<'a> {
         round_loops: bool,
         found: impl Fn(Point, Effect) -> bool,
     ) -> Option<Point> {
-        let preds = self.preds.get_or_init(|| predecessors(self.body));
+        let preds = self.preds.get_or_init(|| cfg::predecessors(self.body));
         let rpo = self.rpo.get_or_init(|| cfg::reverse_postorder(self.body));
         let mut seen = BitSet::new(self.body.blocks.len());
         let mut work = vec![to];
@@ -912,16 +912,6 @@ impl<'a> BodyCheck<'a> {
             _ => Effect::Ends,
         }
     }
-}
-
-fn predecessors(body: &MirBody) -> Vec<Vec<BlockId>> {
-    let mut preds = vec![Vec::new(); body.blocks.len()];
-    for (block, _) in body.blocks.iter() {
-        for succ in cfg::successors(body, block) {
-            preds[cfg::block_index(succ)].push(block);
-        }
-    }
-    preds
 }
 
 #[cfg(test)]

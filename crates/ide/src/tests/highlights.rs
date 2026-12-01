@@ -381,7 +381,7 @@ fn a_dot_call_with_a_member_turbofish_still_highlights_as_a_function() {
     // lookup is unchanged.
     check_highlights(
         r#"type C = struct { n: usize } with {
-    impl Self { pick = fn::<U>(alt: U, c: Self) -> U { alt }; }
+    impl Self { pick = fn::<U>(c: Self, alt: U) -> U { alt }; }
 };
 static main = fn(c: C) -> bool { c.pick::<bool>(true) };
 "#,
@@ -400,10 +400,10 @@ static main = fn(c: C) -> bool { c.pick::<bool>(true) };
             63..64 "<" Operator
             64..65 "U" TypeParameter.declaration
             65..66 ">" Operator
-            67..70 "alt" Parameter.declaration
-            72..73 "U" TypeParameter
-            75..76 "c" Parameter.declaration
-            78..82 "Self" Type
+            67..68 "c" Parameter.declaration
+            70..74 "Self" Type
+            76..79 "alt" Parameter.declaration
+            81..82 "U" TypeParameter
             84..86 "->" Operator
             87..88 "U" TypeParameter
             91..94 "alt" Parameter

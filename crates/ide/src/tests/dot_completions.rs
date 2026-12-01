@@ -32,7 +32,7 @@ type Counter = struct { n: usize } with {
     impl Self {
         take = fn(s: Self) -> usize { s.n };
         get = fn::<@a>(s: Self.&::<@a>) -> usize { s.*.n };
-        add = fn::<@a>(by: usize, s: Self.&mut::<@a>) -> () { s.*.n = s.*.n + by; };
+        add = fn::<@a>(s: Self.&mut::<@a>, by: usize) -> () { s.*.n = s.*.n + by; };
     }
 };
 "#;
@@ -53,7 +53,7 @@ static main = fn () -> () {
 /// The owner's shape: a `Write`-bounded writer, borrowed exclusively.
 const BOUND_FIXTURE_HEAD: &str = r#"
 trait Write = requires {
-    push: fn::<@r>(char, Self.&mut::<@r>) -> ();
+    push: fn::<@r>(Self.&mut::<@r>, char) -> ();
 };
 "#;
 
@@ -61,10 +61,10 @@ trait Write = requires {
 /// them fits the exclusive borrow this receiver is.
 const AMBIGUOUS_SHAPES_HEAD: &str = r#"
 trait A = requires {
-    push: fn::<@r>(char, Self.&mut::<@r>) -> ();
+    push: fn::<@r>(Self.&mut::<@r>, char) -> ();
     grow: fn::<@r>(Self.&mut::<@r>) -> ();
 };
-trait B = requires { push: fn(char, Self) -> (); };
+trait B = requires { push: fn(Self, char) -> (); };
 "#;
 
 const ORD_FIXTURE: &str = r#"
@@ -73,7 +73,7 @@ trait Ord = requires {
     ord: fn::<@a>(Self.&::<@a>, Self.&::<@a>) -> Cmp;
 } with {
     impl usize {
-        ord = fn::<@a>(other: Self.&::<@a>, self: Self.&::<@a>) -> Cmp { Cmp::Eq };
+        ord = fn::<@a>(self: Self.&::<@a>, other: Self.&::<@a>) -> Cmp { Cmp::Eq };
     }
 };
 "#;
@@ -469,7 +469,7 @@ static f = fn::<@a, @b, W: Write>(w: W.&mut::<@a>.&mut::<@b>) -> () { w.$0 };
 "#
         ),
         expect_test::expect![[r#"
-            *.push Function (fn(char, W.&mut::<@r>))
+            *.push Function (fn(W.&mut::<@r>, char))
         "#]],
     );
 }
@@ -528,7 +528,7 @@ fn dot_completions_on_a_rigid_receiver_offer_its_bounds_requirements() {
              static fmt_usize = fn::<@a, W: Write>(w: W.&mut::<@a>, n: usize) -> () {{ w.$0 }};"
         ),
         expect_test::expect![[r#"
-            push Function (fn(char, W.&mut::<@r>))
+            push Function (fn(W.&mut::<@r>, char))
         "#]],
     );
 }
@@ -634,7 +634,7 @@ static f = fn::<T: Show + Size>(t: T) -> str { t.$0 };
 
 #[test]
 fn a_requirement_without_the_dot_callable_shape_is_not_offered() {
-    // G14 is structural: the receiver sits in the LAST parameter. A
+    // G14 is structural: the receiver sits in the FIRST parameter. A
     // requirement whose `Self` is anywhere else (or nowhere) is callable
     // only by its qualified spelling, so the dot does not offer it — the
     // same test `member_takes_receiver` admits calls by.
@@ -642,13 +642,13 @@ fn a_requirement_without_the_dot_callable_shape_is_not_offered() {
         r#"
 trait Mk = requires {
     make: fn(usize) -> Self;
-    first: fn(Self, usize) -> usize;
-    take: fn(usize, Self) -> usize;
+    last: fn(usize, Self) -> usize;
+    take: fn(Self, usize) -> usize;
 };
 static f = fn::<T: Mk>(t: T) -> usize { t.$0 };
 "#,
         expect_test::expect![[r#"
-            take Function (fn(usize, T) -> usize)
+            take Function (fn(T, usize) -> usize)
         "#]],
     );
 }
@@ -763,7 +763,7 @@ fn a_requirement_without_a_full_signature_is_not_offered() {
         r#"
 trait D = requires {
     m: fn(Self) -> usize;
-    n: fn(_, Self) -> usize;
+    n: fn(Self, _) -> usize;
 };
 static f = fn::<T: D>(t: T) -> () { t.$0 };
 "#,
@@ -794,7 +794,7 @@ static f = fn::<@a, T: A + B>(t: T.&mut::<@a>) -> () { let y = t.$0; };
         &source,
         "A::push",
         expect_test::expect![[r#"
-            static f = fn::<@a, T: A + B>(t: T.&mut::<@a>) -> () { let y = A::push($1, t); };
+            static f = fn::<@a, T: A + B>(t: T.&mut::<@a>) -> () { let y = A::push(t, $1); };
             filter: t.push
         "#]],
     );
@@ -833,8 +833,8 @@ fn two_bounds_of_the_same_shape_offer_one_escape_each() {
     // trait gets one escape row, and no bare `push` row resolves to nothing.
     let (analysis, _file, pos) = fixture(
         r#"
-trait A = requires { push: fn(char, Self) -> (); };
-trait B = requires { push: fn(char, Self) -> (); };
+trait A = requires { push: fn(Self, char) -> (); };
+trait B = requires { push: fn(Self, char) -> (); };
 static f = fn::<T: A + B>(t: T) -> () { t.$0 };
 "#,
     );
@@ -881,8 +881,8 @@ trait Ord = requires {
     min: fn::<@a>(Self.&::<@a>, Self.&::<@a>) -> Self.&::<@a>;
 } with {
     impl usize {
-        ord = fn::<@a>(other: Self.&::<@a>, self: Self.&::<@a>) -> Cmp { Cmp::Eq };
-        min = fn::<@a>(other: Self.&::<@a>, self: Self.&::<@a>) -> Self.&::<@a> {
+        ord = fn::<@a>(self: Self.&::<@a>, other: Self.&::<@a>) -> Cmp { Cmp::Eq };
+        min = fn::<@a>(self: Self.&::<@a>, other: Self.&::<@a>) -> Self.&::<@a> {
             match self.$0
         };
     }
@@ -938,7 +938,7 @@ trait Ord = requires {
 };
 type P = struct { n: usize } with {
     impl Ord {
-        ord = fn::<@a>(o: Self.&::<@a>, s: Self.&::<@a>) -> Cmp { Cmp::Eq };
+        ord = fn::<@a>(s: Self.&::<@a>, o: Self.&::<@a>) -> Cmp { Cmp::Eq };
     }
 };
 static g = fn::<@a>(x: P.&::<@a>) -> () { let y = x.$0; };
@@ -962,7 +962,7 @@ trait Ord2 = requires {
     other: fn::<@a>(Self.&::<@a>) -> ();
 } with {
     impl usize {
-        ord = fn::<@a>(a: Self.&::<@a>, b: Self.&::<@a>) -> Cmp { Cmp::Eq };
+        ord = fn::<@a>(b: Self.&::<@a>, a: Self.&::<@a>) -> Cmp { Cmp::Eq };
         other = fn::<@a>(a: Self.&::<@a>) -> () { () };
     }
 };
@@ -987,7 +987,7 @@ trait Ord2 = requires {
     ord: fn(Self, Self) -> Cmp;
 } with {
     impl usize {
-        ord = fn(a: Self, b: Self) -> Cmp { Cmp::Eq };
+        ord = fn(b: Self, a: Self) -> Cmp { Cmp::Eq };
     }
 };
 static g = fn (x: usize) -> () { let y = x.$0; };
@@ -1040,10 +1040,10 @@ trait Ord = requires {
 };
 type P = struct { n: usize } with {
     impl Self {
-        ord = fn::<@a>(o: Self.&::<@a>, s: Self.&::<@a>) -> Cmp { Cmp::Eq };
+        ord = fn::<@a>(s: Self.&::<@a>, o: Self.&::<@a>) -> Cmp { Cmp::Eq };
     }
     impl Ord {
-        ord = fn::<@a>(o: Self.&::<@a>, s: Self.&::<@a>) -> Cmp { Cmp::Eq };
+        ord = fn::<@a>(s: Self.&::<@a>, o: Self.&::<@a>) -> Cmp { Cmp::Eq };
     }
 };
 static g = fn::<@a>(x: P.&::<@a>) -> () { let y = x.$0; };
@@ -1060,8 +1060,8 @@ static g = fn::<@a>(x: P.&::<@a>) -> () { let y = x.$0; };
         TEXT,
         expect_test::expect![[r#"
             usize: static g = fn::<@a>(x: P.&::<@a>) -> () { let y = x.*.n; };
-            fn(P.&::<@a>, P.&::<@a>) -> Cmp: static g = fn::<@a>(x: P.&::<@a>) -> () { let y = P::ord($1, x); };
-            fn(P.&::<@a>, P.&::<@a>) -> Cmp: static g = fn::<@a>(x: P.&::<@a>) -> () { let y = Ord::ord($1, x); };
+            fn(P.&::<@a>, P.&::<@a>) -> Cmp: static g = fn::<@a>(x: P.&::<@a>) -> () { let y = P::ord(x, $1); };
+            fn(P.&::<@a>, P.&::<@a>) -> Cmp: static g = fn::<@a>(x: P.&::<@a>) -> () { let y = Ord::ord(x, $1); };
         "#]],
     );
     check_applied_checks_clean(TEXT, "P::ord", "x");
@@ -1077,10 +1077,10 @@ type Cmp = enum { Less, Eq, Greater };
 trait Ord = requires { ord: fn(Self, Self) -> Cmp; };
 type P = struct { n: usize } with {
     impl Self {
-        ord = fn(o: Self, s: Self) -> Cmp { Cmp::Eq };
+        ord = fn(s: Self, o: Self) -> Cmp { Cmp::Eq };
     }
     impl Ord {
-        ord = fn(o: Self, s: Self) -> Cmp { Cmp::Eq };
+        ord = fn(s: Self, o: Self) -> Cmp { Cmp::Eq };
     }
 };
 static g = fn(x: P, z: P) -> Cmp { x.$0 };
@@ -1100,10 +1100,10 @@ type Cmp = enum { Less, Eq, Greater };
 trait Ord = requires { ord: fn(Self, Self) -> Cmp; };
 type P = struct { n: usize } with {
     impl Self {
-        ord = fn(o: Self, s: Self) -> Cmp { Cmp::Eq };
+        ord = fn(s: Self, o: Self) -> Cmp { Cmp::Eq };
     }
     impl Ord {
-        ord = fn(o: Self, s: Self) -> Cmp { Cmp::Eq };
+        ord = fn(s: Self, o: Self) -> Cmp { Cmp::Eq };
     }
 };
 static g = fn(x: P) -> EXPECTED { x.o$0 };
@@ -1125,10 +1125,10 @@ trait Ord = requires {
 };
 type P = struct { n: usize } with {
     impl Self {
-        ord = fn::<@a>(o: Self.&::<@a>, s: Self.&::<@a>) -> Cmp { Cmp::Eq };
+        ord = fn::<@a>(s: Self.&::<@a>, o: Self.&::<@a>) -> Cmp { Cmp::Eq };
     }
     impl Ord {
-        ord = fn::<@a>(o: Self.&::<@a>, s: Self.&::<@a>) -> Cmp { Cmp::Eq };
+        ord = fn::<@a>(s: Self.&::<@a>, o: Self.&::<@a>) -> Cmp { Cmp::Eq };
     }
 };
 static g = fn::<@a, @b>(RECEIVER) -> () { let y = x.$0; };
@@ -1138,7 +1138,7 @@ static g = fn::<@a, @b>(RECEIVER) -> () { let y = x.$0; };
         &owned,
         "Ord::ord",
         expect_test::expect![[r#"
-            static g = fn::<@a, @b>(x: P) -> () { let y = Ord::ord($1, x.&); };
+            static g = fn::<@a, @b>(x: P) -> () { let y = Ord::ord(x.&, $1); };
             filter: x.ord
         "#]],
     );
@@ -1148,7 +1148,7 @@ static g = fn::<@a, @b>(RECEIVER) -> () { let y = x.$0; };
         &layered,
         "P::ord",
         expect_test::expect![[r#"
-            static g = fn::<@a, @b>(x: P.&::<@a>.&::<@b>) -> () { let y = P::ord($1, x.*); };
+            static g = fn::<@a, @b>(x: P.&::<@a>.&::<@b>) -> () { let y = P::ord(x.*, $1); };
             filter: x.ord
         "#]],
     );
@@ -1167,7 +1167,7 @@ trait Ord = requires {
 };
 type P = struct { ord: fn(usize) -> Cmp } with {
     impl Ord {
-        ord = fn(o: Self, s: Self) -> Cmp { Cmp::Eq };
+        ord = fn(s: Self, o: Self) -> Cmp { Cmp::Eq };
     }
 };
 static g = fn (x: P) -> () { let y = x.$0; };
@@ -1176,7 +1176,7 @@ static g = fn (x: P) -> () { let y = x.$0; };
         TEXT,
         expect_test::expect![[r#"
             fn(usize) -> Cmp: static g = fn (x: P) -> () { let y = x.ord; };
-            fn(P, P) -> Cmp: static g = fn (x: P) -> () { let y = Ord::ord($1, x); };
+            fn(P, P) -> Cmp: static g = fn (x: P) -> () { let y = Ord::ord(x, $1); };
         "#]],
     );
 }
@@ -1190,7 +1190,7 @@ trait Ord = requires {
     ord: fn::<@a>(Self.&::<@a>, Self.&::<@a>) -> Cmp;
 } with {
     impl usize {
-        ord = fn::<@a>(o: Self.&::<@a>, s: Self.&::<@a>) -> Nope { Cmp::Eq };
+        ord = fn::<@a>(s: Self.&::<@a>, o: Self.&::<@a>) -> Nope { Cmp::Eq };
     }
 };
 static g = fn::<@a>(x: usize.&::<@a>) -> () { let y = x.$0; };
@@ -1207,7 +1207,7 @@ IMPORT
 type Cmp = enum { Less, Eq, Greater };
 type P = struct { n: usize } with {
     impl Self {
-        ord = fn::<@a>(o: Self.&::<@a>, s: Self.&::<@a>) -> usize { 0 };
+        ord = fn::<@a>(s: Self.&::<@a>, o: Self.&::<@a>) -> usize { 0 };
     }
 };
 static g = fn::<@a>(x: P.&::<@a>) -> () { let y = x.$0; };
@@ -1217,7 +1217,7 @@ trait Ord = requires {
     ord: fn::<@a>(Self.&::<@a>, Self.&::<@a>) -> usize;
 } with {
     impl P {
-        ord = fn::<@a>(o: Self.&::<@a>, s: Self.&::<@a>) -> usize { 0 };
+        ord = fn::<@a>(s: Self.&::<@a>, o: Self.&::<@a>) -> usize { 0 };
     }
 };
 "#;

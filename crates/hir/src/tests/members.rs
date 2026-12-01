@@ -11,7 +11,7 @@ fn dot_call_happy_path() {
 type Counter = struct { n: usize } with {
     impl Self {
         get = fn(c: Self) -> usize { c.n };
-        bump = fn(by: usize, c: Self) -> Self { Counter(struct { n = c.n + by }) };
+        bump = fn(c: Self, by: usize) -> Self { Counter(struct { n = c.n + by }) };
     }
 };
 static main = fn() -> usize {
@@ -28,7 +28,7 @@ static main = fn() -> usize {
             246..262 'struct { n = 3 }': struct { n: usize }
             259..260 '3': usize
             269..270 'c': Counter
-            269..275 'c.bump': fn(usize, Counter) -> Counter
+            269..275 'c.bump': fn(Counter, usize) -> Counter
             269..278 'c.bump(2)': Counter
             269..282 'c.bump(2).get': fn(Counter) -> usize
             269..284 'c.bump(2).get()': usize
@@ -120,13 +120,13 @@ static main = fn() -> usize {
 }
 
 #[test]
-fn member_without_self_last_param_is_not_dot_callable() {
+fn member_without_self_first_param_is_not_dot_callable() {
     check_diagnostics(
         r#"
 type A = struct { x: usize } with {
     impl Self {
         mk = fn(x: usize) -> usize { x };
-        rev = fn(a: Self, x: usize) -> usize { x };
+        rev = fn(x: usize, a: Self) -> usize { x };
     }
 };
 static main = fn() -> usize {
@@ -135,8 +135,8 @@ static main = fn() -> usize {
 };
 "#,
         expect![[r#"
-            223..230: `mk` is not dot-callable: its last parameter is neither `Self` nor a safe borrow of `Self` (dot-call resolution is structural) (`mk` is defined here at 61..63)
-            233..241: `rev` is not dot-callable: its last parameter is neither `Self` nor a safe borrow of `Self` (dot-call resolution is structural) (`rev` is defined here at 103..106)
+            223..230: `mk` is not dot-callable: its first parameter is neither `Self` nor a safe borrow of `Self` (dot-call resolution is structural) (`mk` is defined here at 61..63)
+            233..241: `rev` is not dot-callable: its first parameter is neither `Self` nor a safe borrow of `Self` (dot-call resolution is structural) (`rev` is defined here at 103..106)
         "#]],
     );
 }
@@ -300,7 +300,7 @@ fn dot_call_arity_does_not_count_self() {
         r#"
 type A = struct { x: usize } with {
     impl Self {
-        add = fn(y: usize, a: Self) -> usize { a.x + y };
+        add = fn(a: Self, y: usize) -> usize { a.x + y };
     }
 };
 static main = fn() -> usize { A(struct { x = 1 }).add() };
@@ -317,7 +317,7 @@ fn dot_call_argument_mismatch_blames_the_argument() {
         r#"
 type A = struct { x: usize } with {
     impl Self {
-        add = fn(y: usize, a: Self) -> usize { a.x + y };
+        add = fn(a: Self, y: usize) -> usize { a.x + y };
     }
 };
 static main = fn() -> usize { A(struct { x = 1 }).add("no") };
@@ -439,7 +439,7 @@ static main = fn() -> usize { A(struct { x = 1 }).get() };
 #[test]
 fn member_signature_pinned_to_concrete_args_is_not_self_typed() {
     // On a generic type, `Self` means the type at its FULL binders — a
-    // member whose last param pins the args is not dot-callable.
+    // member whose first param pins the args is not dot-callable.
     check_diagnostics(
         r#"
 type Box2 = struct::<T> { v: T } with {
@@ -450,7 +450,7 @@ type Box2 = struct::<T> { v: T } with {
 static main = fn() -> usize { Box2(struct { v = 1 }).get_pinned() };
 "#,
         expect![[r#"
-            156..191: `get_pinned` is not dot-callable: its last parameter is neither `Self` nor a safe borrow of `Self` (dot-call resolution is structural) (`get_pinned` is defined here at 65..75)
+            156..191: `get_pinned` is not dot-callable: its first parameter is neither `Self` nor a safe borrow of `Self` (dot-call resolution is structural) (`get_pinned` is defined here at 65..75)
             174..175: cannot infer the type of this number: it has no defining use — add a type annotation
         "#]],
     );
@@ -563,8 +563,8 @@ type Stack = struct::<T> { top: T, rest: usize } with {
         // The owner's `T` as a member PARAMETER annotation, and TWO
         // occurrences of it unifying with each other — both read once, so
         // neither needs a bound the owner's binder could not carry.
-        echo = fn::<@a>(x: T, s: Self.&::<@a>) -> T { x };
-        same = fn::<@a>(x: T, y: T, s: Self.&::<@a>) -> bool { x == y };
+        echo = fn::<@a>(s: Self.&::<@a>, x: T) -> T { x };
+        same = fn::<@a>(s: Self.&::<@a>, x: T, y: T) -> bool { x == y };
     }
 };
 static main = fn() -> usize { Stack(struct { top = 4, rest = 0 }).rebuilt().peek() };

@@ -770,17 +770,18 @@ static main = fn() -> usize {
     );
 }
 
-/// A dot-call's receiver binds LAST (the self-last rule), and MIR lowers
-/// it last, so the receiver's inserted reborrow is an access that comes
-/// after every argument's mint. `c.bump(c.*.a.&mut)` and its hoisted
-/// spelling are one program and get one answer.
+/// A dot-call's receiver comes first (G24), and like every borrow operand
+/// its inserted reborrow is minted at the call, in operand order: the
+/// argument's `&mut` of `c.*.a` then invalidates it. The hoisted spelling
+/// mints the argument first, and the receiver's reborrow invalidates that.
+/// Both are refused.
 #[test]
-fn a_receiver_reborrow_comes_after_the_arguments() {
+fn a_receiver_reborrow_and_an_argument_borrow_conflict_at_the_call() {
     check_loans(
         r#"
 type Cell = struct { a: usize } with {
     impl Self {
-        bump = fn::<@b>(v: usize.&mut::<@b>, c: Self.&mut::<@b>) -> usize { c.*.a + v.* };
+        bump = fn::<@b>(c: Self.&mut::<@b>, v: usize.&mut::<@b>) -> usize { c.*.a + v.* };
     }
 };
 static inline_arg = fn::<@a>(c: Cell.&mut::<@a>) -> usize { c.bump(c.*.a.&mut) };
@@ -790,10 +791,12 @@ static hoisted_arg = fn::<@a>(c: Cell.&mut::<@a>) -> usize {
 };
 "#,
         expect![[r#"
-            216..217: using `c` mutably here invalidates a borrow of it that is still live: the borrow is still needed by this very operation
-              note at 223..233: this borrow was created here
-            327..328: using `c` mutably here invalidates a borrow of it that is still live: the borrow is still needed by this very operation
+            223..233: using `c.*.a` mutably here invalidates a borrow of it that is still live: the borrow is used after this point, and reading through it then would read through an invalidated borrow
+              note at 216..217: this borrow was created here
+              note at 216..234: and it is still used here
+            327..328: using `c` mutably here invalidates a borrow of it that is still live: the borrow is used after this point, and reading through it then would read through an invalidated borrow
               note at 311..321: this borrow was created here
+              note at 334..335: and it is still used here
         "#]],
     );
 }
@@ -1302,7 +1305,10 @@ static via_member = fn() -> usize {
 /// A CALL is a use of every loan flowing into it: the temps holding the
 /// arguments are live until the call. `two(n.&mut, n.&mut)` is the
 /// textbook two-exclusive-borrows error, refused whether the parameters
-/// take independent regions or one, and however the mints nest.
+/// take independent regions or one, and however the mints nest. In
+/// `two(n.&mut, id(n.&mut))` the outer operand's place is frozen until
+/// `two`'s call (G24), which refuses the nested borrow; that is the one
+/// report, though the outer mint conflicts with `id`'s result too.
 #[test]
 fn a_call_is_a_use_of_every_loan_passed_to_it() {
     check_loans(
@@ -1328,9 +1334,8 @@ static shared_binder = fn() -> usize { let mut n: usize = 1; one(n.&mut, n.&mut)
             401..407: using `n` mutably here invalidates a borrow of it that is still live: the borrow is used after this point, and reading through it then would read through an invalidated borrow
               note at 392..398: this borrow was created here
               note at 385..408: and it is still used here
-            488..494: using `n` mutably here invalidates a borrow of it that is still live: the borrow is used after this point, and reading through it then would read through an invalidated borrow
-              note at 477..483: this borrow was created here
-              note at 473..496: and it is still used here
+            488..494: using `n` mutably here changes a place this call borrows: the call takes the borrow after all its arguments run, so they may read the place but not change it
+              note at 477..483: the call borrows the place here
             578..584: using `n` mutably here invalidates a borrow of it that is still live: the borrow is used after this point, and reading through it then would read through an invalidated borrow
               note at 566..572: this borrow was created here
               note at 559..586: and it is still used here
@@ -1432,11 +1437,11 @@ fn a_loan_handed_back_from_one_arm_is_not_live_in_the_other() {
 type Opt = enum::<T> { Some(T), None };
 type Map = struct { k: usize, v: usize, used: bool } with {
     impl Self {
-        get = fn::<@b>(key: usize, m: Self.&mut::<@b>) -> Opt::<usize.&mut::<@b>> {
+        get = fn::<@b>(m: Self.&mut::<@b>, key: usize) -> Opt::<usize.&mut::<@b>> {
             if m.*.used == true { if m.*.k == key { return ::Some(m.*.v.&mut); }; };
             ::None
         };
-        insert = fn::<@b>(key: usize, val: usize, m: Self.&mut::<@b>) -> () {
+        insert = fn::<@b>(m: Self.&mut::<@b>, key: usize, val: usize) -> () {
             m.*.k = key;
             m.*.v = val;
             m.*.used = true;
@@ -1470,11 +1475,11 @@ fn a_loan_stored_in_a_live_slot_in_one_arm_is_live_in_the_other() {
 type Opt = enum::<T> { Some(T), None };
 type Map = struct { k: usize, v: usize, used: bool } with {
     impl Self {
-        get = fn::<@b>(key: usize, m: Self.&mut::<@b>) -> Opt::<usize.&mut::<@b>> {
+        get = fn::<@b>(m: Self.&mut::<@b>, key: usize) -> Opt::<usize.&mut::<@b>> {
             if m.*.used == true { if m.*.k == key { return ::Some(m.*.v.&mut); }; };
             ::None
         };
-        insert = fn::<@b>(key: usize, val: usize, m: Self.&mut::<@b>) -> () {
+        insert = fn::<@b>(m: Self.&mut::<@b>, key: usize, val: usize) -> () {
             m.*.k = key;
             m.*.v = val;
             m.*.used = true;
@@ -1638,6 +1643,29 @@ static f = fn() -> usize {
     );
 }
 
+/// A by-value receiver is moved where it is written (G24: only a borrow
+/// operand's mint waits for the call), so an argument reading the moved
+/// value is refused; read it into a local first.
+#[test]
+fn a_moved_receiver_cannot_be_read_by_its_arguments() {
+    check_loans(
+        r#"
+type R = struct { id: usize } only move with {
+    impl Self {
+        close = fn(r: Self, code: usize) -> usize { let R(struct { id }) = r; id + code };
+    }
+};
+static inline = fn() -> usize { let r = R(struct { id = 4 }); r.close(r.id) };
+static hoisted = fn() -> usize { let r = R(struct { id = 4 }); let id = r.id; r.close(id) };
+"#,
+        expect![[r#"
+            234..235: `r` was already consumed
+              note at 200..201: `r` is born here and must be consumed
+              note at 226..227: first consumed here
+        "#]],
+    );
+}
+
 /// A borrow of a local that was moved out, in a later argument or a later
 /// statement, is refused as a use of the consumed binding.
 #[test]
@@ -1760,6 +1788,175 @@ static double = fn() -> usize {
               note at 634..656: the place is accessed here, through the old pointer
             901..907: writing to `bb.*` here replaces a pointer the place around it has already been read through: the access that place makes afterwards would go through the old pointer
               note at 885..913: the place is accessed here, through the old pointer
+        "#]],
+    );
+}
+
+/// G24: a borrow operand is minted at the call but its place is read
+/// where it is written, so an operand that replaces the pointer the place
+/// goes through is refused (M22), and one that only reads through it is
+/// fine.
+#[test]
+fn an_operand_cannot_replace_the_pointer_a_borrow_operand_goes_through() {
+    check_loans(
+        r#"
+type C = struct { v: usize } with {
+    impl Self {
+        add = fn::<@b>(c: Self.&mut::<@b>, d: usize) -> () { c.*.v = c.*.v + d; };
+    }
+};
+static f = fn() -> usize {
+    let mut x = C(struct { v = 1 });
+    let mut y = C(struct { v = 10 });
+    let mut p = x.&mut;
+    p.add({ p = y.&mut; 5 });
+    x.v
+};
+static bump2 = fn::<@a>(m: usize.&mut::<@a>, k: usize) -> () { m.* = m.* + k; };
+static inserted = fn() -> usize {
+    let mut a: usize = 1;
+    let mut b: usize = 2;
+    let mut r = a.&mut;
+    bump2(r, { r = b.&mut; 10 });
+    a + b
+};
+static read_through = fn() -> usize {
+    let mut a: usize = 1;
+    let r = a.&mut;
+    bump2(r, r.*);
+    a
+};
+"#,
+        expect![[r#"
+            287..293: writing to `p` here replaces a pointer the place around it has already been read through: the access that place makes afterwards would go through the old pointer
+              note at 275..276: the place is accessed here, through the old pointer
+            522..528: writing to `r` here replaces a pointer the place around it has already been read through: the access that place makes afterwards would go through the old pointer
+              note at 513..514: the place is accessed here, through the old pointer
+        "#]],
+    );
+}
+
+/// G24: a `.&mut` operand's place is frozen from where it is written until
+/// the call, so the operands after it may read the place, through a
+/// shared borrow too, but not write it, move it or borrow it mutably. An
+/// exclusive borrow taken before and used by a later operand is refused
+/// where the operand is written: with the mint held to the call, nothing
+/// else would refuse it (`through_earlier`). A `.&` operand is minted
+/// where it is written, so a later write is an ordinary invalidation.
+#[test]
+fn an_operand_cannot_change_a_place_another_operand_borrows() {
+    check_loans(
+        r#"
+type C = struct { v: usize } with {
+    impl Self {
+        add = fn::<@b>(c: Self.&mut::<@b>, d: usize) -> usize { c.*.v = c.*.v + d; c.*.v };
+        get = fn::<@b>(c: Self.&::<@b>, d: usize) -> usize { c.*.v + d };
+    }
+};
+static bump = fn::<@a>(m: usize.&mut::<@a>) -> usize { m.* = m.* + 1; m.* };
+static write = fn() -> usize {
+    let mut c = C(struct { v = 1 });
+    c.&mut.add({ c.v = 100; 5 })
+};
+static borrow_mut = fn() -> usize {
+    let mut c = C(struct { v = 1 });
+    c.&mut.add(bump(c.v.&mut))
+};
+static shared_operand = fn() -> usize {
+    let mut c = C(struct { v = 1 });
+    c.&.get({ c.v = 100; 5 })
+};
+static reset = fn::<@a, @b>(m: usize.&mut::<@b>.&mut::<@a>, k: usize) -> () { m.*.* = k; };
+static moves = fn() -> () {
+    let mut n: usize = 1;
+    let mut r = n.&mut;
+    reset(r.&mut, { let s = r; 5 })
+};
+static through_earlier = fn() -> usize {
+    let mut c = C(struct { v = 1 });
+    let p = c.v.&mut;
+    c.&mut.add(bump(p))
+};
+static reads = fn() -> usize {
+    let mut c = C(struct { v = 1 });
+    let s = c.&;
+    c.&mut.add(s.*.v + c.v + if c.v > 0 { c.v } else { 0 })
+};
+"#,
+        expect![[r#"
+            396..399: writing to `c.v` here changes a place this call borrows: the call takes the borrow after all its arguments run, so they may read the place but not change it
+              note at 377..383: the call borrows the place here
+            502..510: using `c.v` mutably here changes a place this call borrows: the call takes the borrow after all its arguments run, so they may read the place but not change it
+              note at 486..492: the call borrows the place here
+            613..616: writing to `c.v` here invalidates a borrow of it that is still live: the borrow is used after this point, and reading through it then would read through an invalidated borrow
+              note at 597..600: this borrow was created here
+              note at 597..622: and it is still used here
+            824..825: moving `r` here changes a place this call borrows: the call takes the borrow after all its arguments run, so they may read the place but not change it
+              note at 806..812: the call borrows the place here
+            939..945: using `c` mutably here invalidates a borrow of it that is still live: the borrow is used after this point, and reading through it then would read through an invalidated borrow
+              note at 925..933: this borrow was created here
+              note at 955..956: and it is still used here
+        "#]],
+    );
+}
+
+/// A `&mut` a freeze refused is reported once, as `Frozen`: its loan
+/// conflicting again later is not reported a second time. Every other
+/// loan is still checked at that access: a write inside the operand
+/// against the freeze (`nested`), and a borrow reaching it on a path that
+/// never passes the refused one (`branches`, blamed on the `else` arm).
+#[test]
+fn a_borrow_a_freeze_refused_hides_no_other_conflict() {
+    check_loans(
+        r#"
+static pair = fn::<@a>(x: usize.&mut::<@a>, k: usize) -> usize.&mut::<@a> { x };
+static three = fn::<@a, @b>(x: usize.&mut::<@a>, y: usize.&mut::<@b>, k: usize) -> usize { x.* + y.* + k };
+static id = fn::<@a>(x: usize.&mut::<@a>) -> usize.&mut::<@a> { x };
+static second = fn::<@a, @b>(x: usize.&mut::<@a>, y: usize.&mut::<@b>) -> usize.&mut::<@b> { y };
+static nested = fn() -> usize {
+    let mut n: usize = 1;
+    three(n.&mut, pair(n.&mut, { n = 3; 0 }), 1)
+};
+static read = fn::<@a>(r: usize.&mut::<@a>) -> usize { r.* };
+static branches = fn(c: bool) -> usize {
+    let mut n: usize = 1;
+    let r = if c { second(n.&mut, id(n.&mut)) } else { id(n.&mut) };
+    n = 7;
+    read(r)
+};
+"#,
+        expect![[r#"
+            452..453: writing to `n` here changes a place this call borrows: the call takes the borrow after all its arguments run, so they may read the place but not change it
+              note at 438..444: the call borrows the place here
+            633..639: using `n` mutably here changes a place this call borrows: the call takes the borrow after all its arguments run, so they may read the place but not change it
+              note at 622..628: the call borrows the place here
+            673..674: writing to `n` here invalidates a borrow of it that is still live: the borrow is used after this point, and reading through it then would read through an invalidated borrow
+              note at 654..660: this borrow was created here
+              note at 685..686: and it is still used here
+        "#]],
+    );
+}
+
+/// G24: a borrow nested inside an operand, a literal's field included, is
+/// minted where it is written, so a later field reading the same local
+/// conflicts with it.
+#[test]
+fn a_borrow_inside_a_literal_field_is_minted_where_it_is_written() {
+    check_loans(
+        r#"
+type P = struct::<T> { r: T, n: usize };
+static len = fn::<@b>(v: usize.&::<@b>) -> usize { v.* };
+static literal_field = fn() -> usize {
+    let mut v: usize = 3;
+    let p = P(struct { r = v.&mut, n = len(v.&) });
+    p.r.* = p.n;
+    v
+};
+"#,
+        expect![[r#"
+            208..211: borrowing `v` here invalidates an exclusive borrow of it that is still live: a `.&mut` is the only way to the value while it lasts, and this one is used after this point
+              note at 192..198: this borrow was created here
+              note at 179..214: and it is still used here
         "#]],
     );
 }

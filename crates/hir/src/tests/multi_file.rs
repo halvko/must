@@ -406,17 +406,17 @@ fn an_impl_binder_resolves_each_side_in_its_own_file() {
         r#"
 //- b.must
 trait W = requires { p: fn(Self) -> usize; };
-trait D = requires { m: fn::<X: W>(X, Self) -> usize; };
+trait D = requires { m: fn::<X: W>(Self, X) -> usize; };
 //- a.must
 use b::{D, W as V};
 type P = struct { a: usize } with {
-    impl D { m = fn::<X: V>(v: X, x: P) -> usize { 1 }; }
+    impl D { m = fn::<X: V>(x: P, v: X) -> usize { 1 }; }
 };
 //- c.must
 use b::D;
 trait W = requires { q: fn(Self) -> usize; };
 type Q = struct { a: usize } with {
-    impl D { m = fn::<X: W>(v: X, x: Q) -> usize { 1 }; }
+    impl D { m = fn::<X: W>(x: Q, v: X) -> usize { 1 }; }
 };
 "#,
         // TODO: halvko/must#163: bounds may come in any order; the message stops naming one.
@@ -599,7 +599,7 @@ fn unfinished_body_squiggles_only_its_closing_brace() {
         r#"
 type Point = struct { x: usize, y: usize } with {
     impl Self {
-        d = fn::<@a>(other: Self.&::<@a>, self: Self.&::<@a>) -> usize {
+        d = fn::<@a>(self: Self.&::<@a>, other: Self.&::<@a>) -> usize {
             let n = other.z;
         }
     }

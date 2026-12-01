@@ -122,9 +122,9 @@ fn a_borrowed_rigid_receiver_reaches_its_bounds() {
         r#"
 type Cell = struct { n: usize };
 trait Pass = requires {
-    pass: fn::<@b>(usize.&::<@b>, Self.&::<@b>) -> usize.&::<@b>;
+    pass: fn::<@b>(Self.&::<@b>, usize.&::<@b>) -> usize.&::<@b>;
 } with {
-    impl Cell { pass = fn::<@b>(p: usize.&::<@b>, s: Self.&::<@b>) -> usize.&::<@b> { p }; }
+    impl Cell { pass = fn::<@b>(s: Self.&::<@b>, p: usize.&::<@b>) -> usize.&::<@b> { p }; }
 };
 static ok = fn::<@z, T: Pass>(c: T.&::<@z>, p: usize.&::<@z>) -> usize.&::<@z> { c.pass(p) };
 static leak = fn::<@z, T: Pass>(c: T.&::<@z>) -> usize.&::<@z> {
@@ -147,10 +147,10 @@ fn a_requirements_own_region_bound_travels_to_the_call_site() {
         r#"
 type Cell = struct { n: usize };
 trait Widen = requires {
-    widen: fn::<@b, @c: @b>(usize.&::<@c>, Self.&::<@b>) -> usize.&::<@b>;
+    widen: fn::<@b, @c: @b>(Self.&::<@b>, usize.&::<@c>) -> usize.&::<@b>;
 } with {
     impl Cell {
-        widen = fn::<@b, @c: @b>(p: usize.&::<@c>, s: Cell.&::<@b>) -> usize.&::<@b> { p };
+        widen = fn::<@b, @c: @b>(s: Cell.&::<@b>, p: usize.&::<@c>) -> usize.&::<@b> { p };
     }
 };
 static bound_directed = fn::<@z, T: Widen>(t: T.&::<@z>) -> usize.&::<@z> {
@@ -159,13 +159,13 @@ static bound_directed = fn::<@z, T: Widen>(t: T.&::<@z>) -> usize.&::<@z> {
 };
 static qualified = fn::<@z>(c: Cell.&::<@z>) -> usize.&::<@z> {
     let n: usize = 7;
-    Widen::widen(n.&, c)
+    Widen::widen(c, n.&)
 };
 "#,
         expect![[r#"
             370..373: borrowed value does not live long enough: this borrows a local, but the borrow has to last for `@z`, which outlives the body
               note at 375..376: the storage ends here, where the body returns
-            481..484: borrowed value does not live long enough: this borrows a local, but the borrow has to last for `@z`, which outlives the body
+            484..487: borrowed value does not live long enough: this borrows a local, but the borrow has to last for `@z`, which outlives the body
               note at 489..490: the storage ends here, where the body returns
         "#]],
     );
@@ -298,12 +298,12 @@ fn a_member_call_cannot_launder_an_escape() {
         r#"
 type Cell = struct { n: usize } with {
     impl Self {
-        pass = fn::<@b>(p: usize.&::<@b>, m: Self.&::<@b>) -> usize.&::<@b> { p };
+        pass = fn::<@b>(m: Self.&::<@b>, p: usize.&::<@b>) -> usize.&::<@b> { p };
     }
 };
 static by_path = fn::<@a>(c: Cell.&::<@a>) -> usize.&::<@a> {
     let local: usize = 5;
-    Cell::pass(local.&, c)
+    Cell::pass(c, local.&)
 };
 static by_dot = fn::<@a>(c: Cell.&::<@a>) -> usize.&::<@a> {
     let local: usize = 5;
@@ -311,7 +311,7 @@ static by_dot = fn::<@a>(c: Cell.&::<@a>) -> usize.&::<@a> {
 };
 "#,
         expect![[r#"
-            251..258: borrowed value does not live long enough: this borrows a local, but the borrow has to last for `@a`, which outlives the body
+            254..261: borrowed value does not live long enough: this borrows a local, but the borrow has to last for `@a`, which outlives the body
               note at 263..264: the storage ends here, where the body returns
             364..371: borrowed value does not live long enough: this borrows a local, but the borrow has to last for `@a`, which outlives the body
               note at 373..374: the storage ends here, where the body returns

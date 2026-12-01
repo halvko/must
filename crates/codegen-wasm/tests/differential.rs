@@ -560,7 +560,7 @@ type Option = enum::<T> { Some(T), None } with {
         unwrap = const fn(s: Self) -> T {
             match s { ::Some(t) => t, ::None => panic("none") }
         }
-        flat_map = fn::<U>(f: fn(T) -> Option::<U>, s: Self) -> Option::<U> {
+        flat_map = fn::<U>(s: Self, f: fn(T) -> Option::<U>) -> Option::<U> {
             match s {
                 ::Some(v) => { f(v) }
                 ::None => { Option::None }
@@ -575,7 +575,7 @@ static main = fn () -> usize {
     let n = Option::Some(3).flat_map(twice).unwrap();
     let w = Option::Some(10).flat_map::<Wide>(spread).unwrap();
     let none: Option::<usize> = Option::None;
-    let z = Option::unwrap(Option::flat_map::<usize>(twice, Option::Some(1)));
+    let z = Option::unwrap(Option::flat_map::<usize>(Option::Some(1), twice));
     n + w.a + w.b + z
 }
 "#,
@@ -618,18 +618,18 @@ fn trait_dictionaries_resolve_into_direct_calls() {
     check(
         r#"
 trait Write = requires {
-    push: fn(str, Self) -> Self;
+    push: fn(Self, str) -> Self;
 };
 trait Display = requires {
-    fmt: fn::<W: Write>(W, Self) -> W;
+    fmt: fn::<W: Write>(Self, W) -> W;
 } with {
     impl str {
-        fmt = fn::<W: Write>(w: W, x: str) -> W { w.push(x) };
+        fmt = fn::<W: Write>(x: str, w: W) -> W { w.push(x) };
     }
 };
 type Sink = struct { pushes: usize } with {
     impl Write {
-        push = fn (s: str, w: Self) -> Self {
+        push = fn (w: Self, s: str) -> Self {
             print(s);
             Sink(struct { pushes = w.pushes + 1 })
         };
@@ -637,10 +637,10 @@ type Sink = struct { pushes: usize } with {
 };
 type Tag = struct { name: str } with {
     impl Display {
-        fmt = fn::<W: Write>(w: W, t: Self) -> W {
-            let w = Display::fmt(w, "<");
+        fmt = fn::<W: Write>(t: Self, w: W) -> W {
+            let w = Display::fmt("<", w);
             let w = w.push(t.name);
-            Display::fmt(w, ">")
+            Display::fmt(">", w)
         };
     }
 };

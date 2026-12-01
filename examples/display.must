@@ -9,7 +9,7 @@
 // compiler resolves the unique impl and passes its member set along.
 
 trait Write = requires {
-    push: fn(str, Self) -> Self;
+    push: fn(Self, str) -> Self;
 };
 
 // The trait-side impl home (TR01): impls for the builtin scalars live in
@@ -18,15 +18,15 @@ trait Write = requires {
 trait Display = requires {
     // A generic requirement: `fmt` is generic over the sink, with a bound
     // on its own binder.
-    fmt: fn::<W: Write>(W, Self) -> W;
+    fmt: fn::<W: Write>(Self, W) -> W;
 } with {
     impl str {
-        fmt = fn::<W: Write>(w: W, x: str) -> W { w.push(x) };
+        fmt = fn::<W: Write>(x: str, w: W) -> W { w.push(x) };
     }
     impl usize {
         // Forwards its own `W: Write` bound into the helper below — the
         // dictionary-forwarding edge.
-        fmt = fn::<W: Write>(w: W, x: usize) -> W { fmt_usize(w, x) };
+        fmt = fn::<W: Write>(x: usize, w: W) -> W { fmt_usize(w, x) };
     }
 };
 
@@ -61,7 +61,7 @@ static fmt_usize = fn::<W: Write>(w: W, n: usize) -> W {
 // advanced writer back).
 type Sink = struct { pushes: usize } with {
     impl Write {
-        push = fn(s: str, w: Self) -> Self {
+        push = fn(w: Self, s: str) -> Self {
             print(s);
             Sink(struct { pushes = w.pushes + 1 })
         };
@@ -75,10 +75,10 @@ type Sink = struct { pushes: usize } with {
 // (`p.x: usize` picks the usize impl).
 type Point = struct { x: usize, y: usize } with {
     impl Display {
-        fmt = fn::<W: Write>(w: W, p: Self) -> W {
-            let w = Display::fmt(w, p.x);
+        fmt = fn::<W: Write>(p: Self, w: W) -> W {
+            let w = Display::fmt(p.x, w);
             let w = w.push(",");
-            Display::fmt(w, p.y)
+            Display::fmt(p.y, w)
         };
     }
 };
@@ -119,7 +119,7 @@ static main = fn() -> () {
 
     // ...as does the qualified short form outside any impl.
     print("Display::fmt(bye)   -> ");
-    let e = Display::fmt(Sink(struct { pushes = 0 }), "bye");
+    let e = Display::fmt("bye", Sink(struct { pushes = 0 }));
     print("\n");
 
     // `show` hands back the sink's push count — one `push` per fragment

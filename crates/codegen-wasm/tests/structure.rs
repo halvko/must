@@ -26,21 +26,21 @@ fn compile(source: &str, entry: &str) -> codegen_wasm::Artifact {
 
 const TRAITS: &str = r#"
 trait Write = requires {
-    push: fn(str, Self) -> Self;
+    push: fn(Self, str) -> Self;
 };
 trait Display = requires {
-    fmt: fn::<W: Write>(W, Self) -> W;
+    fmt: fn::<W: Write>(Self, W) -> W;
 } with {
     impl str {
-        fmt = fn::<W: Write>(w: W, x: str) -> W { w.push(x) };
+        fmt = fn::<W: Write>(x: str, w: W) -> W { w.push(x) };
     }
     impl usize {
-        fmt = fn::<W: Write>(w: W, x: usize) -> W { w.push("n") };
+        fmt = fn::<W: Write>(x: usize, w: W) -> W { w.push("n") };
     }
 };
 type Sink = struct { pushes: usize } with {
     impl Write {
-        push = fn (s: str, w: Self) -> Self { print(s); Sink(struct { pushes = w.pushes + 1 }) };
+        push = fn (w: Self, s: str) -> Self { print(s); Sink(struct { pushes = w.pushes + 1 }) };
     }
 };
 static show = fn::<T: Display>(x: T) -> usize {

@@ -3,6 +3,7 @@ mod diagnostics;
 mod dot_completions;
 mod goto;
 mod highlights;
+mod hoist;
 mod hover;
 mod inferred_signature;
 mod match_completions;
@@ -112,7 +113,7 @@ const MEMBER_FIXTURE_HEAD: &str = r#"
 type Counter = struct { n: usize } with {
     impl Self {
         get = fn(c: Self) -> usize { c.n };
-        bump = fn(by: usize, c: Self) -> Self { Self(struct { n = c.n + by }) };
+        bump = fn(c: Self, by: usize) -> Self { Self(struct { n = c.n + by }) };
     }
 };
 "#;

@@ -32,8 +32,8 @@ type Option = enum::<T> {
 
 type Map = struct { } with {
     impl Self {
-        get = fn::<@b>(key: usize, m: Self.&mut::<@b>) -> Option::<usize.&mut::<@b>> { ::None };
-        insert = fn::<@b>(key: usize, val: usize, m: Self.&mut::<@b>) -> () { };
+        get = fn::<@b>(m: Self.&mut::<@b>, key: usize) -> Option::<usize.&mut::<@b>> { ::None };
+        insert = fn::<@b>(m: Self.&mut::<@b>, key: usize, val: usize) -> () { };
     }
 };
 

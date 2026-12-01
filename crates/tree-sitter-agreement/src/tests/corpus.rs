@@ -53,7 +53,7 @@ type Wrapper = struct::<T> { pub value: T, ... } with ::<U> T: Eq + Ord, U = usi
     }
     for T {
         impl Eq {
-            eq = fn(a: Self, b: Self) -> bool { true };
+            eq = fn(b: Self, a: Self) -> bool { true };
         }
         unsafe { impl Sync; }
     }

@@ -184,13 +184,13 @@ type Opted = struct { n: usize };
 static plain_len = fn (o: Opted) -> usize { o.n };
 static dotted_call = fn (o: Opted) -> usize { o.plain_len() };
 
-// 20. A member whose LAST parameter is neither `Self` nor a safe borrow of
+// 20. A member whose FIRST parameter is neither `Self` nor a safe borrow of
 //     `Self` is not dot-callable: resolution is structural — the receiver
-//     becomes the last argument, so only those two shapes receive it.
-//     error: `scaled` is not dot-callable: its last parameter is neither `Self` nor a safe borrow of `Self` (dot-call resolution is structural)
+//     becomes the first argument, so only those two shapes receive it.
+//     error: `scaled` is not dot-callable: its first parameter is neither `Self` nor a safe borrow of `Self` (dot-call resolution is structural)
 type Scaler = struct { n: usize } with {
     impl Self {
-        scaled = fn(s: Self, by: usize) -> usize { s.n * by };
+        scaled = fn(by: usize, s: Self) -> usize { s.n * by };
     }
 };
 static wrong_self_position = fn (s: Scaler) -> usize { s.scaled(2) };

@@ -3,10 +3,15 @@
 use super::*;
 
 /// The text after applying the one "insert inferred signature" assist
-/// offered at `$0`, and its label; `None` when none is offered.
+/// offered at `$0` (the hoist assist aside), and its label; `None` when
+/// none is offered.
 fn apply_assist(text: &str) -> Option<(String, String)> {
     let (analysis, file, pos) = fixture(text);
-    let assists = analysis.assists(file, TextRange::empty(pos.offset));
+    let assists: Vec<_> = analysis
+        .assists(file, TextRange::empty(pos.offset))
+        .into_iter()
+        .filter(|fix| fix.label != mir::hoist::LABEL)
+        .collect();
     assert!(assists.len() <= 1, "{assists:#?}");
     let fix = assists.into_iter().next()?;
     Some((fix.label.clone(), apply_fix(&text.replace("$0", ""), &fix)))

@@ -148,15 +148,16 @@ static f = fn() -> usize {
     );
 }
 
-/// A dot-call evaluates its receiver last (M10), so the receiver sees a
-/// write an argument made; the arguments themselves go left to right.
+/// A dot-call evaluates its receiver first (G24): a by-value receiver is
+/// read before the arguments run, so it does not see a write one of them
+/// makes.
 #[test]
-fn a_receiver_is_read_after_its_arguments() {
+fn a_value_receiver_is_read_before_its_arguments() {
     check_run(
         r#"
 type N = struct { n: usize } with {
     impl Self {
-        m = fn(a: usize, b: usize, s: Self) -> usize { s.n * 100 + a * 10 + b };
+        m = fn(s: Self, a: usize, b: usize) -> usize { s.n * 100 + a * 10 + b };
     }
 };
 static f = fn() -> usize {
@@ -167,7 +168,7 @@ static f = fn() -> usize {
 "#,
         "f()",
         expect![[r#"
-            => 524
+            => 124
         "#]],
     );
 }
@@ -240,6 +241,108 @@ static f = fn() -> usize {
             error[UndefinedBehavior]: write through a borrow that is no longer valid: the value was borrowed again, written through another borrow, or moved away, while this borrow was still live
               note: this borrow was created here
               note: invalidated here — the value was borrowed again, written through another borrow, or moved away
+        "#]],
+    );
+}
+
+// A chain runs left to right: in `a.f(x()).g(y())` the receiver of `g` is
+// the call `a.f(x())`, a value, so it runs before `y()`.
+#[test]
+fn a_dot_call_chain_runs_left_to_right() {
+    check_run(
+        r#"
+type S = struct { n: usize } with {
+    impl Self {
+        then = fn(s: Self, d: usize) -> Self { S(struct { n = s.n * 10 + d }) };
+    }
+};
+static say = fn(d: usize) -> usize { print(if d == 1 { "one " } else { "two " }); d };
+static main = fn() -> usize {
+    S(struct { n = 0 }).then(say(1)).then(say(2)).n
+};
+"#,
+        "main()",
+        expect![[r#"
+            output: "one two "
+            => 12
+        "#]],
+    );
+}
+
+// A borrow operand's place is worked out in source order, but the borrow is
+// minted at the call, after every operand (G24): the argument reads `c`
+// before the `&mut` exists, in both the dot and the plain spelling.
+#[test]
+fn a_borrow_operand_is_minted_after_the_arguments() {
+    check_run(
+        r#"
+type C = struct { v: usize } with {
+    impl Self {
+        get = fn::<@b>(c: Self.&::<@b>) -> usize { c.*.v };
+        add = fn::<@b>(c: Self.&mut::<@b>, d: usize) -> () { c.*.v = c.*.v + d; };
+    }
+};
+static main = fn() -> usize {
+    let mut c = C(struct { v = 1 });
+    c.&mut.add(c.&.get());
+    C::add(c.&mut, c.&.get());
+    let r = c.&mut;
+    r.add(r.get());
+    c.v
+};
+"#,
+        "main()",
+        expect![[r#"
+            => 8
+        "#]],
+    );
+}
+
+// The DP shape: an indexed receiver's place (`a[i]`) is worked out first,
+// the arguments read the same array, and only then is the `&mut` minted.
+#[test]
+fn an_indexed_borrow_receiver_lets_the_arguments_read_the_array() {
+    check_run(
+        r#"
+type C = struct { v: usize } with {
+    impl Self {
+        get = fn::<@b>(c: Self.&::<@b>) -> usize { c.*.v };
+        add = fn::<@b>(c: Self.&mut::<@b>, d: usize) -> () { c.*.v = c.*.v + d; };
+    }
+};
+static main = fn() -> usize {
+    let mut a = [C(struct { v = 1 }), C(struct { v = 2 })];
+    let i: usize = 1;
+    a[i].&mut.add(a[i - 1].&.get() + a[i].&.get());
+    a[1].v
+};
+"#,
+        "main()",
+        expect![[r#"
+            => 5
+        "#]],
+    );
+}
+
+// A constructor call is a call (G24): its borrow operand is minted after
+// the other operands, like any fn's.
+#[test]
+fn a_constructor_borrow_operand_is_minted_after_the_arguments() {
+    check_run(
+        r#"
+type P = enum::<T> { Both(T, usize) };
+static len = fn::<@b>(v: usize.&::<@b>) -> usize { v.* };
+static main = fn() -> usize {
+    let mut v: usize = 3;
+    match P::Both(v.&mut, len(v.&)) {
+        P::Both(r, n) => { r.* = r.* + n; },
+    }
+    v
+};
+"#,
+        "main()",
+        expect![[r#"
+            => 6
         "#]],
     );
 }

@@ -39,13 +39,13 @@ type Option = enum::<T> {
                 ::None => panic("unwrap was called on a ::None value"),
             }
         }
-        flat_map = fn::<U>(f: fn(T) -> Option::<U>, s: Self) -> Option::<U> {
+        flat_map = fn::<U>(s: Self, f: fn(T) -> Option::<U>) -> Option::<U> {
             match s {
                 ::Some(v) => { f(v) }
                 ::None => { Option::None }
             }
         }
-        map = fn::<U>(f: fn(T) -> U, s: Self) -> Option::<U> {
+        map = fn::<U>(s: Self, f: fn(T) -> U) -> Option::<U> {
             match s {
                 ::Some(t) => Option::Some(f(t)),
                 ::None => Option::None,

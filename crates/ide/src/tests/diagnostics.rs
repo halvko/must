@@ -729,3 +729,214 @@ fn a_stale_loan_refusal_carries_its_companions() {
     // The holder's use is its own read, in `a.*`.
     assert_eq!(&src[errors[0].related[1].range], "a");
 }
+
+/// The only error's fix label and the text after applying all its edits;
+/// `None` if that error has no fix.
+fn apply_whole_fix(text: &str) -> Option<(String, String)> {
+    let (analysis, file, _pos) = fixture(&format!("{text}$0"));
+    let diagnostics = analysis.diagnostics(file);
+    let errors: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| d.severity == crate::Severity::Error)
+        .collect();
+    assert_eq!(errors.len(), 1, "{diagnostics:#?}");
+    let fix = errors[0].fix.as_ref()?;
+    let mut fixed = text.to_owned();
+    for edit in fix.edits.iter().rev() {
+        fixed.replace_range(
+            std::ops::Range::<usize>::from(edit.edit.range),
+            &edit.edit.insert,
+        );
+    }
+    Some((fix.label.clone(), fixed))
+}
+
+/// The text after applying the fix of every error, each a call-operand
+/// refusal; the result must check clean.
+fn operand_fix(text: &str) -> String {
+    let (analysis, file, _pos) = fixture(&format!("{text}$0"));
+    let mut edits = Vec::new();
+    for diagnostic in analysis.diagnostics(file) {
+        if diagnostic.severity != crate::Severity::Error {
+            continue;
+        }
+        let fix = diagnostic
+            .fix
+            .unwrap_or_else(|| panic!("no fix: {}", diagnostic.message));
+        assert_eq!(
+            fix.label, "Move the arguments into `let`s before the call",
+            "{}",
+            diagnostic.message
+        );
+        edits.extend(fix.edits);
+    }
+    edits.sort_by_key(|edit| edit.edit.range.start());
+    let mut fixed = text.to_owned();
+    for edit in edits.iter().rev() {
+        fixed.replace_range(
+            std::ops::Range::<usize>::from(edit.edit.range),
+            &edit.edit.insert,
+        );
+    }
+    let (analysis, file, _pos) = fixture(&format!("{fixed}$0"));
+    assert_eq!(analysis.diagnostics(file), Vec::new());
+    fixed
+}
+
+const BUMP: &str = r#"
+static bump = fn::<@a>(m: usize.&mut::<@a>, k: usize, j: usize) -> () { m.* = m.* + k + j; };
+static pair = fn::<@a>(k: usize, m: usize.&mut::<@a>, j: usize) -> () { m.* = m.* + k + j; };
+static less = fn::<@a>(m: usize.&mut::<@a>, k: usize) -> bool { m.* < k };
+type C = struct { v: usize } with {
+    impl Self {
+        add = fn::<@b>(c: Self.&mut::<@b>, d: usize) -> () { c.*.v = c.*.v + d; };
+        get = fn::<@b>(c: Self.&::<@b>, d: usize) -> usize { c.*.v + d };
+    }
+};
+"#;
+
+/// G24: an operand that changes the place a `.&mut` operand borrows moves,
+/// with every operand before it except the borrow, into `let`s of a block
+/// replacing the call, so the operands keep their order.
+#[test]
+fn a_frozen_place_refusal_moves_the_arguments_into_lets() {
+    let fixed = operand_fix(&format!(
+        "{BUMP}{}",
+        r#"
+static f = fn() -> usize {
+    let mut n: usize = 1;
+    bump(n.&mut, n + 1, { n = 5; 2 });
+    pair(n, n.&mut, { n = 5; 2 });
+    let mut a = [1, 2];
+    let i: usize = 0;
+    bump(a[i].&mut, { a[1] = 5; 2 }, 0);
+    n
+};
+"#
+    ));
+    expect_test::expect![[r#"
+
+        static f = fn() -> usize {
+            let mut n: usize = 1;
+            { let arg = n + 1; let arg2 = { n = 5; 2 }; bump(n.&mut, arg, arg2) };
+            { let arg = n; let arg2 = { n = 5; 2 }; pair(arg, n.&mut, arg2) };
+            let mut a = [1, 2];
+            let i: usize = 0;
+            { let arg = { a[1] = 5; 2 }; bump(a[i].&mut, arg, 0) };
+            n
+        };
+    "#]]
+    .assert_eq(&fixed[BUMP.len()..]);
+}
+
+/// A dot call's receiver is its first operand; a name the file already
+/// uses is skipped. A `.&` receiver is minted where it is written, so a
+/// later write is an ordinary invalidation, with the same fix.
+#[test]
+fn a_frozen_place_refusal_on_a_dot_call_moves_only_the_arguments() {
+    let fixed = operand_fix(&format!(
+        "{BUMP}{}",
+        r#"
+static f = fn() -> usize {
+    let mut c = C(struct { v = 1 });
+    let arg: usize = 3;
+    c.&mut.add({ c.v = arg; 2 });
+    c.&.get({ c.v = arg; 2 })
+};
+"#
+    ));
+    expect_test::expect![[r#"
+
+        static f = fn() -> usize {
+            let mut c = C(struct { v = 1 });
+            let arg: usize = 3;
+            { let arg2 = { c.v = arg; 2 }; c.&mut.add(arg2) };
+            { let arg2 = { c.v = arg; 2 }; c.&.get(arg2) }
+        };
+    "#]]
+    .assert_eq(&fixed[BUMP.len()..]);
+}
+
+/// The block keeps the moved operands where the call runs: once per
+/// match arm taken, once per loop iteration, only on its `if` branch.
+#[test]
+fn a_frozen_place_refusal_fix_stays_where_the_call_runs() {
+    let fixed = operand_fix(&format!(
+        "{BUMP}{}",
+        r#"
+static f = fn(c: usize) -> usize {
+    let mut n: usize = 1;
+    match c { 0 => bump(n.&mut, { n = 5; 2 }, 0), _ => () };
+    loop { if less(n.&mut, { n = n + 1; 9 }) { break; } };
+    if c > 0 { less(n.&mut, { n = 5; 2 }) } else { false };
+    n
+};
+"#
+    ));
+    expect_test::expect![[r#"
+
+        static f = fn(c: usize) -> usize {
+            let mut n: usize = 1;
+            match c { 0 => { let arg = { n = 5; 2 }; bump(n.&mut, arg, 0) }, _ => () };
+            loop { if { let arg = { n = n + 1; 9 }; less(n.&mut, arg) } { break; } };
+            if c > 0 { { let arg = { n = 5; 2 }; less(n.&mut, arg) } } else { false };
+            n
+        };
+    "#]]
+    .assert_eq(&fixed[BUMP.len()..]);
+}
+
+/// No fix where moving the operands could change what runs: a place
+/// with a call in it, an index a moved operand writes, or a callee a
+/// moved operand reassigns.
+#[test]
+fn a_frozen_place_refusal_has_no_fix_where_the_place_could_move() {
+    for body in [
+        "bump(a[pick()].&mut, { a[0] = 5; 2 }, 0)",
+        "bump(a[i].&mut, { i = 1; a[0] = 5; 2 }, 0)",
+        "g(n.&mut, { n = 5; g = bump; 2 }, 0)",
+    ] {
+        let text = format!(
+            r#"{BUMP}
+static pick = fn() -> usize {{ 0 }};
+static f = fn() -> () {{
+    let mut n: usize = 1;
+    let mut a = [n, 2];
+    let mut i: usize = 0;
+    let mut g = bump;
+    {body};
+}};
+"#
+        );
+        assert_eq!(apply_whole_fix(&text), None, "{body}");
+    }
+}
+
+/// A moved operand may READ a name the place goes through: the DP shape
+/// reads the index, and a member body writes through its `&mut` receiver.
+#[test]
+fn a_frozen_place_refusal_moves_operands_that_read_the_address() {
+    let fixed = operand_fix(&format!(
+        "{BUMP}{}",
+        r#"
+static f = fn::<@a>(c: C.&mut::<@a>) -> usize {
+    let mut a = [1, 2];
+    let i: usize = 1;
+    bump(a[i].&mut, a[i - 1], { a[i] = 5; 2 });
+    c.add({ c.*.v = 3; 2 });
+    a[0]
+};
+"#
+    ));
+    expect_test::expect![[r#"
+
+        static f = fn::<@a>(c: C.&mut::<@a>) -> usize {
+            let mut a = [1, 2];
+            let i: usize = 1;
+            { let arg = a[i - 1]; let arg2 = { a[i] = 5; 2 }; bump(a[i].&mut, arg, arg2) };
+            { let arg = { c.*.v = 3; 2 }; c.add(arg) };
+            a[0]
+        };
+    "#]]
+    .assert_eq(&fixed[BUMP.len()..]);
+}

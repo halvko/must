@@ -222,7 +222,7 @@ impl Analysis {
                     range,
                     severity: Severity::Error,
                     message: diag.message(),
-                    fix: None,
+                    fix: diag.fix(&self.db, item).map(|fix| in_file(file, fix)),
                     related,
                 });
             }
@@ -422,11 +422,18 @@ impl Analysis {
 
     /// The code actions at `range` that fix no diagnostic: rewrites the
     /// user asks for, such as inserting the inferred signature of an item
-    /// whose head `range` is on.
+    /// whose head `range` is on, or moving the arguments of the call
+    /// `range` is in into `let`s.
     pub fn assists(&self, file: SourceFile, range: TextRange) -> Vec<Fix> {
         hir::file_item_ids(&self.db, file)
             .iter()
-            .filter_map(|&item| hir::insert_inferred_signature(&self.db, item, Some(range)))
+            .flat_map(|&item| {
+                [
+                    hir::insert_inferred_signature(&self.db, item, Some(range)),
+                    mir::hoist::hoist_arguments(&self.db, item, range),
+                ]
+            })
+            .flatten()
             .map(|fix| in_file(file, fix))
             .collect()
     }

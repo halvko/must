@@ -12,9 +12,9 @@ use la_arena::{Arena, ArenaMap};
 use rustc_hash::FxHashMap;
 
 use crate::{
-    AggregateKind, BlockData, BlockId, BodyId, Const, ExternFn, LocalData, LocalId, MirBody,
-    MirDiagnostic, MirLowered, Operand, Place, Scope, Statement, StatementKind, Terminator,
-    TerminatorKind, ValueExpr,
+    AggregateKind, BlockData, BlockId, BodyId, Const, DeferredBorrow, ExternFn, LocalData, LocalId,
+    MirBody, MirDiagnostic, MirLowered, Operand, Place, Scope, Statement, StatementKind,
+    Terminator, TerminatorKind, ValueExpr,
 };
 
 /// The backstop trap of a `match` with an arm refused on a broken type:
@@ -140,6 +140,42 @@ struct LowerCtx<'db> {
     /// Bound-directed calls read these; recursion/forwarding copies them
     /// onward.
     dict_locals: Vec<(hir::BoundSlot, Vec<LocalId>)>,
+}
+
+/// A call operand's `.&mut` mint, held back until every operand of the
+/// call has run (G24).
+struct PendingMint {
+    dest: LocalId,
+    value: ValueExpr,
+    origin: ExprId,
+}
+
+/// Where a borrow walk puts its mint: pushed where it is reached, or held
+/// for the caller to push at the call.
+enum MintAt<'a> {
+    Now,
+    Call(&'a mut Option<PendingMint>),
+}
+
+impl MintAt<'_> {
+    /// Only a `.&mut` waits for the call (G24); anything else is minted
+    /// where it is written.
+    fn only_if_mutable(self, mutable: bool) -> Self {
+        if mutable { self } else { MintAt::Now }
+    }
+
+    fn mint(self, b: &mut BodyBuilder, dest: LocalId, value: ValueExpr, origin: ExprId) {
+        match self {
+            MintAt::Now => b.push_assign(dest, value, origin),
+            MintAt::Call(slot) => {
+                *slot = Some(PendingMint {
+                    dest,
+                    value,
+                    origin,
+                })
+            }
+        }
+    }
 }
 
 impl LowerCtx<'_> {
@@ -685,6 +721,7 @@ impl LowerCtx<'_> {
             blocks: b.blocks,
             params: b.params,
             entry: b.entry,
+            deferred_borrows: b.deferred_borrows,
         })
     }
 
@@ -706,18 +743,41 @@ impl LowerCtx<'_> {
     /// `bump(m)` — which is exactly the case the affinity correction is
     /// about.
     fn lower_expr(&mut self, b: &mut BodyBuilder, expr: ExprId) -> Operand {
-        let op = self.lower_expr_traps(b, expr);
+        let op = self.lower_expr_traps(b, expr, MintAt::Now);
+        self.materialize_reborrow(b, expr, op, MintAt::Now)
+    }
+
+    /// The reborrow the checker inserted at `expr` (G14), minted per `at`;
+    /// `op` unchanged when there is none.
+    fn materialize_reborrow(
+        &mut self,
+        b: &mut BodyBuilder,
+        expr: ExprId,
+        op: Operand,
+        at: MintAt<'_>,
+    ) -> Operand {
         let Some(&mutable) = self.infer.reborrows.get(expr) else {
             return op;
         };
         if !self.is_place_expr(expr) {
             return op;
         }
+        let at = at.only_if_mutable(mutable);
         // G14's auto-ref exception, materialized: a safe borrow of `x.*`,
-        // never of `x` itself, and never raw.
-        let local = self.operand_local(b, op, expr);
+        // never of `x` itself, and never raw. A held mint reads its holder
+        // here, in source order, into a place temp the loan pass pins until
+        // the call (M22).
+        let local = match at {
+            MintAt::Now => self.operand_local(b, op, expr),
+            MintAt::Call(_) => {
+                let temp = b.temp(self.ty(expr));
+                b.push_assign(temp, ValueExpr::Use(op), expr);
+                temp
+            }
+        };
         let dest = b.temp(self.ty(expr));
-        b.push_assign(
+        at.mint(
+            b,
             dest,
             ValueExpr::Borrow {
                 mutable,
@@ -745,7 +805,8 @@ impl LowerCtx<'_> {
         }
     }
 
-    fn lower_expr_traps(&mut self, b: &mut BodyBuilder, expr: ExprId) -> Operand {
+    /// `expr` behind its traps. `at` places the mint of a written borrow.
+    fn lower_expr_traps(&mut self, b: &mut BodyBuilder, expr: ExprId, at: MintAt<'_>) -> Operand {
         // Refused before it starts; the expression lowers after the trap,
         // so the CFG keeps it. A body with no errors skips the lookup.
         if !self.entry_traps.is_empty()
@@ -756,7 +817,7 @@ impl LowerCtx<'_> {
         let op = if self.lower_refused(b, expr) {
             Operand::Const(Const::Unit)
         } else {
-            self.lower_expr_inner(b, expr)
+            self.lower_expr_inner(b, expr, at)
         };
         // A value the context can't accept: it was evaluated (the CFG keeps
         // everything), now refuse to let it flow onward.
@@ -766,7 +827,7 @@ impl LowerCtx<'_> {
         op
     }
 
-    fn lower_expr_inner(&mut self, b: &mut BodyBuilder, expr: ExprId) -> Operand {
+    fn lower_expr_inner(&mut self, b: &mut BodyBuilder, expr: ExprId, at: MintAt<'_>) -> Operand {
         let body = self.body;
         match &body.exprs[expr] {
             // Justified by the parse errors of the broken source.
@@ -867,6 +928,7 @@ impl LowerCtx<'_> {
                 }
             }
             ExprData::Call { callee, args, .. } => {
+                let shape = call_operands(body, self.infer, expr);
                 // A construction call `Foo(arg)`. Erasure decision: nominal
                 // types exist only in the static type system — a `Foo` *is*
                 // its underlying record at runtime (`Value::Record`, no
@@ -899,8 +961,7 @@ impl LowerCtx<'_> {
                         }
                         return self.trap(b, expr, messages);
                     }
-                    let mut arg_ops: Vec<Operand> =
-                        args.iter().map(|&arg| self.lower_expr(b, arg)).collect();
+                    let mut arg_ops = self.lower_call_operands(b, shape.operands());
                     // Wrong arity, or an enum type constructed directly
                     // (`EnumCtorIsVariant`): inference seeded a call trap;
                     // the arguments were still evaluated for their
@@ -922,8 +983,7 @@ impl LowerCtx<'_> {
                 ) && let Some(variant) = self.infer.variant_of_expr.get(*callee).cloned()
                     && matches!(self.ty(*callee), Ty::Fn(_))
                 {
-                    let arg_ops: Vec<Operand> =
-                        args.iter().map(|&arg| self.lower_expr(b, arg)).collect();
+                    let arg_ops = self.lower_call_operands(b, shape.operands());
                     // Wrong arity: plain `ArgCountMismatch`, seeded as a
                     // call trap like any broken call.
                     if let Some(messages) = self.call_traps.get(&expr).cloned() {
@@ -939,19 +999,7 @@ impl LowerCtx<'_> {
                 // enclosing body's hidden dictionary parameter — the
                 // erased dictionary-passing lowering.
                 if let Some(bound_call) = self.infer.bound_member_of_expr.get(expr).cloned() {
-                    let receiver = if bound_call.receiver_appended {
-                        match &body.exprs[*callee] {
-                            ExprData::Field { receiver, .. } => Some(*receiver),
-                            _ => None,
-                        }
-                    } else {
-                        None
-                    };
-                    let mut arg_ops: Vec<Operand> =
-                        args.iter().map(|&arg| self.lower_expr(b, arg)).collect();
-                    if let Some(receiver) = receiver {
-                        arg_ops.push(self.lower_expr(b, receiver));
-                    }
+                    let arg_ops = self.lower_call_operands(b, shape.operands());
                     return self.lower_resolved_member_call(
                         b,
                         expr,
@@ -970,76 +1018,42 @@ impl LowerCtx<'_> {
                 // receiver is appended — Self is an ordinary parameter of
                 // the requirement's signature).
                 if let Some(member) = self.infer.qualified_member_of_expr.get(expr).cloned() {
-                    let arg_ops: Vec<Operand> =
-                        args.iter().map(|&arg| self.lower_expr(b, arg)).collect();
+                    let arg_ops = self.lower_call_operands(b, shape.operands());
                     return self.lower_resolved_member_call(b, expr, *callee, arg_ops, |_, _| {
                         Ok(Operand::Const(Const::Item(member)))
                     });
                 }
                 // A dot-call resolved to a BUILTIN member
-                // (`line.next_char(i)`): the user-member lowering below
-                // with the builtin's value as the callee — the receiver is
-                // appended LAST there too, because a builtin member is
-                // spelled to the dot-callable shape like any other (TR01),
-                // so the written arguments evaluate first and there is no
-                // second calling convention here.
+                // (`line.next_char(i)`): a direct call of the builtin's
+                // value, the receiver first, as a builtin member is spelled
+                // to the dot-callable shape (TR01).
                 if let Some(builtin) = self.infer.builtin_member_of_expr.get(expr).copied() {
-                    let receiver = match &body.exprs[*callee] {
-                        ExprData::Field { receiver, .. } => Some(*receiver),
-                        _ => None,
-                    };
-                    if let Some(receiver) = receiver {
-                        let mut arg_ops: Vec<Operand> =
-                            args.iter().map(|&arg| self.lower_expr(b, arg)).collect();
-                        arg_ops.push(self.lower_expr(b, receiver));
-                        let callee_expr = *callee;
-                        return self.lower_resolved_member_call(
-                            b,
-                            expr,
-                            callee_expr,
-                            arg_ops,
-                            |_, _| Ok(Operand::Const(Const::Builtin(builtin))),
-                        );
-                    }
+                    let arg_ops = self.lower_call_operands(b, shape.operands());
+                    return self.lower_resolved_member_call(b, expr, *callee, arg_ops, |_, _| {
+                        Ok(Operand::Const(Const::Builtin(builtin)))
+                    });
                 }
                 // A dot-call resolved to an inherent (or trait-impl)
-                // member (TR01): an ordinary direct call of the statically
-                // known member fn, with the receiver appended as the LAST
-                // argument — the written arguments evaluate FIRST, then
-                // the receiver binds (the sealed reason `self` is last) —
-                // and any dictionary operands of the member's own bounds
-                // after it. The callee field-access expression is never
-                // lowered as a value.
+                // member (TR01): a direct call of the member fn. Receiver
+                // first (its borrow minted at the call, G24); the member's
+                // own dictionary operands follow the written arguments. The
+                // callee field expression is never lowered as a value.
                 if let Some(member) = self.infer.member_of_expr.get(expr).cloned() {
-                    let receiver = match &body.exprs[*callee] {
-                        ExprData::Field { receiver, .. } => Some(*receiver),
-                        _ => None,
-                    };
-                    if let Some(receiver) = receiver {
-                        let mut arg_ops: Vec<Operand> =
-                            args.iter().map(|&arg| self.lower_expr(b, arg)).collect();
-                        arg_ops.push(self.lower_expr(b, receiver));
-                        let callee_expr = *callee;
-                        return self.lower_resolved_member_call(
-                            b,
-                            expr,
-                            callee_expr,
-                            arg_ops,
-                            |this, b| {
-                                Ok(this.member_callee_operand(
-                                    b,
-                                    expr,
-                                    callee_expr,
-                                    &member,
-                                    receiver,
-                                ))
-                            },
-                        );
-                    }
+                    let receiver = self.dot_receiver(*callee);
+                    let arg_ops = self.lower_call_operands(b, shape.operands());
+                    let callee_expr = *callee;
+                    return self.lower_resolved_member_call(
+                        b,
+                        expr,
+                        callee_expr,
+                        arg_ops,
+                        |this, b| {
+                            Ok(this.member_callee_operand(b, expr, callee_expr, &member, receiver))
+                        },
+                    );
                 }
                 let callee_op = self.lower_expr(b, *callee);
-                let mut arg_ops: Vec<Operand> =
-                    args.iter().map(|&arg| self.lower_expr(b, arg)).collect();
+                let mut arg_ops = self.lower_call_operands(b, shape.operands());
                 // A call const-check rejected. Inside a `const fn` body or
                 // a `const` block the code is a const context under every
                 // execution, so the call is replaced by an unconditional
@@ -1494,7 +1508,7 @@ impl LowerCtx<'_> {
             // `const` use's copy, or a `static`'s one allocation) plus the
             // chain's field indices.
             ExprData::AddrOf { place } => {
-                self.lower_addr_of_flavored(b, expr, *place, PtrFlavor::Raw)
+                self.lower_addr_of_flavored(b, expr, *place, PtrFlavor::Raw, MintAt::Now)
             }
             // A SAFE borrow lowers exactly like its raw sibling — same
             // place walk, same addressable marking, same resulting
@@ -1509,6 +1523,7 @@ impl LowerCtx<'_> {
                 expr,
                 *place,
                 PtrFlavor::Borrow { mutable: *mutable },
+                at,
             ),
             // `p.*` — a read through the pointer: a place-based load,
             // `Copy` of the pointer local's place extended with a `Deref`
@@ -3056,7 +3071,9 @@ impl LowerCtx<'_> {
         expr: ExprId,
         place: ExprId,
         flavor: PtrFlavor,
+        at: MintAt<'_>,
     ) -> Operand {
+        let at = at.only_if_mutable(matches!(flavor, PtrFlavor::Borrow { mutable: true }));
         let PlaceChain {
             root,
             kind,
@@ -3088,7 +3105,12 @@ impl LowerCtx<'_> {
                 return Operand::Const(Const::Unit);
             };
             let dest = b.temp(self.ty(expr));
-            b.push_assign(dest, flavor.address_of(Place { local, projection }), expr);
+            at.mint(
+                b,
+                dest,
+                flavor.address_of(Place { local, projection }),
+                expr,
+            );
             return Operand::Copy(dest.into());
         }
         // A broken link in the chain (unknown field, non-record receiver,
@@ -3107,7 +3129,7 @@ impl LowerCtx<'_> {
                 let value = self.lower_expr(b, root);
                 let local = self.alloc_binding_local(b, binding);
                 b.push_assign(local, ValueExpr::Use(value), root);
-                return self.address_of_local(b, flavor, local, &chain, expr);
+                return self.address_of_local(b, flavor, local, &chain, expr, at);
             }
             // Non-place roots were diagnosed (`AddrOfNonPlace`) and
             // trapped by the wrapper; a missing root is a parse error. (A
@@ -3118,7 +3140,7 @@ impl LowerCtx<'_> {
         };
         match self.resolutions.get(root) {
             Some(Resolution::Local(binding)) => match b.local_for_binding.get(binding) {
-                Some(&local) => self.address_of_local(b, flavor, local, &chain, expr),
+                Some(&local) => self.address_of_local(b, flavor, local, &chain, expr, at),
                 // A local of an enclosing function: the same unsupported
                 // capture the read path reports.
                 None => {
@@ -3159,6 +3181,9 @@ impl LowerCtx<'_> {
                         let Some(projection) = self.lower_place_projection(b, &chain, None) else {
                             return Operand::Const(Const::Unit);
                         };
+                        // Only a `.&` reaches here (`.&mut` of a static is a
+                        // value trap), and a `.&` is minted where it is
+                        // written.
                         let dest = b.temp(self.ty(expr));
                         b.push_assign(
                             dest,
@@ -3179,7 +3204,7 @@ impl LowerCtx<'_> {
                         b.locals[copy].read_only = Some(crate::ReadOnly::ConstCopy);
                         b.declare(copy);
                         b.push_assign(copy, ValueExpr::Use(Operand::Const(Const::Item(loc))), root);
-                        self.address_of_local(b, flavor, copy, &chain, expr)
+                        self.address_of_local(b, flavor, copy, &chain, expr, at)
                     }
                 }
             }
@@ -3209,14 +3234,82 @@ impl LowerCtx<'_> {
         local: LocalId,
         chain: &[ExprId],
         expr: ExprId,
+        at: MintAt<'_>,
     ) -> Operand {
         b.locals[local].addressable = true;
         let Some(projection) = self.lower_place_projection(b, chain, None) else {
             return Operand::Const(Const::Unit);
         };
         let dest = b.temp(self.ty(expr));
-        b.push_assign(dest, flavor.address_of(Place { local, projection }), expr);
+        at.mint(
+            b,
+            dest,
+            flavor.address_of(Place { local, projection }),
+            expr,
+        );
         Operand::Copy(dest.into())
+    }
+
+    /// Lower a call's operands left to right (G24), holding each `.&mut`
+    /// operand's mint (written, or a reborrow the checker inserted) until
+    /// all of them have run, so `v.&mut.push(v.len())` and
+    /// `push(v.&mut, v.len())` read `v` before the `&mut` exists. Only the
+    /// mint waits: the place's parts (its root pointer, index values) are
+    /// evaluated where they are written. Every other borrow is minted
+    /// where it is written.
+    fn lower_call_operands(
+        &mut self,
+        b: &mut BodyBuilder,
+        operands: impl IntoIterator<Item = ExprId>,
+    ) -> Vec<Operand> {
+        let mut mints = Vec::new();
+        let mut ops = Vec::new();
+        for operand in operands {
+            let mut pending = None;
+            ops.push(self.lower_call_operand(b, operand, &mut pending));
+            if let Some(mint) = pending {
+                mints.push((b.point(), mint));
+            }
+        }
+
+        let call = b.point();
+        for (
+            placed,
+            PendingMint {
+                dest,
+                value,
+                origin,
+            },
+        ) in mints
+        {
+            b.deferred_borrows.push(DeferredBorrow {
+                placed,
+                call,
+                minted: b.point(),
+            });
+            b.push_assign(dest, value, origin);
+        }
+        ops
+    }
+
+    /// One call operand, its `.&mut` mint (if any) left in `pending`.
+    fn lower_call_operand(
+        &mut self,
+        b: &mut BodyBuilder,
+        operand: ExprId,
+        pending: &mut Option<PendingMint>,
+    ) -> Operand {
+        let op = self.lower_expr_traps(b, operand, MintAt::Call(pending));
+        self.materialize_reborrow(b, operand, op, MintAt::Call(pending))
+    }
+
+    /// The receiver of a dot-call's field-access callee. Inference records
+    /// a dot-call resolution only for that callee shape.
+    fn dot_receiver(&self, callee: ExprId) -> ExprId {
+        match &self.body.exprs[callee] {
+            ExprData::Field { receiver, .. } => *receiver,
+            _ => unreachable!("a dot-call resolution is recorded only on a field-access callee"),
+        }
     }
 
     /// When `expr` is a mention or a borrow with a value trap, lower its
@@ -3437,6 +3530,7 @@ impl LowerCtx<'_> {
             blocks: b.blocks,
             params: b.params,
             entry: b.entry,
+            deferred_borrows: b.deferred_borrows,
         })
     }
 
@@ -3913,6 +4007,8 @@ struct BodyBuilder {
     scopes: Vec<(Scope, Vec<LocalId>)>,
     /// Origin for the placeholder terminators of fresh blocks.
     fallback_origin: ExprId,
+    /// See [`MirBody::deferred_borrows`].
+    deferred_borrows: Vec<DeferredBorrow>,
 }
 
 /// Every parameter pattern of `body`'s `fn` literals, nested ones included,
@@ -4003,7 +4099,13 @@ impl BodyBuilder {
             body_expr: origin,
             scopes: Vec::new(),
             fallback_origin: origin,
+            deferred_borrows: Vec::new(),
         }
+    }
+
+    /// Where the next statement of the current block goes.
+    fn point(&self) -> (BlockId, usize) {
+        (self.current, self.blocks[self.current].statements.len())
     }
 
     /// Register a local with the innermost open storage scope. With none
@@ -4135,4 +4237,52 @@ fn push_trap<K: std::hash::Hash + Eq>(
     message: String,
 ) {
     traps.entry(site).or_default().push(message);
+}
+
+/// A call's operands in the order lowering evaluates them (G24): the
+/// receiver first when the call resolved to a dot-callable member, then
+/// the written arguments. `callee` is the callee expression when it is
+/// evaluated as a value before them; a member call evaluates none.
+pub(crate) struct CallShape<'a> {
+    pub callee: Option<ExprId>,
+    receiver: Option<ExprId>,
+    args: &'a [ExprId],
+}
+
+impl CallShape<'_> {
+    pub fn operands(&self) -> impl Iterator<Item = ExprId> + '_ {
+        self.receiver.into_iter().chain(self.args.iter().copied())
+    }
+}
+
+/// The [`CallShape`] of `call`, an [`ExprData::Call`]: lowering's own
+/// rule, so a quick fix that reorders operands sees the order that runs.
+pub(crate) fn call_operands<'a>(
+    body: &'a Body,
+    infer: &InferenceResult,
+    call: ExprId,
+) -> CallShape<'a> {
+    let ExprData::Call { callee, args, .. } = &body.exprs[call] else {
+        unreachable!("`call_operands` is asked only about calls");
+    };
+    let receiver = || match &body.exprs[*callee] {
+        ExprData::Field { receiver, .. } => *receiver,
+        _ => unreachable!("a dot-call resolution is recorded only on a field-access callee"),
+    };
+    let (callee, receiver) = if let Some(bound) = infer.bound_member_of_expr.get(call) {
+        (None, bound.dot_form.then(receiver))
+    } else if infer.qualified_member_of_expr.get(call).is_some() {
+        (None, None)
+    } else if infer.builtin_member_of_expr.get(call).is_some()
+        || infer.member_of_expr.get(call).is_some()
+    {
+        (None, Some(receiver()))
+    } else {
+        (Some(*callee), None)
+    };
+    CallShape {
+        callee,
+        receiver,
+        args,
+    }
 }

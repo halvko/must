@@ -11,7 +11,7 @@ fn dot_call_runs_as_a_direct_call() {
 type Counter = struct { n: usize } with {
     impl Self {
         get = fn(c: Self) -> usize { c.n };
-        bump = fn(by: usize, c: Self) -> Self { Counter(struct { n = c.n + by }) };
+        bump = fn(c: Self, by: usize) -> Self { Counter(struct { n = c.n + by }) };
     }
 };
 "#,
@@ -22,19 +22,18 @@ type Counter = struct { n: usize } with {
     );
 }
 
-// THE TR01 evaluation-order pin: `recv.name(a)` desugars to `name(a, recv)`,
-// and arguments evaluate left to right — so the ARGUMENT runs BEFORE the
-// receiver expression binds its value. `bump` mutates the cell through a
-// raw pointer while the receiver expression reads through the same
-// pointer: argument-first order sees the bumped value (99), receiver-first
-// would have seen 1. This order is WHY self is the last parameter.
+// THE TR01/G24 evaluation-order pin: `recv.name(a)` desugars to
+// `name(recv, a)`, and operands evaluate left to right — so a by-value
+// receiver is READ before the argument runs. `bump` mutates the cell
+// through a raw pointer the receiver expression reads through: the receiver
+// sees the old value (1), not the bumped one (99).
 #[test]
-fn dot_call_arguments_evaluate_before_the_receiver_binds() {
+fn dot_call_receiver_evaluates_before_the_arguments() {
     check_run(
         r#"
 type Cell = struct { v: usize } with {
     impl Self {
-        plus = fn(extra: usize, c: Self) -> usize { c.v + extra };
+        plus = fn(c: Self, extra: usize) -> usize { c.v + extra };
     }
 };
 static bump = fn(p: Cell.&raw) -> usize {
@@ -49,7 +48,7 @@ static main = fn() -> usize {
 "#,
         "main()",
         expect![[r#"
-            => 99
+            => 1
         "#]],
     );
 }
@@ -207,21 +206,21 @@ fn trait_dispatch_through_generic_fn() {
     check_run(
         r#"
 trait Write = requires {
-    push: fn(str, Self) -> Self;
+    push: fn(Self, str) -> Self;
 };
 trait Display = requires {
-    fmt: fn::<W: Write>(W, Self) -> W;
+    fmt: fn::<W: Write>(Self, W) -> W;
 } with {
     impl str {
-        fmt = fn::<W: Write>(w: W, x: str) -> W { w.push(x) };
+        fmt = fn::<W: Write>(x: str, w: W) -> W { w.push(x) };
     }
     impl usize {
-        fmt = fn::<W: Write>(w: W, x: usize) -> W { w.push("num") };
+        fmt = fn::<W: Write>(x: usize, w: W) -> W { w.push("num") };
     }
 };
 type Sink = struct { pushes: usize } with {
     impl Write {
-        push = fn(s: str, w: Self) -> Self {
+        push = fn(w: Self, s: str) -> Self {
             print(s);
             Sink(struct { pushes = w.pushes + 1 })
         };
@@ -229,10 +228,10 @@ type Sink = struct { pushes: usize } with {
 };
 type Point = struct { x: usize, y: usize } with {
     impl Display {
-        fmt = fn::<W: Write>(w: W, p: Self) -> W {
-            let w = Display::fmt(w, p.x);
+        fmt = fn::<W: Write>(p: Self, w: W) -> W {
+            let w = Display::fmt(p.x, w);
             let w = w.push(",");
-            Display::fmt(w, p.y)
+            Display::fmt(p.y, w)
         };
     }
 };
@@ -260,15 +259,15 @@ static main = fn() -> usize {
 fn trait_dispatch_through_requirements_with_bare_param_types() {
     check_run(
         r#"
-trait Write = requires { push: fn(str, Self) -> Self; };
-trait Display = requires { fmt: fn::<W: Write>(W, Self) -> W; } with {
+trait Write = requires { push: fn(Self, str) -> Self; };
+trait Display = requires { fmt: fn::<W: Write>(Self, W) -> W; } with {
     impl usize {
-        fmt = fn::<W: Write>(w: W, x: usize) -> W { w.push("num") };
+        fmt = fn::<W: Write>(x: usize, w: W) -> W { w.push("num") };
     }
 };
 type Sink = struct { pushes: usize } with {
     impl Write {
-        push = fn(s: str, w: Self) -> Self {
+        push = fn(w: Self, s: str) -> Self {
             print(s);
             Sink(struct { pushes = w.pushes + 1 })
         };
@@ -280,7 +279,7 @@ static show = fn::<T: Display>(x: T) -> usize {
 };
 static main = fn() -> usize {
     let n: usize = 2;
-    show::<usize>(7) + Display::fmt(Sink(struct { pushes = 1 }), n).pushes
+    show::<usize>(7) + Display::fmt(n, Sink(struct { pushes = 1 })).pushes
 };
 "#,
         "main()",
@@ -297,10 +296,10 @@ fn dictionary_forwarding_through_recursion() {
     // from an impl member (forwarding the member's binder dictionary).
     check_run(
         r#"
-trait Write = requires { push: fn(str, Self) -> Self; };
-trait Display = requires { fmt: fn::<W: Write>(W, Self) -> W; } with {
+trait Write = requires { push: fn(Self, str) -> Self; };
+trait Display = requires { fmt: fn::<W: Write>(Self, W) -> W; } with {
     impl usize {
-        fmt = fn::<W: Write>(w: W, x: usize) -> W { fmt_usize(w, x) };
+        fmt = fn::<W: Write>(x: usize, w: W) -> W { fmt_usize(w, x) };
     }
 };
 static digit = fn(d: usize) -> str {
@@ -317,7 +316,7 @@ static fmt_usize = fn::<W: Write>(w: W, n: usize) -> W {
 };
 type Out = struct { c: usize } with {
     impl Write {
-        push = fn(s: str, w: Self) -> Self { print(s); Out(struct { c = w.c + 1 }) };
+        push = fn(w: Self, s: str) -> Self { print(s); Out(struct { c = w.c + 1 }) };
     }
 };
 static main = fn() -> usize {
@@ -441,7 +440,7 @@ type Option = enum::<T> { Some(T), None } with {
         unwrap = const fn(s: Self) -> T {
             match s { ::Some(t) => t, ::None => panic("none") }
         }
-        flat_map = fn::<U>(f: fn(T) -> Option::<U>, s: Self) -> Option::<U> {
+        flat_map = fn::<U>(s: Self, f: fn(T) -> Option::<U>) -> Option::<U> {
             match s {
                 ::Some(v) => { f(v) }
                 ::None => { Option::None }
@@ -454,7 +453,7 @@ static label = fn(n: usize) -> Option::<str> { Option::Some("hit") };
 static main = fn() -> usize {
     let inferred = Option::Some(3).flat_map(twice).unwrap();
     let dotted = Option::Some(4).flat_map::<usize>(twice).unwrap();
-    let pathed = Option::unwrap(Option::flat_map::<usize>(twice, Option::Some(5)));
+    let pathed = Option::unwrap(Option::flat_map::<usize>(Option::Some(5), twice));
     // A SECOND instantiation of the same member, at a different `U`: the
     // member's own binder varies per call, which is the whole point.
     print(Option::Some(1).flat_map(label).unwrap());
