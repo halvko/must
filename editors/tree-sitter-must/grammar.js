@@ -634,7 +634,7 @@ module.exports = grammar({
       ...[
         [PREC.compare, choice('==', '!=', '<', '>', '<=', '>=')],
         [PREC.additive, choice('+', '-')],
-        [PREC.multiplicative, choice('*', '/')],
+        [PREC.multiplicative, choice('*', '/', '%')],
       ].map(([precedence, operator]) => prec.left(precedence, seq(
         field('left', $._expr),
         field('operator', operator),

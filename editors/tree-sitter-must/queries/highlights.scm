@@ -30,7 +30,7 @@
 
 ; `<` and `>` are operators in a generic list too: the semantic layer
 ; classifies the token, not its role.
-["+" "-" "*" "/" "==" "!=" "<" ">" "<=" ">=" "=" "&" "->" "=>"] @operator
+["+" "-" "*" "/" "%" "==" "!=" "<" ">" "<=" ">=" "=" "&" "->" "=>"] @operator
 
 ["(" ")" "{" "}" "[" "]"] @punctuation.bracket
 ["," ";" ":" "::" "." "..."] @punctuation.delimiter

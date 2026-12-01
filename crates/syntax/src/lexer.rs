@@ -149,6 +149,7 @@ fn next_token(rest: &str, inner: &mut Vec<InnerError>) -> (SyntaxKind, usize, Op
         '-' => (MINUS, 1, None),
         '*' => (STAR, 1, None),
         '/' => (SLASH, 1, None),
+        '%' => (PERCENT, 1, None),
         '&' => (AMP, 1, None),
         '!' => (BANG, 1, None),
         c => (

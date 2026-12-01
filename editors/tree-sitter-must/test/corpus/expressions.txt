@@ -97,6 +97,29 @@ static v = -a.b + c * d == e;
         (identifier)))))
 
 ==================
+Remainder binds like multiplication
+==================
+
+static v = a + b % c * d;
+
+---
+
+(source_file
+  (static_item
+    (identifier)
+    (bin_expr
+      (path_expr
+        (identifier))
+      (bin_expr
+        (bin_expr
+          (path_expr
+            (identifier))
+          (path_expr
+            (identifier)))
+        (path_expr
+          (identifier))))))
+
+==================
 Greedy continuation after a block
 ==================
 

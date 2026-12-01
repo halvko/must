@@ -178,7 +178,7 @@ static chain = fn (mut c: Cell, mut i: isize) -> isize {
         let u = p.*.n.&raw.*;
     }
     let arr = [[1, 2], [3, 4]];
-    let v: isize = -arr[0][1] - -i * (2 / 1);
+    let v: isize = -arr[0][1] - -i * (2 / 1) % 3;
     if v <= 0 { v } else if v >= 9 { 9 } else { 0 }
 };
 "#,

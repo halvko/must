@@ -60,14 +60,16 @@ fn panic_in_const_is_an_error() {
 }
 
 #[test]
-fn division_by_zero_and_overflow_are_runtime_errors() {
+fn zero_divisors_and_overflow_are_runtime_errors() {
     check_const(
         r#"
 static div: usize = 1 / 0;
+static rem: usize = 1 % 0;
 static sub: usize = 0 - 1;
 "#,
         expect![[r#"
             div = error[Runtime]: attempt to divide by zero
+            rem = error[Runtime]: attempt to calculate the remainder with a divisor of zero
             sub = error[Runtime]: arithmetic overflow: `0 - 1` does not fit in `usize`
         "#]],
     );

@@ -8,6 +8,9 @@
   mixed-width arithmetic.
 - **T02** Overflow traps everywhere, runtime included. One semantics, no debug/release split,
   so a program's meaning never depends on its build profile. Wrapping is spelled explicitly.
+  `/` and `%` truncate toward zero, so `-7 % 2 == -1` and, wherever `a / b` does not trap,
+  `a == a / b * b + a % b`. A zero divisor traps for both. `MIN % -1` is `0`: the result fits,
+  so it does not trap.
 - **T09** `==`/`!=` are builtin in v1 and permitted on any type; the checker only requires the
   operands to agree. Structurally defined for records (over canonically sorted fields),
   arrays, tuples, variants, raw pointers and function values.
@@ -257,6 +260,8 @@
 
 - **Wrap on overflow**, and **a debug/release split** — the latter makes a program's meaning
   depend on its build profile. **T02**
+- **Floored or Euclidean `%`** — `%` pairs with the truncating `/`; a non-negative remainder
+  would be a separate, named operation (TODO: halvko/must#302). **T02**
 - **Literal defaulting to a fallback integer type** — a literal's type is always something
   someone wrote or inference proved. **Literal suffixes** — not now. **T01**
 - **Implicit copies with copy-on-write or refcounting** — refcount traffic plus hidden

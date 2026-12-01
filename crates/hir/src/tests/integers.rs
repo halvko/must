@@ -125,6 +125,21 @@ fn typed_operand_pins_the_other_side() {
 }
 
 #[test]
+fn typed_operand_pins_the_other_side_of_a_remainder() {
+    check_infer(
+        r#"static f = fn (n: u32) -> u32 { n % 3 };"#,
+        expect![[r#"
+            11..39 'fn (n: u32) -> u3...': fn(u32) -> u32
+            15..16 'n': u32
+            30..39 '{ n % 3 }': u32
+            32..33 'n': u32
+            32..37 'n % 3': u32
+            36..37 '3': u32
+        "#]],
+    );
+}
+
+#[test]
 fn number_variables_merge_then_a_late_use_pins_the_whole_chain() {
     // `1`, `2` and the intermediates share one NUMBER variable; the final
     // `i64` annotation is the one defining use — it pins them all.
@@ -245,6 +260,16 @@ fn mixed_integer_types_are_an_ordinary_mismatch() {
         "static f = fn (a: u8, b: u32) -> u8 { a + b };",
         expect![[r#"
             42..43: type mismatch: expected `u8`, found `u32` (`+` requires `u8` operands at 40..41)
+        "#]],
+    );
+}
+
+#[test]
+fn mixed_integer_types_in_a_remainder_are_an_ordinary_mismatch() {
+    check_diagnostics(
+        "static f = fn (a: u8, b: u32) -> u8 { a % b };",
+        expect![[r#"
+            42..43: type mismatch: expected `u8`, found `u32` (`%` requires `u8` operands at 40..41)
         "#]],
     );
 }

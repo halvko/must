@@ -17,7 +17,7 @@
 ["static" "const" "type" "struct" "enum" "trait" "let"] @keyword
 ["mut" "pub" "raw" "unsafe" "extern"] @keyword
 ["as" "use" "with" "only" "impl" "for" "requires"] @keyword
-["+" "-" "*" "/" "==" "!=" "<" ">" "<=" ">=" "=" "&" "->" "=>"] @operator
+["+" "-" "*" "/" "%" "==" "!=" "<" ">" "<=" ">=" "=" "&" "->" "=>"] @operator
 ["(" ")" "{" "}" "[" "]"] @punctuation.bracket
 ["," ";" ":" "::" "." "..."] @punctuation.delimiter
 (rest_pat) @punctuation.delimiter

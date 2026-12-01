@@ -197,11 +197,66 @@ fn item_missing_name_and_body() {
 }
 
 #[test]
+fn remainder_missing_its_right_operand() {
+    check(
+        "static f = fn (a: u8) -> u8 { a % };",
+        expect![[r#"
+            SOURCE_FILE@0..36
+              STATIC_ITEM@0..36
+                ITEM_HEAD@0..6
+                  STATIC_KW@0..6 "static"
+                WHITESPACE@6..7 " "
+                NAME@7..8
+                  IDENT@7..8 "f"
+                WHITESPACE@8..9 " "
+                EQ@9..10 "="
+                WHITESPACE@10..11 " "
+                FN_LITERAL@11..35
+                  FN_KW@11..13 "fn"
+                  WHITESPACE@13..14 " "
+                  PARAM_LIST@14..21
+                    L_PAREN@14..15 "("
+                    PARAM@15..20
+                      BIND_PAT@15..16
+                        NAME@15..16
+                          IDENT@15..16 "a"
+                      COLON@16..17 ":"
+                      WHITESPACE@17..18 " "
+                      PATH_TYPE@18..20
+                        NAME_REF@18..20
+                          IDENT@18..20 "u8"
+                    R_PAREN@20..21 ")"
+                  WHITESPACE@21..22 " "
+                  RET_TYPE@22..27
+                    THIN_ARROW@22..24 "->"
+                    WHITESPACE@24..25 " "
+                    PATH_TYPE@25..27
+                      NAME_REF@25..27
+                        IDENT@25..27 "u8"
+                  WHITESPACE@27..28 " "
+                  BLOCK_EXPR@28..35
+                    L_BRACE@28..29 "{"
+                    WHITESPACE@29..30 " "
+                    BIN_EXPR@30..33
+                      PATH_EXPR@30..31
+                        NAME_REF@30..31
+                          IDENT@30..31 "a"
+                      WHITESPACE@31..32 " "
+                      PERCENT@32..33 "%"
+                    WHITESPACE@33..34 " "
+                    R_BRACE@34..35 "}"
+                SEMICOLON@35..36 ";"
+            error 34..35: expected an expression
+        "#]],
+    );
+}
+
+#[test]
 fn junk_between_items() {
     check(
         r#"
 static a = fn {};
-@ % what
+@ $ what
 static b = fn {};
 "#,
         expect![[r#"
@@ -228,7 +283,7 @@ static b = fn {};
                 ERROR_TOKEN@19..20 "@"
               WHITESPACE@20..21 " "
               ERROR@21..22
-                ERROR_TOKEN@21..22 "%"
+                ERROR_TOKEN@21..22 "$"
               WHITESPACE@22..23 " "
               ERROR@23..27
                 IDENT@23..27 "what"
@@ -251,7 +306,7 @@ static b = fn {};
                 SEMICOLON@44..45 ";"
               WHITESPACE@45..46 "\n"
             error 19..20: expected a region name after `@` (`@a`, or `@_` to infer one)
-            error 21..22: unexpected character `%`
+            error 21..22: unexpected character `$`
             error 23..27: expected an item (`static`, `const`, `type`, `trait`, `extern`, `unsafe` or `use`)
         "#]],
     );

@@ -625,6 +625,14 @@ impl FuncBody {
         self.op(0x80);
     }
 
+    pub fn i64_rem_s(&mut self) {
+        self.op(0x81);
+    }
+
+    pub fn i64_rem_u(&mut self) {
+        self.op(0x82);
+    }
+
     pub fn i64_and(&mut self) {
         self.op(0x83);
     }

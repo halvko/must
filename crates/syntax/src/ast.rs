@@ -1164,6 +1164,8 @@ pub enum BinOp {
     Sub,
     Mul,
     Div,
+    /// `%`: remainder truncated toward zero, so `a == a / b * b + a % b`.
+    Rem,
     Eq,
     Ne,
     Lt,
@@ -1183,29 +1185,30 @@ impl BinExpr {
         self.syntax
             .children_with_tokens()
             .filter_map(|it| it.into_token())
-            .find(|it| {
-                matches!(
-                    it.kind(),
-                    PLUS | MINUS | STAR | SLASH | EQ2 | NEQ | L_ANGLE | LTEQ | R_ANGLE | GTEQ
-                )
-            })
+            .find(|it| bin_op(it.kind()).is_some())
     }
     pub fn op(&self) -> Option<BinOp> {
-        let op = match self.op_token()?.kind() {
-            PLUS => BinOp::Add,
-            MINUS => BinOp::Sub,
-            STAR => BinOp::Mul,
-            SLASH => BinOp::Div,
-            EQ2 => BinOp::Eq,
-            NEQ => BinOp::Ne,
-            L_ANGLE => BinOp::Lt,
-            LTEQ => BinOp::Le,
-            R_ANGLE => BinOp::Gt,
-            GTEQ => BinOp::Ge,
-            _ => return None,
-        };
-        Some(op)
+        bin_op(self.op_token()?.kind())
     }
+}
+
+/// The binary operator a token spells, if it spells one.
+fn bin_op(kind: SyntaxKind) -> Option<BinOp> {
+    let op = match kind {
+        PLUS => BinOp::Add,
+        MINUS => BinOp::Sub,
+        STAR => BinOp::Mul,
+        SLASH => BinOp::Div,
+        PERCENT => BinOp::Rem,
+        EQ2 => BinOp::Eq,
+        NEQ => BinOp::Ne,
+        L_ANGLE => BinOp::Lt,
+        LTEQ => BinOp::Le,
+        R_ANGLE => BinOp::Gt,
+        GTEQ => BinOp::Ge,
+        _ => return None,
+    };
+    Some(op)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

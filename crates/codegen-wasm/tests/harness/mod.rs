@@ -402,17 +402,37 @@ pub fn check(source: &str, entry: &str) {
 /// [`check`] for every expression in `entries` against one program,
 /// sharing one database (see [`prepare_many`]). Each entry is run and
 /// compared on its own; the first that disagrees fails the test, named.
-pub fn check_many(source: &str, entries: &[&str]) {
+/// Returns each entry's agreed outcome.
+pub fn check_many(source: &str, entries: &[&str]) -> Vec<Outcome> {
     on_budget(|| {
         let db = RootDatabase::default();
-        for (loc, entry) in prepare_many(&db, source, entries).iter().zip(entries) {
-            println!("checking `{entry}`");
-            compare(&db, loc);
-        }
+        prepare_many(&db, source, entries)
+            .iter()
+            .zip(entries)
+            .map(|(loc, entry)| {
+                println!("checking `{entry}`");
+                compare(&db, loc)
+            })
+            .collect()
     })
 }
 
-fn compare(db: &RootDatabase, loc: &hir::ItemLoc) {
+/// [`check_many`] that also pins each entry's result: the value as the
+/// interpreter renders it, or `trap: <message>`.
+pub fn check_results(source: &str, cases: &[(&str, &str)]) {
+    let entries: Vec<&str> = cases.iter().map(|(entry, _)| *entry).collect();
+    for (outcome, (entry, expected)) in check_many(source, &entries).into_iter().zip(cases) {
+        let result = match outcome {
+            Outcome::Value(Some(value)) => value,
+            Outcome::Value(None) => "()".to_owned(),
+            Outcome::Trap(message) => format!("trap: {message}"),
+        };
+        assert_eq!(&result, expected, "`{entry}` gave the wrong result");
+    }
+}
+
+/// Runs `loc` on both sides, insists they agree, and returns the outcome.
+fn compare(db: &RootDatabase, loc: &hir::ItemLoc) -> Outcome {
     let (interpreted, reference) = interpret(db, loc);
     let artifact = match codegen_wasm::compile(db, loc) {
         Ok(artifact) => artifact,
@@ -459,6 +479,7 @@ fn compare(db: &RootDatabase, loc: &hir::ItemLoc) {
         }
         (a, b) => panic!("termination differs\n  interpreter: {a:?}\n  wasm:        {b:?}"),
     }
+    interpreted.outcome
 }
 
 /// Cross-check a trap's `detail` against the interpreter's message.

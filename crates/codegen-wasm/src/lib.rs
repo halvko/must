@@ -176,6 +176,7 @@ pub enum TrapKey {
         symbol: &'static str,
     },
     DivideByZero,
+    RemainderByZero,
     /// A constant index the checker already reported.
     IndexConstant {
         len: u32,
@@ -205,7 +206,13 @@ impl TrapKey {
             ),
             TrapKey::DivideByZero => (
                 TrapKind::DivideByZero,
-                "attempt to divide by zero".to_owned(),
+                hir::diag::DIVIDE_BY_ZERO.to_owned(),
+                true,
+                String::new(),
+            ),
+            TrapKey::RemainderByZero => (
+                TrapKind::DivideByZero,
+                hir::diag::REMAINDER_BY_ZERO.to_owned(),
                 true,
                 String::new(),
             ),
