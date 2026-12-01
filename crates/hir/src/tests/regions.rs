@@ -234,3 +234,66 @@ fn no_context_shape_launders_a_region_obligation() {
     // The member-call shape incurs an escape, which `mir::loans` refuses
     // (`a_member_call_cannot_launder_an_escape`).
 }
+
+// ---- a borrow reached through another borrow (#281) -------------------
+
+#[test]
+fn a_mut_read_out_through_a_shorter_mut_is_refused() {
+    // `m.*` reborrows the inner `.&mut` through `m`, so it is good only
+    // while `@b` is: returning it at `@a` needs `@b: @a`. The implicit
+    // read, the degraded read, a field, an element and the written
+    // `.&mut` all take the same rule.
+    for src in [
+        "static f = fn::<@a, @b>(m: usize.&mut::<@a>.&mut::<@b>) -> usize.&mut::<@a> { m.* };",
+        "static f = fn::<@a, @b>(m: usize.&mut::<@a>.&mut::<@b>) -> usize.&::<@a> { m.* };",
+        "static f = fn::<@a, @b>(p: struct { r: usize.&mut::<@a> }.&mut::<@b>) -> usize.&mut::<@a> { p.*.r };",
+        "static f = fn::<@a, @b>(m: [usize.&mut::<@a>; 2].&mut::<@b>) -> usize.&mut::<@a> { m.*[0] };",
+        "static f = fn::<@a, @b>(m: usize.&mut::<@a>.&mut::<@b>) -> usize.&mut::<@a> { m.*.*.&mut };",
+        "static f = fn::<@a, @b>(m: usize.&mut::<@a>.&mut::<@b>) -> usize.&mut::<@a> { if true { m.* } else { m.* } };",
+        "static f = fn::<@a, @b>(m: usize.&mut::<@a>.&mut::<@b>) -> usize.&mut::<@a> { let n = m; n.* };",
+    ] {
+        let diagnostics = render_diagnostics(src);
+        assert!(
+            diagnostics.contains(
+                "reaching this borrow through an outer borrow needs `@b` to outlive `@a`"
+            ),
+            "{src}\n{diagnostics}"
+        );
+    }
+}
+
+#[test]
+fn the_walk_continues_past_a_mut_and_stops_at_a_shared_borrow() {
+    // Two `.&mut` layers: the outermost bounds the result too.
+    check_diagnostics(
+        "static f = fn::<@a, @b: @a, @c>(m: usize.&mut::<@a>.&mut::<@b>.&mut::<@c>) -> usize.&mut::<@a> { m.*.* };",
+        expect![[r#"
+            97..102: reaching this borrow through an outer borrow needs `@c` to outlive `@a`, which this signature does not declare; add `@c: @a` to the binder
+        "#]],
+    );
+    // A `.&` on the way bounds the result and ends the walk: the borrow
+    // under it can be copied out for its whole region, so `@c` above it
+    // is not a bound.
+    check_diagnostics(
+        "static f = fn::<@b, @a: @b, @c>(m: usize.&mut::<@a>.&::<@b>.&mut::<@c>) -> usize.&::<@b> { m.*.* };",
+        expect![""],
+    );
+    check_diagnostics(
+        "static f = fn::<@a, @b, @c>(m: usize.&mut::<@a>.&::<@b>.&mut::<@c>) -> usize.&::<@a> { m.*.* };",
+        expect![[r#"
+            87..92: reaching this borrow through an outer borrow needs `@b` to outlive `@a`, which this signature does not declare; add `@b: @a` to the binder
+        "#]],
+    );
+}
+
+#[test]
+fn declaring_the_outer_bound_or_reading_a_shared_borrow_checks_clean() {
+    check_diagnostics(
+        r#"
+static f = fn::<@a, @b: @a>(m: usize.&mut::<@a>.&mut::<@b>) -> usize.&mut::<@a> { m.* };
+static g = fn::<@b, @a: @b>(m: usize.&mut::<@a>.&mut::<@b>) -> usize.&mut::<@b> { m.*.*.&mut };
+static h = fn::<@a, @b>(m: usize.&::<@a>.&mut::<@b>) -> usize.&::<@a> { m.* };
+"#,
+        expect![""],
+    );
+}

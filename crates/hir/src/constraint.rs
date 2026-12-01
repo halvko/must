@@ -209,7 +209,7 @@ pub(crate) struct Constraints {
     /// the outside the two are indistinguishable, and reading the source
     /// makes a reborrow of a parameter come out at the parameter's own
     /// universal — a loan with no body-local extent at all.
-    reborrow_targets: Vec<(ExprId, Region)>,
+    reborrow_targets: Vec<ReborrowTarget>,
     /// How many speculative snapshots are currently open.
     ///
     /// Region obligations are a plain `Vec` with no rollback of their own,
@@ -247,6 +247,15 @@ pub(crate) struct Constraints {
     /// The variables [`Self::leave_errors_unbound`] left unbound because
     /// they met an error.
     left_unbound: Vec<TyVar>,
+}
+
+/// An inserted reborrow: where, the child's region, and whether it reads
+/// a `.&mut` (only that is bounded by the borrows it was reached through;
+/// a `.&` is copied out).
+pub(crate) struct ReborrowTarget {
+    pub(crate) origin: ExprId,
+    pub(crate) region: Region,
+    pub(crate) source_mutable: bool,
 }
 
 /// One outlives obligation collected from a body: `sup` must outlive `sub`,
@@ -301,6 +310,10 @@ pub enum RegionConstraintReason {
     /// longer), named apart only so the message can point at the match
     /// rather than at a borrow the user never wrote.
     Projection,
+    /// A borrow read out through other borrows (`m.*` out of
+    /// `T.&mut::<@a>.&mut::<@b>`) is good only while each of them is: `@b`
+    /// must outlive it, not just `@a` (M07).
+    ThroughBorrow,
 }
 
 impl Constraints {
@@ -376,7 +389,7 @@ impl Constraints {
         std::mem::take(&mut self.reborrows)
     }
 
-    pub(crate) fn take_reborrow_targets(&mut self) -> Vec<(ExprId, Region)> {
+    pub(crate) fn take_reborrow_targets(&mut self) -> Vec<ReborrowTarget> {
         std::mem::take(&mut self.reborrow_targets)
     }
 
@@ -693,7 +706,11 @@ impl Constraints {
         self.reborrows.insert(origin, m_tgt);
         // And the child node's region, for loan liveness — see
         // `Constraints::reborrow_targets`.
-        self.reborrow_targets.push((origin, r_tgt));
+        self.reborrow_targets.push(ReborrowTarget {
+            origin,
+            region: r_tgt,
+            source_mutable: m_src,
+        });
         true
     }
 

@@ -2432,17 +2432,55 @@ fn mut_reborrow_refused<'db>(db: &'db dyn Db, item: ItemId<'db>, place: ExprId) 
 /// [`InferCtx::shared_step_governing`]'s walk, reading each deref's
 /// receiver type through `ty_of`.
 fn shared_step(body: &Body, place: ExprId, ty_of: &mut dyn FnMut(ExprId) -> Ty) -> Option<Ty> {
-    match body.place_root(place).1 {
-        PlaceRoot::Deref { receiver } => match ty_of(receiver) {
-            Ty::RawPtr { .. } => None,
-            Ty::Borrow { mutable: true, .. } => shared_step(body, receiver, ty_of),
-            shared @ Ty::Borrow { .. } => Some(shared),
-            // An unknown or broken receiver: the read already
-            // carries its own diagnostic.
-            _ => None,
-        },
-        _ => None,
+    let last = place_borrows(body, place, ty_of).pop()?;
+    (!last.mutable).then_some(last.ty)
+}
+
+/// One borrow a place is reached through: its type, flavor and region.
+struct BorrowStep {
+    ty: Ty,
+    mutable: bool,
+    region: Region,
+}
+
+/// A written `.&`/`.&mut` of `place`, a place behind `.*`, at `region`.
+struct PathBound {
+    place: ExprId,
+    region: Region,
+    mutable: bool,
+    origin: ExprId,
+}
+
+/// The borrows `place` is reached through, innermost first: one per `.*`
+/// of a borrow, going on past a `.&mut` and ending after the first `.&`.
+/// A raw pointer, or an unknown or broken receiver (which carries its own
+/// diagnostic), ends it. Both write permission and lifetime read it (M07).
+fn place_borrows(
+    body: &Body,
+    mut place: ExprId,
+    ty_of: &mut dyn FnMut(ExprId) -> Ty,
+) -> Vec<BorrowStep> {
+    let mut borrows = Vec::new();
+    while let PlaceRoot::Deref { receiver } = body.place_root(place).1 {
+        let ty = ty_of(receiver);
+        let Ty::Borrow {
+            mutable, region, ..
+        } = &ty
+        else {
+            break;
+        };
+        let (mutable, region) = (*mutable, region.clone());
+        borrows.push(BorrowStep {
+            ty,
+            mutable,
+            region,
+        });
+        if !mutable {
+            break;
+        }
+        place = receiver;
     }
+    borrows
 }
 
 #[salsa::tracked(returns(ref))]
@@ -2717,6 +2755,10 @@ pub(crate) struct InferCtx<'db> {
     /// inferred, so the copy question lands on the step that actually
     /// materializes a value. See [`InferCtx::carry_borrow_projection`].
     borrow_projections: rustc_hash::FxHashSet<ExprId>,
+    /// The written `.&`/`.&mut` of a place behind `.*`, bounded at the end
+    /// of inference once receiver types are settled (see
+    /// [`InferCtx::bound_by_path`]).
+    path_bounds: Vec<PathBound>,
 }
 
 /// A dot-call `recv.name(args...)` after its receiver is inferred: the
@@ -2969,6 +3011,7 @@ impl<'db> InferCtx<'db> {
             place_positions: place_positions(body),
             value_receivers: rustc_hash::FxHashSet::default(),
             deref_reads: Vec::new(),
+            path_bounds: Vec::new(),
             borrow_projections: rustc_hash::FxHashSet::default(),
         }
     }
@@ -3024,15 +3067,18 @@ impl<'db> InferCtx<'db> {
     /// rule, judged by the callers on NAME-rooted chains only.
     fn shared_step_governing(&mut self, place: ExprId) -> Option<Ty> {
         let body = self.body;
-        shared_step(body, place, &mut |expr| {
-            let ty = self
-                .result
-                .type_of_expr
-                .get(expr)
-                .cloned()
-                .unwrap_or(Ty::Error);
-            self.resolve_shallow(&ty)
-        })
+        shared_step(body, place, &mut |expr| self.recorded_ty_shallow(expr))
+    }
+
+    /// `expr`'s type as recorded so far, resolved one level.
+    fn recorded_ty_shallow(&mut self, expr: ExprId) -> Ty {
+        let ty = self
+            .result
+            .type_of_expr
+            .get(expr)
+            .cloned()
+            .unwrap_or(Ty::Error);
+        self.resolve_shallow(&ty)
     }
 
     /// The name of `binding` (the local `place` is rooted at) and the text
@@ -3158,18 +3204,8 @@ impl<'db> InferCtx<'db> {
             // `.&raw` is deliberately not a decayed safe borrow, so a
             // safe borrow may not be minted from one.
             PlaceRoot::Deref { receiver } => {
-                let receiver_ty = self
-                    .result
-                    .type_of_expr
-                    .get(receiver)
-                    .cloned()
-                    .unwrap_or(Ty::Error);
-                match self.resolve_shallow(&receiver_ty) {
-                    Ty::Borrow {
-                        mutable: parent_mutable,
-                        region: parent_region,
-                        ..
-                    } => {
+                match self.recorded_ty_shallow(receiver) {
+                    Ty::Borrow { .. } => {
                         // A `.&mut` needs the whole chain to be reachable
                         // exclusively, not merely its parent step.
                         if let Some(ty) = governing {
@@ -3178,17 +3214,12 @@ impl<'db> InferCtx<'db> {
                                 .push(InferenceDiagnostic::BorrowMutThroughShared { borrow, ty });
                             return;
                         }
-                        // A `.&` through a `.&mut` parent: the parent
-                        // SUSPENDS — degradation, same as the implicit
-                        // path. Every other pairing is an ordinary
-                        // reborrow, bounded by the parent's region: a
-                        // shared parent does not mean an UNBOUNDED child.
-                        let reason = if parent_mutable && !mutable {
-                            RegionConstraintReason::Degradation
-                        } else {
-                            RegionConstraintReason::Reborrow
-                        };
-                        self.push_outlives(parent_region, region.clone(), borrow, reason);
+                        self.path_bounds.push(PathBound {
+                            place,
+                            region,
+                            mutable,
+                            origin: borrow,
+                        });
                     }
                     resolved @ Ty::RawPtr { .. } => {
                         // Refused for BOTH flavors, deliberately: a raw
@@ -3210,6 +3241,34 @@ impl<'db> InferCtx<'db> {
             }
             PlaceRoot::Temporary(binding) => self.type_temp(root, binding),
             PlaceRoot::Missing | PlaceRoot::Value => {}
+        }
+    }
+
+    /// The `(mutable, region)` of each borrow `place` is reached through
+    /// ([`place_borrows`]), innermost first.
+    fn place_borrow_regions(&mut self, place: ExprId) -> Vec<(bool, Region)> {
+        let body = self.body;
+        place_borrows(body, place, &mut |expr| self.recorded_ty_shallow(expr))
+            .into_iter()
+            .map(|step| (step.mutable, step.region))
+            .collect()
+    }
+
+    /// Bound a written borrow by every borrow its place is reached through
+    /// (M07). The first is its parent, which a `.&` of a `.&mut` suspends
+    /// (degradation); the rest are reported as reached through.
+    fn bound_by_path(&mut self, bound: PathBound) {
+        for (step, (parent_mutable, outer)) in self
+            .place_borrow_regions(bound.place)
+            .into_iter()
+            .enumerate()
+        {
+            let reason = match step {
+                0 if parent_mutable && !bound.mutable => RegionConstraintReason::Degradation,
+                0 => RegionConstraintReason::Reborrow,
+                _ => RegionConstraintReason::ThroughBorrow,
+            };
+            self.push_outlives(outer, bound.region.clone(), bound.origin, reason);
         }
     }
 
@@ -3874,6 +3933,25 @@ impl<'db> InferCtx<'db> {
         // run — before `result` is taken, so their diagnostics are
         // resolved by the loop below like every other one.
         let reborrows = self.constraints.take_reborrows();
+        let reborrow_targets = self.constraints.take_reborrow_targets();
+        for bound in std::mem::take(&mut self.path_bounds) {
+            self.bound_by_path(bound);
+        }
+        // An inserted reborrow of a `.&mut` read out of a place (`m.*`,
+        // `p.*.r`) is bounded the same way; the borrow it reads is its
+        // first step, already related by `try_reborrow`.
+        for target in &reborrow_targets {
+            if target.source_mutable {
+                for (_, outer) in self.place_borrow_regions(target.origin) {
+                    self.push_outlives(
+                        outer,
+                        target.region.clone(),
+                        target.origin,
+                        RegionConstraintReason::ThroughBorrow,
+                    );
+                }
+            }
+        }
         self.finish_deref_reads(&reborrows);
         self.finish_mut_reborrows(&reborrows);
         self.resolve_diagnostic_types();
@@ -3901,11 +3979,11 @@ impl<'db> InferCtx<'db> {
         // borrow reborrowed on the spot is already its own node, and
         // recording the target there would name the parent's child twice
         // and lose the loan. The same exception MIR materializes by.
-        for (expr, region) in self.constraints.take_reborrow_targets() {
-            if matches!(self.body.exprs[expr], ExprData::Borrow { .. }) {
+        for target in reborrow_targets {
+            if matches!(self.body.exprs[target.origin], ExprData::Borrow { .. }) {
                 continue;
             }
-            result.loan_regions.insert(expr, region);
+            result.loan_regions.insert(target.origin, target.region);
         }
         for (_, ty) in result.type_of_pat.iter_mut() {
             *ty = resolve_finished(&mut self.table, ty);
@@ -9702,12 +9780,14 @@ impl<'db> InferCtx<'db> {
             Some(_) if matches!(ty, Ty::Error) => ty,
             Some(lens) => {
                 let region = self.fresh_region();
-                self.push_outlives(
-                    lens.region.clone(),
-                    region.clone(),
-                    site.blame,
-                    RegionConstraintReason::Projection,
-                );
+                for bound in &lens.bounds {
+                    self.push_outlives(
+                        bound.clone(),
+                        region.clone(),
+                        site.blame,
+                        RegionConstraintReason::Projection,
+                    );
+                }
                 lens.wrap(region, ty)
             }
             None => ty,
@@ -9832,7 +9912,8 @@ impl<'db> InferCtx<'db> {
 
     /// [`Self::pat_shape`], with the borrow a pattern looks through to
     /// reach it. A borrow behind another borrow is shared unless both are
-    /// exclusive, and lives no longer than the outer one.
+    /// exclusive, and is bounded as M07 bounds a borrow read out through
+    /// them: by each one from the innermost out, up to the first `.&`.
     fn pat_shape_and_lens(&mut self, ty: &Ty) -> (Ty, Option<MatchLens>) {
         let mut shape = self.resolve_shallow(ty);
         let mut lens: Option<MatchLens> = None;
@@ -9843,11 +9924,21 @@ impl<'db> InferCtx<'db> {
         } = shape
         {
             lens = Some(match lens {
-                Some(outer) => MatchLens {
-                    mutable: mutable && outer.mutable,
-                    ..outer
+                Some(mut outer) => {
+                    if !mutable {
+                        outer.bounds.clear();
+                    }
+                    outer.bounds.push(region);
+                    MatchLens {
+                        mutable: mutable && outer.mutable,
+                        ..outer
+                    }
+                }
+                None => MatchLens {
+                    mutable,
+                    region: region.clone(),
+                    bounds: vec![region],
                 },
-                None => MatchLens { mutable, region },
             });
             shape = self.resolve_shallow(&referent);
         }
@@ -10590,8 +10681,10 @@ struct MatchLens {
     /// a `.&mut` scrutinee binds `.&mut` payloads, a `.&` scrutinee binds
     /// `.&` payloads, and copying out afterwards is spelled `t.*`.
     mutable: bool,
-    /// The borrow's region — the upper bound on every sub-borrow's.
+    /// The outermost borrow's region, which a payload is shown at.
     region: Region,
+    /// The regions every sub-borrow's must be outlived by.
+    bounds: Vec<Region>,
 }
 
 impl MatchLens {

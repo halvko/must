@@ -524,3 +524,30 @@ fn a_bind_shadowing_a_variant_warns_through_a_borrow_too() {
         "#]],
     );
 }
+
+#[test]
+fn a_payload_matched_through_nested_borrows_is_bounded_by_each() {
+    // Every `.&mut` from the innermost out bounds the binder (#281): `@b`
+    // alone is not enough.
+    check_diagnostics(
+        r#"
+type Opt = enum::<T> { Some(T), None };
+static f = fn::<@a, @b: @r, @r>(m: Opt::<usize>.&mut::<@a>.&mut::<@b>, d: usize.&mut::<@r>) -> usize.&mut::<@r> {
+    match m { ::Some(t) => t, ::None => d }
+};
+"#,
+        expect![[r#"
+            165..166: matching this borrow to bind its payloads needs `@a` to outlive `@r`, which this signature does not declare; add `@a: @r` to the binder
+        "#]],
+    );
+    // A `.&` ends the walk: `@c` above it is not a bound.
+    check_diagnostics(
+        r#"
+type Opt = enum::<T> { Some(T), None };
+static f = fn::<@a: @r, @b: @r, @c, @r>(m: Opt::<usize>.&mut::<@a>.&::<@b>.&mut::<@c>, d: usize.&::<@r>) -> usize.&::<@r> {
+    match m { ::Some(t) => t, ::None => d }
+};
+"#,
+        expect![""],
+    );
+}

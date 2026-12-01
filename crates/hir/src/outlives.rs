@@ -120,6 +120,9 @@ impl OutlivesDiagnostic {
                     RegionConstraintReason::Projection => {
                         "matching this borrow to bind its payloads"
                     }
+                    RegionConstraintReason::ThroughBorrow => {
+                        "reaching this borrow through an outer borrow"
+                    }
                 };
                 // A MEET on the shorter side needs only ONE member
                 // covered — it is the overlap of its members, so covering
