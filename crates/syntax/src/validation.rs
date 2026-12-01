@@ -2242,6 +2242,7 @@ fn reject_mut_on_field_with_pattern(field: &ast::RecordPatField, errors: &mut Ve
         fix: Some(Fix {
             label: label.to_owned(),
             edits,
+            new_files: Vec::new(),
         }),
     });
 }
