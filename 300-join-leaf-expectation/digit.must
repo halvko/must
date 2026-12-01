@@ -1,0 +1,5 @@
+type Option = enum::<T> { Some(T), None };
+
+static digit = fn(c: char) -> Option::<u64> {
+    match c { '0' => ::Some(0), '1' => ::Some(1), _ => ::None }
+};
