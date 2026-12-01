@@ -56,8 +56,14 @@
   planting one revisits P06. A borrow in an `extern` signature, parameter or result, is the same
   address; the declaration's `unsafe` vouches for its contract as for the rest of the
   signature: an address passed in is not kept past the call, and one returned is a live
-  referent for the region its type names. Raw pointers stay
-  refused, since their validity is the interpreter's runtime check.
+  referent for the region its type names. A raw pointer is the same address, and `.&raw` makes
+  a local live in its frame exactly as a borrow does; `add`/`offset` step by the pointee's size
+  in bytes (8 per slot), `copy` is `memory.copy` (skipped at length 0), `dangling()` is an
+  address past 4GiB, and `==` compares addresses (M03 leaves the rest unspecified). Nothing the
+  interpreter detects as UB is checked. An address in an `extern` signature, raw or borrow, is
+  refused unless it points to 64-bit integers or arrays of them: the foreign side would read
+  narrower values' slots as bytes, and record fields in definition order rather than this
+  backend's name-sorted order (X14).
   Monomorphization's own limits are refusals too: a body that recurs at an ever-new
   instantiation of itself is named after a fixed number of re-entries counted across the whole
   cycle (polymorphic recursion), and a call chain too deep to walk safely — even one with

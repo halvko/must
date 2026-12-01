@@ -1223,7 +1223,16 @@ half is a language promise. A `const` is copied into each use, and the
 interpreter happens to give every `C.&raw` its own temporary (`C.&raw ==
 C.&raw` is `false`), but const-mention identity is deliberately
 unspecified: a compiler may merge or split immutable copies. Compare
-static-derived addresses; never const-derived ones.
+static-derived addresses; never const-derived ones. Pointer equality
+itself promises only this: two pointers to places in live allocations are
+equal when they are the same place and unequal when they are distinct
+places of nonzero size, and a pointer one past the end of an array of
+nonzero-size elements compares by index against pointers into, or one past
+the end of, that same array.
+Anything else has an unspecified answer, even when the addresses match:
+one past the end against anything outside its array (the next row or field,
+or another allocation), a pointer stepped further out, different zero-size
+places, a dead allocation, or `dangling()`.
 
 === Unsafety is part of a function's type
 
@@ -1317,9 +1326,10 @@ growable vector and a typed arena).
   overlapping ranges are defined, uninitialized elements copy silently,
   out of range on either side is detected UB, and a zero-length copy is
   valid through any pointer.
-- `dangling::<T>()` is safe: a `T.&raw` that was never valid, the
-  stand-in for "no buffer yet" (there is no null). Any deref is detected
-  UB.
+- `dangling::<T>()` is safe: a `T.&raw` whose provenance allows no access,
+  the stand-in for "no buffer yet" (there is no null). Its address is
+  unspecified and may equal any other pointer's; any read or write through
+  it, or through a pointer derived from it, is UB.
 
 There is no `realloc`: growth is alloc, copy, dealloc, composed by the
 container. Allocation never happens at compile time: under a const context
@@ -2680,8 +2690,13 @@ the module's `trap_code`/`panic_message_*` globals (also read by the
 differential test harness) and its `must.traps` custom section, which
 exists so a host with no access to the compiler can still name the trap.
 
-This backend has no heap and no raw pointers yet, so `examples/heap.must`
-and `examples/pointers.must` refuse to compile rather than miscompiling.
+This backend has no heap yet, so `examples/heap.must` refuses to compile
+rather than miscompiling. Raw pointers compile (`examples/pointers.must`
+runs compiled), with no runtime checks: what the interpreter reports as
+undefined behavior is undefined here too. An `extern` signature may pass an
+address only to 64-bit integers or arrays of them: this backend gives every
+value an 8-byte slot and orders record fields by name, so a host reading a
+`u8` buffer or a struct would misread it, and such a signature is refused.
 Every example whose `main` needs a heap-allocated buffer refuses for the
 same reason, though not always at the same call: `examples/stdin_lib.must`'s
 reader stops at `alloc_array` itself, while `examples/string_lib.must`'s

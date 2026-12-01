@@ -18,6 +18,14 @@
   deref, pointer arithmetic, freeing and copying; taking a raw borrow, comparing pointers,
   `dangling` and allocating are safe. Each has an ordinary fn type over the raw pointer
   type (M23), so all of them are first-class.
+  Pointer `==` promises only this: two pointers to places in live allocations are equal
+  when they are the same place and unequal when they are distinct places of nonzero size;
+  a pointer one past the end of an array of nonzero-size elements compares by index
+  against pointers into, or one past the end of, that same array. Anything else (one past
+  the end against anything outside its array, a pointer stepped further out, different
+  zero-size places, a dead allocation, `dangling()`, whose address is unspecified and may
+  equal any pointer's) is unspecified, even when the addresses match.
+  `dangling()`'s provenance allows no access, so a read or write through it is UB.
 - **M08** `.&raw` is not a decayed safe borrow, which forces the aliasing model's
   tag-inheritance shape (M10). A raw reborrow `x.*.&raw` is safe to create, because every
   consuming operation on a raw pointer is gated: safe code may create a dangling raw pointer
