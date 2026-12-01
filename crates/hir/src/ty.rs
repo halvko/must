@@ -971,6 +971,40 @@ impl Ty {
         }
     }
 
+    /// Whether a value of this type may hold a pointer: a borrow, a raw
+    /// pointer, or a part whose type is not known here. Shares
+    /// [`Ty::contains_borrow`]'s blind spot: a `Named` type's declaration
+    /// is not read, only its args.
+    pub fn may_hold_pointer(&self) -> bool {
+        self.any_pointer(&|_| true)
+    }
+
+    /// Whether a callee given a value of this type may write a pointer
+    /// through it: the value holds a `&mut` to something that may hold a
+    /// pointer, or a part whose type is not known here.
+    pub fn may_write_pointer(&self) -> bool {
+        self.any_pointer(&|borrow| {
+            matches!(borrow, Ty::Borrow { mutable: true, referent, .. } if referent.may_hold_pointer())
+        })
+    }
+
+    /// Whether `hit` holds for a borrow in this type, or a part could be
+    /// a pointer this walk cannot see into (raw pointers, parameters,
+    /// unresolved types).
+    fn any_pointer(&self, hit: &dyn Fn(&Ty) -> bool) -> bool {
+        match self {
+            Ty::Borrow { referent, .. } => hit(self) || referent.any_pointer(hit),
+            Ty::Unit | Ty::Never | Ty::Int(_) | Ty::Str | Ty::Bool | Ty::Char | Ty::Fn(_) => false,
+            Ty::Array { elem, .. } => elem.any_pointer(hit),
+            Ty::Record(record) => record.fields.iter().any(|(_, ty)| ty.any_pointer(hit)),
+            Ty::Named(NamedTy { args, .. }) => args.iter().any(|arg| match arg {
+                GenericArg::Ty(ty) => ty.any_pointer(hit),
+                GenericArg::Region(_) | GenericArg::Const(_) => false,
+            }),
+            _ => true,
+        }
+    }
+
     /// Whether a borrow appears anywhere in this type.
     ///
     /// Asked by exactly one caller, and for a structural reason: any fast

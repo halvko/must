@@ -1039,7 +1039,9 @@ impl LowerCtx<'_> {
                 // own dictionary operands follow the written arguments. The
                 // callee field expression is never lowered as a value.
                 if let Some(member) = self.infer.member_of_expr.get(expr).cloned() {
-                    let receiver = self.dot_receiver(*callee);
+                    let receiver = shape
+                        .receiver
+                        .expect("a member call's shape carries its receiver");
                     let arg_ops = self.lower_call_operands(b, shape.operands());
                     let callee_expr = *callee;
                     return self.lower_resolved_member_call(
@@ -3303,15 +3305,6 @@ impl LowerCtx<'_> {
         self.materialize_reborrow(b, operand, op, MintAt::Call(pending))
     }
 
-    /// The receiver of a dot-call's field-access callee. Inference records
-    /// a dot-call resolution only for that callee shape.
-    fn dot_receiver(&self, callee: ExprId) -> ExprId {
-        match &self.body.exprs[callee] {
-            ExprData::Field { receiver, .. } => *receiver,
-            _ => unreachable!("a dot-call resolution is recorded only on a field-access callee"),
-        }
-    }
-
     /// When `expr` is a mention or a borrow with a value trap, lower its
     /// const arguments or its place's links in its place, and say so: the
     /// construct itself never lowers, and the wrapper plants its trap.
@@ -4245,7 +4238,7 @@ fn push_trap<K: std::hash::Hash + Eq>(
 /// evaluated as a value before them; a member call evaluates none.
 pub(crate) struct CallShape<'a> {
     pub callee: Option<ExprId>,
-    receiver: Option<ExprId>,
+    pub receiver: Option<ExprId>,
     args: &'a [ExprId],
 }
 
