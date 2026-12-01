@@ -166,6 +166,7 @@ fn hoist(
             range: call_range,
             insert: format!("{{ {lets}{rebuilt} }}"),
         }],
+        new_files: Vec::new(),
     })
 }
 

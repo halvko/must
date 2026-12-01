@@ -42,6 +42,17 @@ pub struct Diagnostic {
 pub struct Fix {
     pub label: String,
     pub edits: Vec<FileEdit>,
+    /// Files the fix creates, applied before `edits`.
+    pub new_files: Vec<NewFile>,
+}
+
+/// An empty file a [`Fix`] creates, named relative to the directory of an
+/// existing file. It is left alone if it exists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewFile {
+    /// The file whose directory gets the new file.
+    pub beside: SourceFile,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,6 +119,18 @@ impl AnalysisHost {
     pub fn set_file_text(&mut self, file: SourceFile, text: String) {
         use salsa::Setter as _;
         file.set_text(&mut self.db).to(text);
+    }
+
+    /// Says where `file` belongs (see [`base_db::Membership`]), and returns
+    /// whether that changed. Setting what it already is bumps no revision,
+    /// so in-flight queries go on.
+    pub fn set_membership(&mut self, file: SourceFile, membership: base_db::Membership) -> bool {
+        use salsa::Setter as _;
+        let changed = file.membership(&self.db) != membership;
+        if changed {
+            file.set_membership(&mut self.db).to(membership);
+        }
+        changed
     }
 
     /// Empties the text of a document the client has closed. The handle stays
@@ -580,6 +603,9 @@ fn in_file(file: SourceFile, fix: syntax::Fix) -> Fix {
             .into_iter()
             .map(|edit| FileEdit { file, edit })
             .collect(),
+        new_files: (fix.new_files.into_iter())
+            .map(|name| NewFile { beside: file, name })
+            .collect(),
     }
 }
 
@@ -619,5 +645,6 @@ fn prefix_underscore_fix(
     Some(Fix {
         label: format!("Rename to `_{name}`"),
         edits: vec![FileEdit { file, edit }],
+        new_files: Vec::new(),
     })
 }
