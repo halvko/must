@@ -1678,6 +1678,10 @@ impl InferenceDiagnostic {
                 // reads "expected `P::<T>`, found `P::<T>`". Two unresolved
                 // variables also render alike; they find no pair and fall
                 // through to the plain message.
+                //
+                // TODO: halvko/must#287: two declared types that display
+                // alike should print with module paths (`ty::display_pair`),
+                // which needs a `db` here.
                 if want_str == got_str
                     && expected != actual
                     && let Some((want, got)) = shadowed_param_pair(expected, actual)

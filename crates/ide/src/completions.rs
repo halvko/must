@@ -1174,10 +1174,11 @@ fn after_braced_item(error: &SyntaxNode) -> Option<Context> {
     })
 }
 
-/// The requirements a trait impl has not implemented yet, each inserting
-/// the stub's head, `name = fn(a: T) -> R ` (or `name = ` when it cannot
-/// be spelled), with the `use` items its names need. It stops before the
-/// body's `{`, which the user types so the editor pairs it.
+/// The trait impl's missing requirements, each inserting its stub's head
+/// (`name = fn(a: T) -> R `, or `name = ` when the requirement does not
+/// spell its full signature) and the `use` items its names need. The insert
+/// stops before the body's `{`, which the user types so the editor pairs
+/// it.
 fn impl_member_items(
     db: &RootDatabase,
     file: SourceFile,
