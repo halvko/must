@@ -2016,3 +2016,26 @@ static f = fn() -> usize {
         "#]],
     );
 }
+
+#[test]
+fn a_mut_read_out_through_a_local_mut_keeps_that_loan_live() {
+    // `a` is reached through `m`, so `m`'s loan of `r` lives as long as
+    // `a` does, and writing through `r` while `a` is still used is a
+    // conflict, not a later write through a dead borrow (#281).
+    check_loans(
+        r#"
+static f = fn() -> () {
+    let mut x: usize = 1;
+    let mut r = x.&mut;
+    let a: usize.&mut::<@_> = { let m = r.&mut; m.* };
+    r.* = 5;
+    a.* = 2;
+};
+"#,
+        expect![[r#"
+            140..141: writing to `r.*` here invalidates a borrow of it that is still live: the borrow is used after this point, and reading through it then would read through an invalidated borrow
+              note at 115..121: this borrow was created here
+              note at 147..148: and it is still used here
+        "#]],
+    );
+}

@@ -32,21 +32,23 @@
   reach instance keys; regions never do.
 - **M06** No elision at launch. Every region a signature binds is hand-written until a corpus
   can discriminate the candidate rules.
-- **M07** What a reference permits. Safe `.*` is ruled in; safety is decided by pointer
-  flavour. `x.*` yields a place; reading it copies when the referent is copyable and is
-  rejected otherwise. `&mut` is affine: the value cannot be duplicated, but projection through
-  the place holding it repeats. Write permission is therefore judged over the whole place and
-  not its outermost step: a `.&` may not be written through, and neither may a `.&mut` held
-  behind one, since reading that `.&mut` out is itself a reborrow a shared place cannot grant.
-  A `.&raw` step ends the walk, because reading a raw pointer out copies it, and its write
-  permission is its provenance (M23). Each mention in a position that WANTS a borrow mints a
-  fresh, shorter-lived reborrow with the parent suspended for its region; a mention read into a
-  position with no borrow-typed expectation (a bare `let`, a read of an affine field) still
-  copies, invisibly to both layers, and closing that is a typing change rather than a checker
-  one. Must's `&mut` therefore behaves as Rust's, but reborrows are inserted at every use rather
-  than at coercion sites, which removes Rust's `let y = x;`-moves wart. Degradation to `&`
-  cannot be subtyping (a callee could stash the shared reference for the whole region), so it is
-  also a reborrow.
+- **M07** What a reference permits. Safe `.*` is ruled in; safety is decided by pointer flavour.
+  `x.*` yields a place; reading it copies when the referent is copyable and is rejected
+  otherwise. `&mut` is affine: the value cannot be duplicated, but projection through the place
+  holding it repeats. Write permission is therefore judged over the whole place and not its
+  outermost step: a `.&` may not be written through, and neither may a `.&mut` held behind one,
+  since reading that `.&mut` out is itself a reborrow a shared place cannot grant. A `.&raw`
+  step ends the walk, because reading a raw pointer out copies it, and its write permission is
+  its provenance (M23). Lifetime follows the same walk: a borrow taken or read out through `.*`
+  steps lives no longer than any borrow on the way, up to and including the first `.&`, so `m.*`
+  out of `m: T.&mut::<@a>.&mut::<@b>` is good for `@b` only. Each mention in a position that
+  WANTS a borrow mints a fresh, shorter-lived reborrow with the parent suspended for its region;
+  a mention read into a position with no borrow-typed expectation (a bare `let`, a read of an
+  affine field) still copies, invisibly to both layers, and closing that is a typing change
+  rather than a checker one. Must's `&mut` therefore behaves as Rust's, but reborrows are
+  inserted at every use rather than at coercion sites, which removes Rust's `let y = x;`-moves
+  wart. Degradation to `&` cannot be subtyping (a callee could stash the shared reference for
+  the whole region), so it is also a reborrow.
 - **M09** Invariance first. Adding variance later is one query and one argument, and the
   union-find trap is unreachable because region values are sets propagated monotonically over
   a DAG. Three implementation rules, each the only way to throw the work away: relate regions
@@ -79,13 +81,14 @@
 - **M13** Match projects through borrows. Matching a borrow binds payload sub-place borrows;
   matching an owned place copies or moves as before; no new pattern grammar. The scrutinee's
   flavour decides, all the way down. Each payload binder gets a fresh region bounded by the
-  scrutinee's (bounded, not shortened, so it can take the parent's whole region, which is what
-  makes an `as_ref`-shaped member writable). The tag test — or, for a scalar referent (`char`,
-  the integer types), the literal-equality test — is a read through the borrow, so an
-  invalidated scrutinee is caught at the match; a match that dispatches on nothing performs no
-  tag test, and so no access. The rule moves by design: "a referent this match can dispatch on
-  lifts the lens" is defined by which patterns exist, so every future pattern-kind grant also
-  changes the lens for borrowed scrutinees of that type.
+  scrutinee's borrows as M07 bounds a borrow read out through them (bounded, not shortened, so
+  it can take the parent's whole region, which is what makes an `as_ref`-shaped member
+  writable). The tag test — or, for a scalar referent (`char`, the integer types), the
+  literal-equality test — is a read through the borrow, so an invalidated scrutinee is caught at
+  the match; a match that dispatches on nothing performs no tag test, and so no access. The rule
+  moves by design: "a referent this match can dispatch on lifts the lens" is defined by which
+  patterns exist, so every future pattern-kind grant also changes the lens for borrowed
+  scrutinees of that type.
 - **M14** Loans die when their root moves on, and the safety contract is the static check
   alone. The interpreter's tree is depth (raw pointers, freed allocations, paths the checker
   over-approximates) and is not what makes a safe borrow safe. The rule: no loan may still be
