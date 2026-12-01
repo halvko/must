@@ -1787,3 +1787,24 @@ static go = fn () -> usize {
         codegen_wasm::TrapKind::Diagnostic
     );
 }
+
+/// Every `a[i]` borrows its array, so a runtime index into one of any
+/// length is address arithmetic.
+#[test]
+fn a_runtime_index_reaches_any_array_length() {
+    check(
+        r#"
+static main = fn () -> usize {
+    let mut a: [usize; 2000] = [0; 2000];
+    let mut i: usize = 0;
+    loop {
+        if i == 2000 { break; }
+        a[i] = i * 3;
+        i = i + 1;
+    }
+    a[1999] + a[i - 1000]
+}
+"#,
+        "main()",
+    );
+}
