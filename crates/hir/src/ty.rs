@@ -1074,6 +1074,34 @@ impl Ty {
     pub fn display(&self) -> String {
         spell(self, Spelling::Display)
     }
+
+    /// [`Self::display`] with each declared type under its module path
+    /// (`a::Cmp`), for telling apart two types that display alike.
+    pub fn display_qualified(&self, db: &dyn Db) -> String {
+        spell(self, Spelling::Qualified(db))
+    }
+}
+
+/// An expected and a found type as a message shows them: plainly, or, when
+/// the two are unequal but display alike (a file's own `Cmp` against
+/// another module's), with module paths ([`Ty::display_qualified`]).
+pub fn display_pair(db: &dyn Db, expected: &Ty, found: &Ty) -> (String, String) {
+    let (expected_text, found_text) = (expected.display(), found.display());
+    if expected_text == found_text && expected != found {
+        (expected.display_qualified(db), found.display_qualified(db))
+    } else {
+        (expected_text, found_text)
+    }
+}
+
+/// `item`'s name under its module path (`a::Cmp`), or bare when its file
+/// has no module path.
+pub(crate) fn qualified_name(db: &dyn Db, item: &ItemLoc) -> String {
+    let name = item.display_name();
+    match crate::library::module_path(db, item.file) {
+        Some(module) if !module.is_empty() => format!("{module}::{name}"),
+        _ => name.to_owned(),
+    }
 }
 
 impl GenericArg {
@@ -1223,11 +1251,13 @@ pub fn annotation_text(db: &dyn Db, file: SourceFile, ty: &Ty) -> String {
     spell(ty, Spelling::Source(db, file))
 }
 
-/// Who a [`Ty`] is spelled for: a reader ([`Ty::display`]), or the source
-/// of a file ([`annotation_text`]).
+/// Who a [`Ty`] is spelled for: a reader ([`Ty::display`]), a reader who
+/// must tell same-named types apart ([`Ty::display_qualified`]), or the
+/// source of a file ([`annotation_text`]).
 #[derive(Clone, Copy)]
 enum Spelling<'a> {
     Display,
+    Qualified(&'a dyn Db),
     Source(&'a dyn Db, SourceFile),
 }
 
@@ -1238,7 +1268,7 @@ fn spell(ty: &Ty, how: Spelling<'_>) -> String {
     const HOLE: &str = "_";
     let source = match how {
         Spelling::Source(db, file) => Some((db, file)),
-        Spelling::Display => None,
+        Spelling::Display | Spelling::Qualified(_) => None,
     };
     let display_only = |text: &str| match source {
         Some(_) => HOLE.to_owned(),
@@ -1339,9 +1369,12 @@ fn spell(ty: &Ty, how: Spelling<'_>) -> String {
             else {
                 return HOLE.to_owned();
             };
-            let name = named.decl.display_name();
+            let name = match how {
+                Spelling::Qualified(db) => qualified_name(db, &named.decl),
+                _ => named.decl.display_name().to_owned(),
+            };
             if args.is_empty() {
-                name.to_owned()
+                name
             } else {
                 format!("{name}::<{}>", args.join(", "))
             }
@@ -1356,7 +1389,7 @@ fn spell_arg(arg: &GenericArg, how: Spelling<'_>) -> Option<String> {
     match (arg, how) {
         (GenericArg::Ty(ty), _) => Some(spell(ty, how)),
         (GenericArg::Const(ConstArgValue::Int(_) | ConstArgValue::Bool(_)), _)
-        | (_, Spelling::Display) => Some(arg.display()),
+        | (_, Spelling::Display | Spelling::Qualified(_)) => Some(arg.display()),
         _ => None,
     }
 }

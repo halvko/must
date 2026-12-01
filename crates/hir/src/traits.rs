@@ -716,9 +716,9 @@ pub(crate) fn binders_match(
     db: &dyn Db,
     (req_file, req): (SourceFile, &[GenericParamData]),
     (member_file, member): (SourceFile, &[GenericParamData]),
-) -> bool {
+) -> Result<(), BinderMismatch> {
     if req.len() != member.len() {
-        return false;
+        return Err(BinderMismatch::Shape);
     }
     // Each binder's own name → index map, for the positional comparison.
     fn index_of(params: &[GenericParamData]) -> rustc_hash::FxHashMap<&str, u32> {
@@ -729,7 +729,7 @@ pub(crate) fn binders_match(
             .collect()
     }
     let (req_index, member_index) = (index_of(req), index_of(member));
-    req.iter().zip(member).all(|(r, m)| {
+    for (r, m) in req.iter().zip(member) {
         let kinds_match = matches!(
             (&r.kind, &m.kind),
             (GenericParamKind::Type, GenericParamKind::Type)
@@ -737,7 +737,7 @@ pub(crate) fn binders_match(
                 | (GenericParamKind::Const(_), GenericParamKind::Const(_))
         );
         if !kinds_match {
-            return false;
+            return Err(BinderMismatch::Shape);
         }
         if matches!(r.kind, GenericParamKind::Region) {
             let positions = |names: &[String], map: &rustc_hash::FxHashMap<&str, u32>| {
@@ -752,7 +752,10 @@ pub(crate) fn binders_match(
                 out.dedup();
                 out
             };
-            return positions(&r.outlives, &req_index) == positions(&m.outlives, &member_index);
+            if positions(&r.outlives, &req_index) != positions(&m.outlives, &member_index) {
+                return Err(BinderMismatch::Shape);
+            }
+            continue;
         }
         // The CAPABILITY bound is part of the contract too, and it is not
         // among the trait bounds (it resolves to no dictionary): an impl
@@ -771,7 +774,7 @@ pub(crate) fn binders_match(
         // Strict-first: loosening is additive, and this is the record that
         // the symmetry was chosen rather than fallen into.
         if r.forget != m.forget {
-            return false;
+            return Err(BinderMismatch::Shape);
         }
         // Each binder's bounds name traits in the file that declares it, and
         // compare in written order: the order of the dictionaries
@@ -790,8 +793,48 @@ pub(crate) fn binders_match(
             }
             traits
         };
-        resolve(req_file, &r.bounds) == resolve(member_file, &m.bounds)
-    })
+        let (wanted, written) = (
+            resolve(req_file, &r.bounds),
+            resolve(member_file, &m.bounds),
+        );
+        if wanted != written {
+            return Err(BinderMismatch::Bounds { wanted, written });
+        }
+    }
+    Ok(())
+}
+
+/// Why [`binders_match`] refused a member's binder.
+pub(crate) enum BinderMismatch {
+    /// Arity, a param's kind, its `forget` capability or its outlives
+    /// bounds differ.
+    Shape,
+    /// One param's trait bounds differ: the traits each side's bounds
+    /// resolve to, in the order compared.
+    Bounds {
+        wanted: Vec<ItemLoc>,
+        written: Vec<ItemLoc>,
+    },
+}
+
+impl BinderMismatch {
+    /// A trait the member's bounds name like one of the requirement's but
+    /// that is another item (a file's own `Show` against the trait file's):
+    /// `(requirement's trait, member's trait)`.
+    pub(crate) fn look_alike_bound(&self) -> Option<(&ItemLoc, &ItemLoc)> {
+        let BinderMismatch::Bounds { wanted, written } = self else {
+            return None;
+        };
+        wanted
+            .iter()
+            .filter(|w| !written.contains(w))
+            .find_map(|w| {
+                written
+                    .iter()
+                    .find(|x| !wanted.contains(x) && x.display_name() == w.display_name())
+                    .map(|x| (w, x))
+            })
+    }
 }
 
 /// One requirement reachable on the dot of a RIGID receiver: a bound's

@@ -345,9 +345,10 @@ type P = struct { x: usize } with {
 }
 
 /// A requirement naming an item whose name the impl's file uses for
-/// something else gets no stub: the fix never makes up a name.
+/// something else is written with that name anyway, and the signature
+/// error says which `Cmp` was meant.
 #[test]
-fn add_missing_members_skips_a_requirement_whose_name_is_taken() {
+fn add_missing_members_writes_a_taken_name_and_the_error_tells_them_apart() {
     check_library_missing_members_fix(
         r#"
 //- a.must
@@ -369,12 +370,45 @@ use a::Ord;
 type Cmp = struct { x: usize };
 type P = struct { x: usize } with {
     impl Ord {
+        ord = fn(a: Self, b: Self) -> Cmp { panic("unimplemented ord") };
         id = fn(a: Self) -> Self { panic("unimplemented id") };
     }
 };
 "#,
         expect![[r#"
-            b.must: this impl of `Ord` is missing the member `ord`
+            b.must: member `ord` does not match `Ord`'s requirement: expected `fn(b::P, b::P) -> a::Cmp`, found `fn(b::P, b::P) -> b::Cmp`
+        "#]],
+    );
+}
+
+/// A bound naming a trait whose name the impl's file uses for another
+/// trait is written anyway, and the binder error names both traits.
+#[test]
+fn add_missing_members_writes_a_taken_bound_and_the_error_names_both() {
+    check_library_missing_members_fix(
+        r#"
+//- a.must
+trait Show = requires { show: fn(Self) -> usize; };
+trait Each = requires { each: fn::<T: Show>(Self, T) -> usize; };
+//- b.must
+use a::Each;
+trait Show = requires { other: fn(Self) -> usize; };
+type P = struct { x: usize } with {
+    impl Each {}
+};
+"#,
+        "b.must",
+        r#"
+use a::Each;
+trait Show = requires { other: fn(Self) -> usize; };
+type P = struct { x: usize } with {
+    impl Each {
+        each = fn::<T: Show>(a: Self, b: T) -> usize { panic("unimplemented each") };
+    }
+};
+"#,
+        expect![[r#"
+            b.must: member `each`'s generic binder does not match `Each`'s requirement (arity, kinds and bounds must agree, the bounds in the requirement's order): the requirement's bound is `a::Show`, this one is `b::Show`
         "#]],
     );
 }
@@ -409,10 +443,10 @@ type P = struct { x: usize } with {
     );
 }
 
-/// A requirement naming a builtin the impl's file shadows gets no stub,
-/// and nothing imported for it.
+/// A requirement naming a builtin the impl's file shadows is written with
+/// the builtin's name; nothing is imported for the builtin.
 #[test]
-fn add_missing_members_skips_a_requirement_the_impl_file_cannot_name() {
+fn add_missing_members_writes_a_shadowed_builtin() {
     check_library_missing_members_fix(
         r#"
 //- a.must
@@ -430,16 +464,18 @@ type P = struct { x: bool } with {
 "#,
         "b.must",
         r#"
+use a::Cmp;
 use a::Ord;
 type usize = struct { x: bool };
 type P = struct { x: bool } with {
     impl Ord {
+        ord = fn(a: Self, b: Cmp) -> usize { panic("unimplemented ord") };
         id = fn(a: Self) -> Self { panic("unimplemented id") };
     }
 };
 "#,
         expect![[r#"
-            b.must: this impl of `Ord` is missing the member `ord`
+            b.must: member `ord` does not match `Ord`'s requirement: expected `fn(b::P, a::Cmp) -> usize`, found `fn(b::P, a::Cmp) -> b::usize`
         "#]],
     );
 }

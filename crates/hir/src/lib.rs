@@ -2880,9 +2880,9 @@ fn requirement_members(db: &dyn Db, trait_loc: &ItemLoc, names: &[&str]) -> Vec<
 const ADD_MISSING_MEMBERS: &str = "Add missing members";
 
 /// The "Add missing members" quick fix: a stub for each of `stubbed` (the
-/// missing requirements that spell their full signature) that `speller` can
-/// write, after the impl's last member or its `{`, with the `use` items its
-/// names need. A body-elided impl (`impl T;`) gets a body.
+/// missing requirements that spell their full signature), after the impl's
+/// last member or its `{`, with the `use` items its names need. A
+/// body-elided impl (`impl T;`) gets a body.
 fn missing_members_fix(
     mut speller: StubSpeller<'_>,
     element: &ast::ImplElement,
@@ -2938,8 +2938,8 @@ fn members_fix(
 }
 
 /// Whether `member`, the syntax of one of the `missing` requirements,
-/// spells its full signature. One that doesn't carries its own error and
-/// gets no stub.
+/// spells its full signature. One that doesn't carries its own error: the
+/// quick fix writes no member for it, and completion offers just `name =`.
 fn spells_full_signature(missing: &[&item_tree::TraitRequirement], member: &ast::Member) -> bool {
     let name = member.name().map(|n| n.text());
     missing
@@ -2970,22 +2970,19 @@ impl StubHead {
 
 /// The head of a member stub for a requirement, its types written as
 /// `speller` spells them. The parameters get plain names; the
-/// unused-binding warning and its rename fix cover them. On `None` the
-/// speller keeps none of the imports it took on the way.
+/// unused-binding warning and its rename fix cover them. `None` only for a
+/// requirement that does not spell its full signature, before anything is
+/// spelled.
 fn member_stub(speller: &mut StubSpeller<'_>, req: &ast::Member) -> Option<StubHead> {
-    let mark = speller.mark();
-    let stub = write_member_stub(speller, req);
-    if stub.is_none() {
-        speller.reset(mark);
-    }
-    stub
-}
-
-fn write_member_stub(speller: &mut StubSpeller<'_>, req: &ast::Member) -> Option<StubHead> {
     let name = req.name()?.text();
     let Some(ast::Type::FnType(fn_type)) = req.ty() else {
         return None;
     };
+    let param_types = fn_type
+        .params_types()
+        .into_iter()
+        .collect::<Option<Vec<_>>>()?;
+    let ret_type = fn_type.ret_type()?.ty()?;
     let binder: Vec<String> = fn_type
         .syntax()
         .descendants()
@@ -2997,20 +2994,20 @@ fn write_member_stub(speller: &mut StubSpeller<'_>, req: &ast::Member) -> Option
         .map(|name| name.text())
         .collect();
     let binder_text = match fn_type.generic_param_list() {
-        Some(list) => speller.spell(list.syntax(), &binder)?,
+        Some(list) => speller.spell(list.syntax(), &binder),
         None => String::new(),
     };
-    let params = fn_type
-        .params_types()
-        .into_iter()
-        .enumerate()
+    let params = (param_types.iter().enumerate())
         .map(|(index, ty)| {
-            let ty = speller.spell(ty?.syntax(), &binder)?;
-            Some(format!("{}: {ty}", stub_param_name(index)))
+            format!(
+                "{}: {}",
+                stub_param_name(index),
+                speller.spell(ty.syntax(), &binder)
+            )
         })
-        .collect::<Option<Vec<_>>>()?
+        .collect::<Vec<_>>()
         .join(", ");
-    let ret = speller.spell(fn_type.ret_type()?.ty()?.syntax(), &binder)?;
+    let ret = speller.spell(ret_type.syntax(), &binder);
     Some(StubHead {
         requirement: fn_type.syntax().text().to_string(),
         head: format!("{name} = fn{binder_text}({params}) -> {ret}"),
@@ -3026,8 +3023,7 @@ pub struct MemberStub {
     /// whatever of it the trait wrote.
     pub requirement: String,
     /// The member up to its body, `name = fn(a: Self) -> usize`; just
-    /// `name =` when the requirement does not spell its full signature or
-    /// names an item the impl's file has no free name for.
+    /// `name =` when the requirement does not spell its full signature.
     pub head: String,
     /// The edit adding the `use` items this stub's names need in the
     /// impl's file, if they need any.
@@ -3075,9 +3071,11 @@ pub fn missing_member_stubs(
         .filter_map(|req| {
             let name = req.name()?.text();
             let mut speller = StubSpeller::new(db, trait_loc.file, file);
-            let stub = spells_full_signature(&missing, req)
-                .then(|| member_stub(&mut speller, req))
-                .flatten();
+            let stub = if spells_full_signature(&missing, req) {
+                member_stub(&mut speller, req)
+            } else {
+                None
+            };
             Some(match stub {
                 Some(stub) => MemberStub {
                     name: stub.name,
@@ -3100,7 +3098,12 @@ pub fn missing_member_stubs(
 /// Writes a requirement's types for an impl in another file. A type or
 /// trait name the impl's file resolves to something else is written as the
 /// impl file's own name for that item, or imported under its declared name
-/// when the impl's file has that name free.
+/// when the impl's file has that name free. Otherwise it is written as the
+/// trait's file wrote it, and the member's signature error says which type
+/// was meant.
+///
+/// TODO: halvko/must#285: write a module path (`a::Cmp`) for a name the
+/// impl's file has taken, once type position takes one.
 ///
 /// TODO: halvko/must#252: names are checked against file scope only. Once
 /// trait impls on generic types land, the self type's generic params hide
@@ -3130,17 +3133,6 @@ impl<'db> StubSpeller<'db> {
         }
     }
 
-    /// How many items the speller imports, for [`Self::reset`].
-    fn mark(&self) -> usize {
-        self.imports.len()
-    }
-
-    /// Drops the imports added since `mark`: a stub that failed halfway
-    /// needs none of them.
-    fn reset(&mut self, mark: usize) {
-        self.imports.truncate(mark);
-    }
-
     /// The edit adding the `use` items the stubs need, if they need any.
     fn imports_edit(&self) -> Option<syntax::TextEdit> {
         (!self.imports.is_empty()).then(|| {
@@ -3152,8 +3144,8 @@ impl<'db> StubSpeller<'db> {
 
     /// `node`'s text with each type and trait name spelled for the impl's
     /// file. `binder` names the params of the binders in it, which stay as
-    /// written. `None` when a name has no spelling there.
-    fn spell(&mut self, node: &syntax::SyntaxNode, binder: &[String]) -> Option<String> {
+    /// written.
+    fn spell(&mut self, node: &syntax::SyntaxNode, binder: &[String]) -> String {
         let start = node.text_range().start();
         let mut text = node.text().to_string();
         let mut respelled = Vec::new();
@@ -3165,7 +3157,7 @@ impl<'db> StubSpeller<'db> {
             if name.is_empty() || name == "Self" || binder.contains(&name) {
                 continue;
             }
-            let spelling = self.spelling(&name)?;
+            let spelling = self.spelling(&name);
             if spelling != name {
                 respelled.push((name_ref.syntax().text_range() - start, spelling));
             }
@@ -3173,23 +3165,25 @@ impl<'db> StubSpeller<'db> {
         for (range, spelling) in respelled.into_iter().rev() {
             text.replace_range(std::ops::Range::<usize>::from(range), &spelling);
         }
-        Some(text)
+        text
     }
 
-    /// What the impl's file calls the item `name` names in the trait's file.
-    fn spelling(&mut self, name: &str) -> Option<String> {
+    /// What the impl's file calls the item `name` names in the trait's
+    /// file: its own name for it, or the declared name, imported when the
+    /// impl's file has it free and written as is when not.
+    fn spelling(&mut self, name: &str) -> String {
         if self.trait_file == self.impl_file {
-            return Some(name.to_owned());
+            return name.to_owned();
         }
         let wanted = scopes::file_scope(self.db, self.trait_file).resolve(name);
         let scope = scopes::file_scope(self.db, self.impl_file);
         if scope.resolve(name) == wanted {
-            return Some(name.to_owned());
+            return name.to_owned();
         }
         // A builtin the impl's file shadows, or an ambiguous name, has no
-        // spelling there.
+        // other spelling there.
         let Some(Resolution::TypeItem(loc) | Resolution::TraitItem(loc)) = &wanted else {
-            return None;
+            return name.to_owned();
         };
         if let Some(own) = scope
             .iter()
@@ -3197,24 +3191,23 @@ impl<'db> StubSpeller<'db> {
             .map(|(own, _)| own)
             .min()
         {
-            return Some(own.to_owned());
+            return own.to_owned();
         }
         if let Some(import) = self.imports.iter().find(|import| import.loc == *loc) {
-            return Some(import.name.clone());
+            return import.name.clone();
         }
-        let name = item_source(self.db, loc.to_id(self.db))?.name()?.text();
-        let free = scope.resolve(&name).is_none()
-            && scopes::Builtin::by_name(&name).is_none()
-            && !self.imports.iter().any(|import| import.name == name);
-        if !free {
-            return None;
+        let declared = loc.display_name().to_owned();
+        let free = scope.resolve(&declared).is_none()
+            && scopes::Builtin::by_name(&declared).is_none()
+            && !self.imports.iter().any(|import| import.name == declared);
+        if let (true, Some(module)) = (free, library::module_path(self.db, loc.file)) {
+            self.imports.push(StubImport {
+                loc: loc.clone(),
+                module,
+                name: declared.clone(),
+            });
         }
-        self.imports.push(StubImport {
-            loc: loc.clone(),
-            module: library::module_path(self.db, loc.file)?,
-            name: name.clone(),
-        });
-        Some(name)
+        declared
     }
 }
 
@@ -3487,7 +3480,7 @@ fn trait_definition_diagnostics(db: &dyn Db, file: SourceFile, diagnostics: &mut
                 continue;
             }
             let range = || member_ranges.get(&member.name, member.disambiguator);
-            if !traits::binders_match(
+            if let Err(mismatch) = traits::binders_match(
                 db,
                 (trait_loc.file, &req.generics),
                 (site.owner.file, &member.generics),
@@ -3497,16 +3490,26 @@ fn trait_definition_diagnostics(db: &dyn Db, file: SourceFile, diagnostics: &mut
                 };
                 // TODO: halvko/must#163: bounds in any order, and the
                 // message stops naming one.
+                let mut message = format!(
+                    "member `{}`'s generic binder does not match `{}`'s requirement \
+                     (arity, kinds and bounds must agree, the bounds in the requirement's \
+                     order)",
+                    req.name,
+                    trait_loc.display_name(),
+                );
+                // A bound written alike on both sides can still name two
+                // traits (a file's own `Show` against the trait file's).
+                if let Some((wanted, written)) = mismatch.look_alike_bound() {
+                    message.push_str(&format!(
+                        ": the requirement's bound is `{}`, this one is `{}`",
+                        ty::qualified_name(db, wanted),
+                        ty::qualified_name(db, written),
+                    ));
+                }
                 diagnostics.push(Diagnostic {
                     range,
                     severity: Severity::Error,
-                    message: format!(
-                        "member `{}`'s generic binder does not match `{}`'s requirement \
-                         (arity, kinds and bounds must agree, the bounds in the requirement's \
-                         order)",
-                        req.name,
-                        trait_loc.display_name(),
-                    ),
+                    message,
                     fix: None,
                     related: requirement_related(db, trait_loc, &req.name),
                 });
@@ -3526,6 +3529,7 @@ fn trait_definition_diagnostics(db: &dyn Db, file: SourceFile, diagnostics: &mut
                 let Some(range) = range() else {
                     continue;
                 };
+                let (expected_text, actual_text) = ty::display_pair(db, &expected, &actual);
                 diagnostics.push(Diagnostic {
                     range,
                     severity: Severity::Error,
@@ -3534,8 +3538,8 @@ fn trait_definition_diagnostics(db: &dyn Db, file: SourceFile, diagnostics: &mut
                          found `{}`",
                         req.name,
                         trait_loc.display_name(),
-                        expected.display(),
-                        actual.display()
+                        expected_text,
+                        actual_text,
                     ),
                     fix: None,
                     related: requirement_related(db, trait_loc, &req.name),
@@ -4275,10 +4279,9 @@ fn const_annotation_arg_error(
             if expected.contains_error() || expected == found {
                 return None;
             }
+            let (expected, found) = ty::display_pair(db, &expected, &found);
             Some(format!(
-                "type mismatch: expected `{}`, found `{}`",
-                expected.display(),
-                found.display()
+                "type mismatch: expected `{expected}`, found `{found}`"
             ))
         }
         Some(ast::Expr::PathExpr(path)) => {
@@ -4375,10 +4378,9 @@ fn const_param_agreement_error(
     if expected.contains_error() || found.contains_error() || expected == found {
         return None;
     }
+    let (expected, found) = ty::display_pair(db, &expected, &found);
     Some(format!(
-        "type mismatch: expected `{}`, found `{}`",
-        expected.display(),
-        found.display()
+        "type mismatch: expected `{expected}`, found `{found}`"
     ))
 }
 

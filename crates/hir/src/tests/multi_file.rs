@@ -421,7 +421,30 @@ type Q = struct { a: usize } with {
 "#,
         // TODO: halvko/must#163: bounds may come in any order; the message stops naming one.
         expect![[r#"
-            c.must 105..106: member `m`'s generic binder does not match `D`'s requirement (arity, kinds and bounds must agree, the bounds in the requirement's order) (`m` is required by `D` here at b.must 67..68)
+            c.must 105..106: member `m`'s generic binder does not match `D`'s requirement (arity, kinds and bounds must agree, the bounds in the requirement's order): the requirement's bound is `b::W`, this one is `c::W` (`m` is required by `D` here at b.must 67..68)
+        "#]],
+    );
+}
+
+/// The look-alike bound is found among the traits the binders compare,
+/// not by position: here the requirement's `W` is its second bound.
+#[test]
+fn an_impl_binder_names_a_look_alike_bound_at_another_position() {
+    check_library_diagnostics(
+        r#"
+//- b.must
+trait E = requires { e: fn(Self) -> usize; };
+trait W = requires { p: fn(Self) -> usize; };
+trait D = requires { m: fn::<X: E + W>(Self, X) -> usize; };
+//- c.must
+use b::{D, E};
+trait W = requires { q: fn(Self) -> usize; };
+type Q = struct { a: usize } with {
+    impl D { m = fn::<X: W>(x: Q, v: X) -> usize { 1 }; }
+};
+"#,
+        expect![[r#"
+            c.must 110..111: member `m`'s generic binder does not match `D`'s requirement (arity, kinds and bounds must agree, the bounds in the requirement's order): the requirement's bound is `b::W`, this one is `c::W` (`m` is required by `D` here at b.must 113..114)
         "#]],
     );
 }
