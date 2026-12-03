@@ -946,12 +946,16 @@ type T = usize;
     );
     // Same for the `extern` marker, which leads its item.
     let parse = crate::parse(
-        "static f = fn (n: usize) -> usize { match n {\n    -x => 1\nunsafe extern static g: unsafe fn() -> usize;\n",
+        r#"
+static f = fn (n: usize) -> usize { match n {
+    -x => 1
+unsafe extern("must") static g: unsafe fn() -> usize;
+"#,
     );
     let msgs: Vec<_> = parse.errors().iter().map(|e| e.message.clone()).collect();
     assert_eq!(msgs, ["expected a pattern", "expected `}`"], "{msgs:?}");
     assert!(
-        parse.debug_dump().contains("EXTERN_KW@65..71"),
+        parse.debug_dump().contains("EXTERN_KW@66..72"),
         "the `extern` declaration must survive the skip: {}",
         parse.debug_dump()
     );

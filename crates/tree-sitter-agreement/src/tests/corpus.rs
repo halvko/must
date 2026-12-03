@@ -263,8 +263,8 @@ static old = fn (b: Boxed<usize>) -> usize { b.value };
     (
         "malformed extern statics",
         r#"
-extern static valued: unsafe fn(usize) -> usize = fn (n: usize) -> usize { n };
-extern static live: unsafe fn(u8.&raw, usize) -> isize;
+extern("must") static valued: unsafe fn(usize) -> usize = fn (n: usize) -> usize { n };
+extern("must") static live: unsafe fn(u8.&raw, usize) -> isize;
 "#,
     ),
     (

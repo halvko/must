@@ -2438,7 +2438,7 @@ program can also declare an `extern` item of its own, and the compiler learns
 nothing at all about what it does:
 
 ```must
-unsafe extern static read: unsafe fn(u8.&raw, usize) -> isize;
+unsafe extern("must") static read: unsafe fn(u8.&raw, usize) -> isize;
 ```
 
 Read that as what it is: a DECLARATION. There is no `=` and no value,
@@ -2446,31 +2446,43 @@ because an `extern` item does not set anything to anything — it promises that
 something with this name and this type exists, and whatever provides it is
 on the other side of the boundary.
 
-THE DECLARATION IS THE WHOLE CONTRACT: the item's own name is the name the
-host is asked for (a compiled module imports it as `must.read`,
-`must.print`'s sibling), and the type written here is the one machine
+THE DECLARATION IS THE WHOLE CONTRACT. `extern("must")` names the PROVIDER,
+the other side that supplies the function, and the item's own name is the
+name it is asked for: a compiled module imports this one as `must.read`. When
+the other side spells the name differently, a second string says so:
+
+```must
+unsafe extern("wasi_snapshot_preview1") static fd_write:
+    unsafe fn(u32, Iovec.&raw, u32, u32.&raw) -> u16;
+unsafe extern("wasi:cli/stdin@0.2.0", "get-stdin") static get_stdin: fn() -> u32;
+```
+
+Both strings are the other side's spelling, not Must names, and the provider
+is required: there is no default host. The pair is the function's identity,
+so two declarations of one pair must have the same type, and the compiler
+refuses them if they do not. The type written here is the one machine
 signature the host must provide. An unwritten return type means `()`, since
 there is no body to infer one from, and nothing in the type may be left to
 inference either: a `_` in it would leave part of the contract unwritten,
 with no body to write it. Everything refused is that same sentence from
-another side — an `extern static` may not have an initializer, may not be a
+another side — an `extern` item may not have an initializer, may not be a
 `const`/`type`/`trait`, and must declare a function type, written in full.
 
 Two markers lead the declaration, and they are two different obligations.
 `extern` says the name comes from outside. `unsafe` is the VOUCH: it asserts
 that the signature written here is what the host really provides — a claim
 nothing on this side can check, so a human makes it. Both are required, in
-that order, before the keyword (`unsafe extern static ...`); `extern static
-...` alone is an error with a fix that inserts the vouch, and any other
-arrangement (`extern unsafe static ...`, `static unsafe extern ...`) is an
-error with a fix that rewrites it as `unsafe extern static ...`.
+that order, before the keyword (`unsafe extern("p") static ...`); `extern("p")
+static ...` alone is an error with a fix that inserts the vouch, and any other
+arrangement (`extern("p") unsafe static ...`, `static unsafe extern("p") ...`)
+is an error with a fix that rewrites it as `unsafe extern("p") static ...`.
 
 CALLING is a separate question, and it is answered by the TYPE alone —
 `unsafe fn(...)` needs an `unsafe { ... }` block at the call, `fn(...)`
 needs none, wherever the call happens:
 
 ```must
-unsafe extern static now: fn() -> i64;
+unsafe extern("clock") static now: fn() -> i64;
 static safe = fn () -> i64 { now() };
 
 static f = fn (p: u8.&raw) -> isize { unsafe { read(p, 8) } };
@@ -2486,7 +2498,7 @@ because the declarer already vouched, on the declaration, that this is what
 is `extern`*; it is unsafe to call exactly when its type says so, the same rule
 every other function value is judged by.
 
-`extern` DATA (`unsafe extern static x: usize`) is a shape this spelling
+`extern` DATA (`unsafe extern("p") static x: usize`) is a shape this spelling
 admits and the language does not support yet — it is refused rather than
 guessed at.
 
@@ -2510,8 +2522,9 @@ there is no host at compile time.
 The *compiler* checks no `extern` item's signature against any host — one that did
 would have to know every host, which is the coupling `extern` exists to
 avoid. What happens instead is that each host answers for itself, and does it
-thoroughly. The interpreter provides exactly one primitive, `read`, the
-POSIX-shaped byte read: it fills the caller's buffer with at most `len` bytes
+thoroughly. The interpreter provides `must.read` and the part of WASI preview 1
+a platform starts with: `fd_read`, `fd_write` and `proc_exit` from
+`wasi_snapshot_preview1`. `must.read` is the POSIX-shaped byte read: it fills the caller's buffer with at most `len` bytes
 and answers a count, `0` at end of input, or a negative `-errno`. A short
 read is real and is not end of input. The count comes back as a signed
 machine word, so both `isize` (which is what POSIX calls it) and `i64` are
@@ -2527,12 +2540,12 @@ An `extern` item the interpreter does not provide is refused by name when it is
 called, rather than silently doing nothing:
 
 ```
-runtime error: no host implementation for the `extern` item `launch_missiles`
-  — the interpreter provides `read` and nothing else
+runtime error: no host implementation for `must.launch_missiles` (the `extern`
+  item `launch_missiles`); the interpreter provides `must.read`, ...
 ```
 
 A compiled module has its own reservation: `must.print` is already imported
-for the builtin `print`, so an `extern` item may not claim that name — a module
+for the builtin `print`, so an `extern` item may not claim that pair — a module
 cannot import one name twice.
 
 Turning `read`'s bare count into something a Must program can match on is
@@ -2545,11 +2558,11 @@ library.
 `examples/stdin_lib.must` is the proof: it reads lines from standard input
 using nothing the compiler knows about except the ability to move bytes.
 
-The host provides one primitive, POSIX's `read`, declared by the program
-itself:
+The library needs one primitive from the host, POSIX's `read`, which the
+`must` provider supplies and the program declares itself:
 
 ```must
-unsafe extern static read: unsafe fn(u8.&raw, usize) -> isize;
+unsafe extern("must") static read: unsafe fn(u8.&raw, usize) -> isize;
 ```
 
 Fill a caller-owned buffer with at most `len` bytes; answer how many, `0` at
@@ -2708,7 +2721,7 @@ second iteration disposed of something already gone.
 == Running compiled modules
 
 A compiled module's imports are `must.print(ptr, len)` plus whatever
-`extern static` declarations the program itself made, and it exports one
+`extern` items the program itself calls, each from its own provider, and it exports one
 function, `main` (the entry expression compiled in, chosen with `must
 compile -e <expression>`, default `main()`). Two tools in `tools/` run one:
 `wasm-run.mjs` from the command line, `playground.html` by opening it in a

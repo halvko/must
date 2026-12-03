@@ -47,9 +47,44 @@ pub struct ItemData {
     /// Only meaningful on a `type` item; `validation` rejects the clause
     /// everywhere else, and the flag stays `false` there.
     pub only_move: bool,
-    /// Declared `extern` (`unsafe extern static name: T;`). False when the
-    /// item writes a value.
+    /// Declared `extern` (`unsafe extern("p") static name: T;`). False when
+    /// the item writes a value.
     pub is_extern: bool,
+    /// Where an `extern` item comes from. `None` on every other item, and on
+    /// an `extern` item whose provider is missing (a syntax error says so).
+    pub extern_link: Option<ExternLink>,
+}
+
+/// An `extern` item's identity on the other side (E6): the provider that
+/// supplies it and the name it goes by there. Two declarations of one link
+/// are one foreign function, so they must agree on its signature.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ExternLink {
+    /// `wasi_snapshot_preview1`, `must`, `c`: a wasm import module, a host
+    /// registry key, a native library's logical name.
+    pub provider: String,
+    /// The foreign name: the written override, else the item's own name.
+    pub name: String,
+}
+
+impl std::fmt::Display for ExternLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}", self.provider, self.name)
+    }
+}
+
+/// The link an `extern` item declares, read off its provider list.
+fn extern_link(item: &ast::StaticItem, item_name: &str) -> Option<ExternLink> {
+    let provider = item.extern_provider()?;
+    let cooked = |token: syntax::SyntaxToken| crate::body::unescape(token.text());
+    let link = ExternLink {
+        provider: cooked(provider.provider()?),
+        name: provider
+            .foreign_name()
+            .map(cooked)
+            .unwrap_or_else(|| item_name.to_owned()),
+    };
+    (!link.provider.is_empty() && !link.name.is_empty()).then_some(link)
 }
 
 /// One generic parameter of an item's binder, in declaration order — the
@@ -636,8 +671,14 @@ pub fn item_tree(db: &dyn Db, file: SourceFile) -> ItemTree {
                     // mention them and is not consulted.
                     type_ref_from_fn_literal(it.body())
                 };
+                let name = item.name().map(|n| n.text()).unwrap_or_default();
+                let extern_link = if is_extern {
+                    extern_link(it, &name)
+                } else {
+                    None
+                };
                 ItemData {
-                    name: item.name().map(|n| n.text()).unwrap_or_default(),
+                    name,
                     kind: ItemKind::Value(if it.is_const() {
                         Constness::Const
                     } else {
@@ -651,6 +692,7 @@ pub fn item_tree(db: &dyn Db, file: SourceFile) -> ItemTree {
                     // Never where a value is written (see
                     // `ast::StaticItem::declares_extern`).
                     is_extern,
+                    extern_link,
                 }
             }
             ast::Item::TypeItem(it) => ItemData {
@@ -672,6 +714,7 @@ pub fn item_tree(db: &dyn Db, file: SourceFile) -> ItemTree {
                 // Only a `static` can be `extern` (validation says so); a
                 // marker written here is superset-parsed and inert.
                 is_extern: false,
+                extern_link: None,
             },
             ast::Item::TraitItem(it) => ItemData {
                 name: item.name().map(|n| n.text()).unwrap_or_default(),
@@ -685,6 +728,7 @@ pub fn item_tree(db: &dyn Db, file: SourceFile) -> ItemTree {
                     it.requires_def().and_then(|def| def.generic_param_list()),
                 ),
                 is_extern: false,
+                extern_link: None,
                 // Superset-parsed here too: a trait classifies types, so
                 // it has no ceiling of its own.
                 only_move: false,

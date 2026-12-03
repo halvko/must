@@ -35,12 +35,16 @@ const f = fn (n: usize) -> usize { n };
 Extern item
 ==================
 
-unsafe extern static read: unsafe fn(u8.&raw mut, usize) -> isize;
+unsafe extern("must") static read: unsafe fn(u8.&raw mut, usize) -> isize;
+unsafe extern("wasi:cli/stdin@0.2.0", "get-stdin") static get_stdin: fn() -> u32;
 
 ---
 
 (source_file
   (static_item
+    (extern_provider
+      (string
+        (string_content)))
     (identifier)
     (fn_type
       (param_list
@@ -51,6 +55,18 @@ unsafe extern static read: unsafe fn(u8.&raw mut, usize) -> isize;
         (param
           (path_type
             (identifier))))
+      (ret_type
+        (path_type
+          (identifier)))))
+  (static_item
+    (extern_provider
+      (string
+        (string_content))
+      (string
+        (string_content)))
+    (identifier)
+    (fn_type
+      (param_list)
       (ret_type
         (path_type
           (identifier))))))

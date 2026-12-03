@@ -616,7 +616,7 @@ static c = fn () -> bool { pair(false, true) };
 #[test]
 fn unsafe_caller_joins_with_safe_callers_of_the_same_shape() {
     let src = r#"
-unsafe extern static u: unsafe fn(usize) -> usize;
+unsafe extern("must") static u: unsafe fn(usize) -> usize;
 static k = fn (n: usize) -> usize { n };
 static id = fn (x) { x };
 static a = fn () -> () { let _ = id(k); };
@@ -639,8 +639,8 @@ static d = fn () -> () { let _ = id(true); };
     check_diagnostics(
         src,
         expect![[r#"
-        281..283: `id` is `fn(unsafe fn(usize) -> usize) -> unsafe fn(usize) -> usize` here, as `a`, `b` and `c` make it, but this use makes it `fn(bool) -> bool` (`a` is defined here at 126..127) (`b` is defined here at 169..170) (`c` is defined here at 212..213)
-    "#]],
+            289..291: `id` is `fn(unsafe fn(usize) -> usize) -> unsafe fn(usize) -> usize` here, as `a`, `b` and `c` make it, but this use makes it `fn(bool) -> bool` (`a` is defined here at 134..135) (`b` is defined here at 177..178) (`c` is defined here at 220..221)
+        "#]],
     );
 }
 
@@ -704,7 +704,7 @@ static d = fn () -> () { let _ = id(true); };
 #[test]
 fn safe_and_unsafe_votes_join_to_unsafe() {
     let src = r#"
-unsafe extern static u: unsafe fn(usize) -> usize;
+unsafe extern("must") static u: unsafe fn(usize) -> usize;
 static k: fn(usize) -> usize = fn (n) { n };
 static id = fn (x) { x };
 static a = fn () -> usize { id(k)(1) };
@@ -725,8 +725,8 @@ static c = fn () -> () { let _ = id(u); };
     check_diagnostics(
         src,
         expect![[r#"
-            151..153: `id` is `fn(unsafe fn(usize) -> usize) -> unsafe fn(usize) -> usize` here, as `c` makes it, but this use makes it `fn(fn(usize) -> usize) -> fn(usize) -> usize` (`c` is defined here at 210..211)
-            191..193: `id` is `fn(unsafe fn(usize) -> usize) -> unsafe fn(usize) -> usize` here, as `c` makes it, but this use makes it `fn(fn(usize) -> usize) -> fn(usize) -> usize` (`c` is defined here at 210..211)
+            159..161: `id` is `fn(unsafe fn(usize) -> usize) -> unsafe fn(usize) -> usize` here, as `c` makes it, but this use makes it `fn(fn(usize) -> usize) -> fn(usize) -> usize` (`c` is defined here at 218..219)
+            199..201: `id` is `fn(unsafe fn(usize) -> usize) -> unsafe fn(usize) -> usize` here, as `c` makes it, but this use makes it `fn(fn(usize) -> usize) -> fn(usize) -> usize` (`c` is defined here at 218..219)
         "#]],
     );
 }
@@ -737,7 +737,7 @@ static c = fn () -> () { let _ = id(u); };
 #[test]
 fn votes_differing_in_a_nested_safety_tie() {
     let src = r#"
-unsafe extern static u: unsafe fn(usize) -> usize;
+unsafe extern("must") static u: unsafe fn(usize) -> usize;
 static k: fn(usize) -> usize = fn (n) { n };
 static id = fn (x) { x };
 static a = fn () -> () { let p: struct { f: fn(usize) -> usize } = struct { f = k }; let _ = id(p); };
@@ -758,13 +758,13 @@ static c = fn () -> () { let p: struct { f: unsafe fn(usize) -> usize } = struct
     check_diagnostics(
         src,
         expect![[r#"
-            216..218: callers disagree on the type of `id`: `a` makes it `fn(struct { f: fn(usize) -> usize }) -> struct { f: fn(usize) -> usize }`, `b` makes it `fn(struct { f: fn(usize) -> usize }) -> struct { f: fn(usize) -> usize }`, `c` makes it `fn(struct { f: unsafe fn(usize) -> usize }) -> struct { f: unsafe fn(usize) -> usize }`; add a type annotation to its definition (defined here at 104..106) (`a` is defined here at 130..131) (`b` is defined here at 233..234) (`c` is defined here at 336..337)
-            319..321: callers disagree on the type of `id`: `a` makes it `fn(struct { f: fn(usize) -> usize }) -> struct { f: fn(usize) -> usize }`, `b` makes it `fn(struct { f: fn(usize) -> usize }) -> struct { f: fn(usize) -> usize }`, `c` makes it `fn(struct { f: unsafe fn(usize) -> usize }) -> struct { f: unsafe fn(usize) -> usize }`; add a type annotation to its definition (defined here at 104..106) (`a` is defined here at 130..131) (`b` is defined here at 233..234) (`c` is defined here at 336..337)
-            429..431: callers disagree on the type of `id`: `a` makes it `fn(struct { f: fn(usize) -> usize }) -> struct { f: fn(usize) -> usize }`, `b` makes it `fn(struct { f: fn(usize) -> usize }) -> struct { f: fn(usize) -> usize }`, `c` makes it `fn(struct { f: unsafe fn(usize) -> usize }) -> struct { f: unsafe fn(usize) -> usize }`; add a type annotation to its definition (defined here at 104..106) (`a` is defined here at 130..131) (`b` is defined here at 233..234) (`c` is defined here at 336..337)
+            224..226: callers disagree on the type of `id`: `a` makes it `fn(struct { f: fn(usize) -> usize }) -> struct { f: fn(usize) -> usize }`, `b` makes it `fn(struct { f: fn(usize) -> usize }) -> struct { f: fn(usize) -> usize }`, `c` makes it `fn(struct { f: unsafe fn(usize) -> usize }) -> struct { f: unsafe fn(usize) -> usize }`; add a type annotation to its definition (defined here at 112..114) (`a` is defined here at 138..139) (`b` is defined here at 241..242) (`c` is defined here at 344..345)
+            327..329: callers disagree on the type of `id`: `a` makes it `fn(struct { f: fn(usize) -> usize }) -> struct { f: fn(usize) -> usize }`, `b` makes it `fn(struct { f: fn(usize) -> usize }) -> struct { f: fn(usize) -> usize }`, `c` makes it `fn(struct { f: unsafe fn(usize) -> usize }) -> struct { f: unsafe fn(usize) -> usize }`; add a type annotation to its definition (defined here at 112..114) (`a` is defined here at 138..139) (`b` is defined here at 241..242) (`c` is defined here at 344..345)
+            437..439: callers disagree on the type of `id`: `a` makes it `fn(struct { f: fn(usize) -> usize }) -> struct { f: fn(usize) -> usize }`, `b` makes it `fn(struct { f: fn(usize) -> usize }) -> struct { f: fn(usize) -> usize }`, `c` makes it `fn(struct { f: unsafe fn(usize) -> usize }) -> struct { f: unsafe fn(usize) -> usize }`; add a type annotation to its definition (defined here at 112..114) (`a` is defined here at 138..139) (`b` is defined here at 241..242) (`c` is defined here at 344..345)
         "#]],
     );
     let swapped = r#"
-unsafe extern static u: unsafe fn(usize) -> usize;
+unsafe extern("must") static u: unsafe fn(usize) -> usize;
 static k: fn(usize) -> usize = fn (n) { n };
 static id = fn (x) { x };
 static c = fn () -> () { let p: struct { f: unsafe fn(usize) -> usize } = struct { f = u }; let _ = id(p); };
@@ -785,9 +785,9 @@ static b = fn () -> () { let p: struct { f: fn(usize) -> usize } = struct { f = 
     check_diagnostics(
         swapped,
         expect![[r#"
-            223..225: callers disagree on the type of `id`: `c` makes it `fn(struct { f: unsafe fn(usize) -> usize }) -> struct { f: unsafe fn(usize) -> usize }`, `a` makes it `fn(struct { f: fn(usize) -> usize }) -> struct { f: fn(usize) -> usize }`, `b` makes it `fn(struct { f: fn(usize) -> usize }) -> struct { f: fn(usize) -> usize }`; add a type annotation to its definition (defined here at 104..106) (`c` is defined here at 130..131) (`a` is defined here at 240..241) (`b` is defined here at 343..344)
-            326..328: callers disagree on the type of `id`: `c` makes it `fn(struct { f: unsafe fn(usize) -> usize }) -> struct { f: unsafe fn(usize) -> usize }`, `a` makes it `fn(struct { f: fn(usize) -> usize }) -> struct { f: fn(usize) -> usize }`, `b` makes it `fn(struct { f: fn(usize) -> usize }) -> struct { f: fn(usize) -> usize }`; add a type annotation to its definition (defined here at 104..106) (`c` is defined here at 130..131) (`a` is defined here at 240..241) (`b` is defined here at 343..344)
-            429..431: callers disagree on the type of `id`: `c` makes it `fn(struct { f: unsafe fn(usize) -> usize }) -> struct { f: unsafe fn(usize) -> usize }`, `a` makes it `fn(struct { f: fn(usize) -> usize }) -> struct { f: fn(usize) -> usize }`, `b` makes it `fn(struct { f: fn(usize) -> usize }) -> struct { f: fn(usize) -> usize }`; add a type annotation to its definition (defined here at 104..106) (`c` is defined here at 130..131) (`a` is defined here at 240..241) (`b` is defined here at 343..344)
+            231..233: callers disagree on the type of `id`: `c` makes it `fn(struct { f: unsafe fn(usize) -> usize }) -> struct { f: unsafe fn(usize) -> usize }`, `a` makes it `fn(struct { f: fn(usize) -> usize }) -> struct { f: fn(usize) -> usize }`, `b` makes it `fn(struct { f: fn(usize) -> usize }) -> struct { f: fn(usize) -> usize }`; add a type annotation to its definition (defined here at 112..114) (`c` is defined here at 138..139) (`a` is defined here at 248..249) (`b` is defined here at 351..352)
+            334..336: callers disagree on the type of `id`: `c` makes it `fn(struct { f: unsafe fn(usize) -> usize }) -> struct { f: unsafe fn(usize) -> usize }`, `a` makes it `fn(struct { f: fn(usize) -> usize }) -> struct { f: fn(usize) -> usize }`, `b` makes it `fn(struct { f: fn(usize) -> usize }) -> struct { f: fn(usize) -> usize }`; add a type annotation to its definition (defined here at 112..114) (`c` is defined here at 138..139) (`a` is defined here at 248..249) (`b` is defined here at 351..352)
+            437..439: callers disagree on the type of `id`: `c` makes it `fn(struct { f: unsafe fn(usize) -> usize }) -> struct { f: unsafe fn(usize) -> usize }`, `a` makes it `fn(struct { f: fn(usize) -> usize }) -> struct { f: fn(usize) -> usize }`, `b` makes it `fn(struct { f: fn(usize) -> usize }) -> struct { f: fn(usize) -> usize }`; add a type annotation to its definition (defined here at 112..114) (`c` is defined here at 138..139) (`a` is defined here at 248..249) (`b` is defined here at 351..352)
         "#]],
     );
 }
@@ -800,7 +800,7 @@ static b = fn () -> () { let p: struct { f: fn(usize) -> usize } = struct { f = 
 #[test]
 fn join_contradicting_every_winner_leaves_the_member_undecided() {
     let src = r#"
-unsafe extern static u: unsafe fn(usize) -> usize;
+unsafe extern("must") static u: unsafe fn(usize) -> usize;
 static k: fn(usize) -> usize = fn (n) { n };
 static pick = fn (x, y) { struct { p = x, q = y } };
 static a = fn () { pick(u, k).q(1) };
@@ -821,9 +821,9 @@ static c = fn (z) { pick(z, z) };
     check_diagnostics(
         src,
         expect![[r#"
-            169..173: callers disagree on the type of `pick`: `a` makes it `fn(unsafe fn(usize) -> usize, fn(usize) -> usize) -> struct { p: unsafe fn(usize) -> usize, q: fn(usize) -> usize }`, `b` makes it `fn(fn(usize) -> usize, unsafe fn(usize) -> usize) -> struct { p: fn(usize) -> usize, q: unsafe fn(usize) -> usize }`; add a type annotation to its definition (defined here at 104..108) (`a` is defined here at 157..158) (`b` is defined here at 195..196)
-            207..211: callers disagree on the type of `pick`: `a` makes it `fn(unsafe fn(usize) -> usize, fn(usize) -> usize) -> struct { p: unsafe fn(usize) -> usize, q: fn(usize) -> usize }`, `b` makes it `fn(fn(usize) -> usize, unsafe fn(usize) -> usize) -> struct { p: fn(usize) -> usize, q: unsafe fn(usize) -> usize }`; add a type annotation to its definition (defined here at 104..108) (`a` is defined here at 157..158) (`b` is defined here at 195..196)
-            246..250: callers disagree on the type of `pick`: `a` makes it `fn(unsafe fn(usize) -> usize, fn(usize) -> usize) -> struct { p: unsafe fn(usize) -> usize, q: fn(usize) -> usize }`, `b` makes it `fn(fn(usize) -> usize, unsafe fn(usize) -> usize) -> struct { p: fn(usize) -> usize, q: unsafe fn(usize) -> usize }`; add a type annotation to its definition (defined here at 104..108) (`a` is defined here at 157..158) (`b` is defined here at 195..196)
+            177..181: callers disagree on the type of `pick`: `a` makes it `fn(unsafe fn(usize) -> usize, fn(usize) -> usize) -> struct { p: unsafe fn(usize) -> usize, q: fn(usize) -> usize }`, `b` makes it `fn(fn(usize) -> usize, unsafe fn(usize) -> usize) -> struct { p: fn(usize) -> usize, q: unsafe fn(usize) -> usize }`; add a type annotation to its definition (defined here at 112..116) (`a` is defined here at 165..166) (`b` is defined here at 203..204)
+            215..219: callers disagree on the type of `pick`: `a` makes it `fn(unsafe fn(usize) -> usize, fn(usize) -> usize) -> struct { p: unsafe fn(usize) -> usize, q: fn(usize) -> usize }`, `b` makes it `fn(fn(usize) -> usize, unsafe fn(usize) -> usize) -> struct { p: fn(usize) -> usize, q: unsafe fn(usize) -> usize }`; add a type annotation to its definition (defined here at 112..116) (`a` is defined here at 165..166) (`b` is defined here at 203..204)
+            254..258: callers disagree on the type of `pick`: `a` makes it `fn(unsafe fn(usize) -> usize, fn(usize) -> usize) -> struct { p: unsafe fn(usize) -> usize, q: fn(usize) -> usize }`, `b` makes it `fn(fn(usize) -> usize, unsafe fn(usize) -> usize) -> struct { p: fn(usize) -> usize, q: unsafe fn(usize) -> usize }`; add a type annotation to its definition (defined here at 112..116) (`a` is defined here at 165..166) (`b` is defined here at 203..204)
         "#]],
     );
 }

@@ -154,20 +154,21 @@ fn highlights_mutable_param_declaration_and_uses() {
 #[test]
 fn highlights_a_fn_types_parameters_as_types() {
     check_highlights(
-        "unsafe extern static read: unsafe fn(u8.&raw, usize) -> isize;",
+        "unsafe extern(\"must\") static read: unsafe fn(u8.&raw, usize) -> isize;",
         expect_test::expect![[r#"
             0..6 "unsafe" Keyword
             7..13 "extern" Keyword
-            14..20 "static" Keyword
-            21..25 "read" Function.declaration.static
-            27..33 "unsafe" Keyword
-            34..36 "fn" Keyword
-            37..39 "u8" Type.defaultLibrary
-            40..41 "&" Operator
-            41..44 "raw" Keyword
-            46..51 "usize" Type.defaultLibrary
-            53..55 "->" Operator
-            56..61 "isize" Type.defaultLibrary
+            14..20 "\"must\"" String
+            22..28 "static" Keyword
+            29..33 "read" Function.declaration.static
+            35..41 "unsafe" Keyword
+            42..44 "fn" Keyword
+            45..47 "u8" Type.defaultLibrary
+            48..49 "&" Operator
+            49..52 "raw" Keyword
+            54..59 "usize" Type.defaultLibrary
+            61..63 "->" Operator
+            64..69 "isize" Type.defaultLibrary
         "#]],
     );
 }

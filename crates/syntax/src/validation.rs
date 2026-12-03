@@ -1859,7 +1859,7 @@ fn validate_extern_static(item: &ast::StaticItem, errors: &mut Vec<SyntaxError>)
     }
     if vouch.is_none() {
         errors.push(SyntaxError {
-            message: "declaring an `extern` item is a VOUCH: write `unsafe extern static`"
+            message: "declaring an `extern` item is a VOUCH: write `unsafe` before `extern`"
                 .to_owned(),
             range: marker.text_range(),
             fix: Some(Fix {
@@ -1872,6 +1872,7 @@ fn validate_extern_static(item: &ast::StaticItem, errors: &mut Vec<SyntaxError>)
             }),
         });
     }
+    validate_extern_provider(&head, &marker, errors);
     reject_misordered_head(&head, &marker, vouch.as_ref(), errors);
     if let Some(eq) = item.eq_token() {
         let end = item
@@ -1880,7 +1881,7 @@ fn validate_extern_static(item: &ast::StaticItem, errors: &mut Vec<SyntaxError>)
             .unwrap_or_else(|| eq.text_range().end());
         let range = TextRange::new(eq.text_range().start(), end);
         errors.push(SyntaxError {
-            message: "an `extern static` has no initializer: the declaration is the \
+            message: "an `extern` item has no initializer: the declaration is the \
                       whole contract, and an `extern` item sets nothing to anything"
                 .to_owned(),
             range,
@@ -1917,7 +1918,7 @@ fn validate_extern_static(item: &ast::StaticItem, errors: &mut Vec<SyntaxError>)
         Some(ty) => validate_extern_annotation(&ty, errors),
         None => errors.push(SyntaxError {
             message: "an `extern` item must declare its type: \
-                      `unsafe extern static name: fn(...) -> T;`"
+                      `unsafe extern(\"provider\") static name: fn(...) -> T;`"
                 .to_owned(),
             range: item
                 .name()
@@ -1927,6 +1928,80 @@ fn validate_extern_static(item: &ast::StaticItem, errors: &mut Vec<SyntaxError>)
         }),
     }
 }
+
+/// `extern("provider"[, "foreign name"])`: every `extern` item names who
+/// provides it, with no default (E4), and at most one foreign name (E3).
+/// The strings are the foreign side's spelling, so the only thing this side
+/// can judge is that they are there.
+fn validate_extern_provider(
+    head: &ast::ItemHead,
+    marker: &SyntaxToken,
+    errors: &mut Vec<SyntaxError>,
+) {
+    let Some(provider) = head.extern_provider() else {
+        errors.push(SyntaxError {
+            message: EXTERN_NEEDS_PROVIDER.to_owned(),
+            range: marker.text_range(),
+            fix: None,
+        });
+        return;
+    };
+    if provider.l_paren_token().is_none() {
+        let text = provider.syntax().text().to_string();
+        errors.push(SyntaxError {
+            message: format!("an `extern` item's provider goes in parentheses: `extern({text})`"),
+            range: provider.syntax().text_range(),
+            fix: Some(Fix {
+                label: format!("Write `extern({text})`"),
+                edits: vec![TextEdit {
+                    // From `extern`'s end: the space before the string goes.
+                    range: TextRange::new(
+                        marker.text_range().end(),
+                        provider.syntax().text_range().end(),
+                    ),
+                    insert: format!("({text})"),
+                }],
+                new_files: Vec::new(),
+            }),
+        });
+    }
+    for (i, string) in provider.strings().enumerate() {
+        if i >= 2 {
+            // Remove it with the comma before it.
+            let start = std::iter::successors(string.prev_token(), |t| t.prev_token())
+                .find(|t| t.kind() == SyntaxKind::COMMA)
+                .map_or(string.text_range().start(), |comma| {
+                    comma.text_range().start()
+                });
+            errors.push(SyntaxError {
+                message: "an `extern` item names a provider and at most one foreign name: \
+                          `extern(\"provider\", \"name\")`"
+                    .to_owned(),
+                range: string.text_range(),
+                fix: Some(Fix {
+                    label: format!("Remove {}", string.text()),
+                    edits: vec![TextEdit {
+                        range: TextRange::new(start, string.text_range().end()),
+                        insert: String::new(),
+                    }],
+                    new_files: Vec::new(),
+                }),
+            });
+        } else if string.text() == "\"\"" {
+            let what = if i == 0 { "provider" } else { "foreign name" };
+            errors.push(SyntaxError {
+                message: format!("an `extern` item's {what} cannot be empty"),
+                range: string.text_range(),
+                fix: None,
+            });
+        }
+    }
+}
+
+/// The one sentence an `extern` item without a provider gets, here and from
+/// every backstop that meets one.
+pub const EXTERN_NEEDS_PROVIDER: &str =
+    "an `extern` item must name its provider: `unsafe extern(\"provider\") static ...`";
 
 /// The rules an `extern` item's ANNOTATION answers to.
 fn validate_extern_annotation(ty: &ast::Type, errors: &mut Vec<SyntaxError>) {
@@ -1997,8 +2072,8 @@ fn validate_extern_annotation(ty: &ast::Type, errors: &mut Vec<SyntaxError>) {
 const EXTERN_ONLY_ON_STATIC: &str =
     "only a `static` can be `extern`: an `extern` item declares one name with one type";
 
-const UNSAFE_ONLY_ON_EXTERN: &str = "only an `extern static` can be `unsafe`: the marker vouches for an `extern` \
-     item's declared signature, and nothing else declares one";
+const UNSAFE_ONLY_ON_EXTERN: &str = "only an `extern` item can be `unsafe`: the marker vouches for its \
+     declared signature, and nothing else declares one";
 
 /// Rules that hold of EVERY fn type, wherever it is written — an `extern` item's
 /// annotation is one fn type among many and gets no parameter grammar of
@@ -2108,19 +2183,24 @@ fn validate_item_head(head: &ast::ItemHead, errors: &mut Vec<SyntaxError>) {
         } else {
             continue;
         };
+        // A repeated `extern` takes its provider list with it.
+        let last: SyntaxElement = match token.next_sibling_or_token() {
+            Some(next) if next.kind() == SyntaxKind::EXTERN_PROVIDER => next,
+            _ => token.clone().into(),
+        };
         // Remove a space next to it too, or the fix leaves two. The last
         // token of the head has its space outside the head, so take the one
         // before it.
         let space = |it: Option<SyntaxElement>| it.filter(|it| it.kind() == SyntaxKind::WHITESPACE);
         let remove = match (
-            space(token.next_sibling_or_token()),
+            space(last.next_sibling_or_token()),
             space(token.prev_sibling_or_token()),
         ) {
             (Some(next), _) => TextRange::new(token.text_range().start(), next.text_range().end()),
             (None, Some(prev)) => {
-                TextRange::new(prev.text_range().start(), token.text_range().end())
+                TextRange::new(prev.text_range().start(), last.text_range().end())
             }
-            (None, None) => token.text_range(),
+            (None, None) => TextRange::new(token.text_range().start(), last.text_range().end()),
         };
         errors.push(SyntaxError {
             message,
@@ -2155,15 +2235,17 @@ fn reject_misordered_head(
     if in_order {
         return;
     }
+    // The provider list rides with its marker.
+    let provider = head
+        .extern_provider()
+        .map(|it| it.syntax().text().to_string())
+        .unwrap_or_default();
     let ordered = match vouch {
-        Some(_) => format!("unsafe extern {}", keyword.text()),
-        None => format!("extern {}", keyword.text()),
+        Some(_) => format!("unsafe extern{provider} {}", keyword.text()),
+        None => format!("extern{provider} {}", keyword.text()),
     };
     errors.push(SyntaxError {
-        message: format!(
-            "the markers come first, `unsafe` before `extern`: write `unsafe extern {}`",
-            keyword.text()
-        ),
+        message: format!("the markers come first, `unsafe` before `extern`: write `{ordered}`"),
         range: head.syntax().text_range(),
         fix: Some(Fix {
             label: format!("Write `{ordered}`"),

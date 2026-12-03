@@ -87,6 +87,11 @@ ast_node!(
     /// `unsafe extern static`: an item's markers and its keyword.
     ItemHead: ITEM_HEAD
 );
+ast_node!(
+    /// `("wasi_snapshot_preview1", "fd_read")` after an `extern` marker: the
+    /// item's provider and, optionally, its foreign name.
+    ExternProvider: EXTERN_PROVIDER
+);
 ast_node!(UseItem: USE_ITEM);
 ast_node!(UseName: USE_NAME);
 ast_node!(Name: NAME);
@@ -559,6 +564,10 @@ impl ItemHead {
     pub fn extern_token(&self) -> Option<SyntaxToken> {
         token(&self.syntax, EXTERN_KW)
     }
+    /// The first `extern` marker's provider list, `("provider", "name")`.
+    pub fn extern_provider(&self) -> Option<ExternProvider> {
+        child(&self.syntax)
+    }
     /// The first `unsafe` marker: the vouch for an `extern` item's declared
     /// signature, unrelated to the safety of the underlying implementation.
     pub fn unsafe_token(&self) -> Option<SyntaxToken> {
@@ -575,6 +584,32 @@ impl ItemHead {
             .children_with_tokens()
             .filter_map(|it| it.into_token())
             .filter(|it| !it.kind().is_trivia())
+    }
+}
+
+impl ExternProvider {
+    /// The written string literals, in source order: the provider, then the
+    /// foreign name. More than two is an error validation reports.
+    pub fn strings(&self) -> impl Iterator<Item = SyntaxToken> + use<> {
+        self.syntax
+            .children_with_tokens()
+            .filter_map(|it| it.into_token())
+            .filter(|it| it.kind() == STRING)
+    }
+    /// The `(`; missing in `extern "p"`, which validation refuses.
+    pub fn l_paren_token(&self) -> Option<SyntaxToken> {
+        self.syntax
+            .children_with_tokens()
+            .filter_map(|it| it.into_token())
+            .find(|it| it.kind() == L_PAREN)
+    }
+    /// The provider's string literal.
+    pub fn provider(&self) -> Option<SyntaxToken> {
+        self.strings().next()
+    }
+    /// The foreign-name string literal, when one is written.
+    pub fn foreign_name(&self) -> Option<SyntaxToken> {
+        self.strings().nth(1)
     }
 }
 
@@ -612,6 +647,10 @@ impl StaticItem {
     }
     pub fn is_extern(&self) -> bool {
         self.extern_token().is_some()
+    }
+    /// The item's provider list (see [`ItemHead::extern_provider`]).
+    pub fn extern_provider(&self) -> Option<ExternProvider> {
+        self.head()?.extern_provider()
     }
     /// The item's `unsafe` vouch (see [`ItemHead::unsafe_token`]).
     pub fn unsafe_token(&self) -> Option<SyntaxToken> {

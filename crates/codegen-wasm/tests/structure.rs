@@ -324,18 +324,18 @@ fn a_generic_cycle_at_the_caps_is_refused_by_name() {
 #[test]
 fn a_declared_extern_item_becomes_a_real_wasm_import_and_is_called_through() {
     // The `extern`-item mechanism, end to end at the module level: the
-    // declaration's own name is the import's field name (module `must`,
-    // `print`'s sibling), it lands in the import section, and the call
+    // declaration's link is the import (module = provider, field = the
+    // item's own name here), it lands in the import section, and the call
     // goes through it, whether its type is `unsafe fn` or safe. (`read`
     // itself takes a raw pointer, which this backend refuses in an `extern`
     // signature by name.)
     for source in [
         r#"
-unsafe extern static host_tick: unsafe fn(i64) -> i64;
+unsafe extern("must") static host_tick: unsafe fn(i64) -> i64;
 static main = fn () -> i64 { unsafe { host_tick(7) } };
 "#,
         r#"
-unsafe extern static host_tick: fn(i64) -> i64;
+unsafe extern("must") static host_tick: fn(i64) -> i64;
 static main = fn () -> i64 { host_tick(7) };
 "#,
     ] {
@@ -352,7 +352,7 @@ static main = fn () -> i64 { host_tick(7) };
                 ("must".to_owned(), "print".to_owned()),
                 ("must".to_owned(), "host_tick".to_owned()),
             ],
-            "a declared `extern` item joins `print` in the import section, under its own name\n{source}"
+            "a declared `extern` item joins `print` in the import section, under its link\n{source}"
         );
 
         // And it really is wired: a host that doubles gets 7 and the module
@@ -375,6 +375,31 @@ static main = fn () -> i64 { host_tick(7) };
     }
 }
 
+#[test]
+fn an_extern_item_is_imported_from_its_provider_under_its_foreign_name() {
+    // E6: the pair is the identity. Two declarations of one pair are one
+    // import; the item names are this side's business.
+    let source = r#"
+unsafe extern("env", "tick-tock") static tick: fn(i64) -> i64;
+unsafe extern("env", "tick-tock") static tock: fn(i64) -> i64;
+static main = fn () -> i64 { tick(1) + tock(2) };
+"#;
+    let artifact = compile(source, "main()");
+    let engine = wasmi::Engine::default();
+    let module = wasmi::Module::new(&engine, &artifact.wasm[..]).expect("validates");
+    let imports: Vec<(String, String)> = module
+        .imports()
+        .map(|import| (import.module().to_owned(), import.name().to_owned()))
+        .collect();
+    assert_eq!(
+        imports,
+        vec![
+            ("must".to_owned(), "print".to_owned()),
+            ("env".to_owned(), "tick-tock".to_owned()),
+        ],
+    );
+}
+
 /// What `compile` says about `source`'s `main()`: `Ok` or the refusal.
 fn compile_outcome(source: &str) -> Result<(), String> {
     harness::on_budget(|| {
@@ -394,7 +419,7 @@ fn an_extern_item_whose_signature_has_no_wasm_shape_is_refused_by_name() {
     // bytes into memory this backend lays out in 8-byte slots. The refusal
     // names the ITEM — which boundary is unavailable is the useful half.
     let source = r#"
-unsafe extern static read: unsafe fn(u8.&raw, usize) -> i64;
+unsafe extern("must") static read: unsafe fn(u8.&raw, usize) -> i64;
 static main = fn () -> i64 {
     let mut b: u8 = 0;
     unsafe { read(b.&raw, 1) }
@@ -420,7 +445,7 @@ fn an_extern_address_is_judged_by_its_pointee_wherever_it_sits() {
     let refused = [
         (
             r#"
-unsafe extern static f: unsafe fn() -> u8.&raw;
+unsafe extern("must") static f: unsafe fn() -> u8.&raw;
 static main = fn () -> () {
     unsafe { f(); }
 };
@@ -430,7 +455,7 @@ static main = fn () -> () {
         (
             r#"
 type Buf = struct { at: bool.&raw, len: usize };
-unsafe extern static f: unsafe fn(Buf) -> ();
+unsafe extern("must") static f: unsafe fn(Buf) -> ();
 static main = fn () -> () {
     let mut b = false;
     unsafe { f(Buf(struct { at = b.&raw, len = 1 })); }
@@ -441,7 +466,7 @@ static main = fn () -> () {
         (
             r#"
 type Vec = struct { len: u64, cap: u64 };
-unsafe extern static f: unsafe fn(Vec.&raw) -> ();
+unsafe extern("must") static f: unsafe fn(Vec.&raw) -> ();
 static main = fn () -> () {
     let mut v = Vec(struct { len = 3, cap = 8 });
     unsafe { f(v.&raw); }
@@ -459,7 +484,7 @@ static main = fn () -> () {
         );
     }
     let crosses = r#"
-unsafe extern static f: unsafe fn([u64; 2].&raw) -> usize.&raw;
+unsafe extern("must") static f: unsafe fn([u64; 2].&raw) -> usize.&raw;
 static main = fn () -> () {
     let mut a: [u64; 2] = [1, 2];
     unsafe { f(a.&raw); }
@@ -481,16 +506,16 @@ fn a_bound_extern_item_compiles_but_a_stored_one_is_refused_by_name() {
     // the tracker CANNOT follow — stored in a record, or merged from
     // branches that disagree — is refused BY NAME rather than miscompiled.
     let db = RootDatabase::default();
-    let bound = "unsafe extern static tick: unsafe fn(i64) -> i64;\n\
-                 static main = fn () -> i64 { let f = tick; unsafe { f(1) } };";
+    let bound = r#"
+unsafe extern("must") static tick: unsafe fn(i64) -> i64;
+static main = fn () -> i64 { let f = tick; unsafe { f(1) } };"#;
     let loc = harness::prepare(&db, bound, "main()");
     codegen_wasm::compile(&db, &loc).expect("a bound `extern` item is still a direct call");
 
     let db = RootDatabase::default();
-    let stored = "unsafe extern static tick: unsafe fn(i64) -> i64;\n\
-                  static main = fn () -> i64 { \
-                      let h = struct { go = tick }; unsafe { h.go(1) } \
-                  };";
+    let stored = r#"
+unsafe extern("must") static tick: unsafe fn(i64) -> i64;
+static main = fn () -> i64 { let h = struct { go = tick }; unsafe { h.go(1) } };"#;
     let loc = harness::prepare(&db, stored, "main()");
     let Err(codegen_wasm::CompileError::Unsupported(refusal)) = codegen_wasm::compile(&db, &loc)
     else {
@@ -516,8 +541,9 @@ fn an_extern_item_may_not_claim_a_name_the_compiler_already_imports() {
     // call that collects the program's imports.
     let (message, named) = harness::on_budget(|| {
         let db = RootDatabase::default();
-        let source = "unsafe extern static print: unsafe fn(i64, i64) -> ();\n\
-                      static main = fn () -> () { unsafe { print(0, 0) }; };";
+        let source = r#"
+unsafe extern("must") static print: unsafe fn(i64, i64) -> ();
+static main = fn () -> () { unsafe { print(0, 0) }; };"#;
         let loc = harness::prepare(&db, source, "main()");
         let Err(err) = codegen_wasm::compile(&db, &loc) else {
             panic!("the backend must reject an `extern` item that collides with `must.print`");
@@ -527,9 +553,8 @@ fn an_extern_item_may_not_claim_a_name_the_compiler_already_imports() {
     });
     assert_eq!(
         message,
-        "an `extern` item may not be named `print`: this backend already imports \
-         `must.print` for the builtin of that name, and a module cannot import \
-         one name twice"
+        "the `extern` item `print` may not be `must.print`: this backend already \
+         imports `must.print` for the builtin of that name"
     );
     assert_eq!(
         named, "print",

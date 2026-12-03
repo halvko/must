@@ -76,6 +76,8 @@
 //! - a missing record-literal field: `x = $1`;
 //! - the block-taking keywords: `loop {$0}`, and `if $0` / `match $0`,
 //!   which write no braces;
+//! - the `extern` item marker: `extern("$1") static $0`, since every
+//!   `extern` item names its provider;
 //! - the `match` arm-list template.
 //!
 //! Every snippet carries its own plain fallback for a client without
@@ -654,16 +656,16 @@ pub(crate) fn completions(
         .parent()
         .is_some_and(|completed| is_brace_less_head(&completed));
     let mut items = match context {
-        Some(Context::ItemKeyword) => keyword_items(ITEM_KEYWORDS, edit_range),
+        Some(Context::ItemKeyword) => item_keyword_items(edit_range),
         Some(Context::ItemKeywordAfterExtern) => {
             keyword_items(&[SyntaxKind::STATIC_KW], edit_range)
         }
-        Some(Context::ExternAfterUnsafe) => keyword_items(&[SyntaxKind::EXTERN_KW], edit_range),
+        Some(Context::ExternAfterUnsafe) => vec![extern_item(edit_range)],
         Some(Context::AfterBracedItem {
             ceiling_open,
             same_line,
         }) => {
-            let mut items = keyword_items(ITEM_KEYWORDS, edit_range);
+            let mut items = item_keyword_items(edit_range);
             items.extend(trailing_clause_items(ceiling_open, same_line, edit_range));
             items
         }
@@ -1365,19 +1367,42 @@ const TYPE_KEYWORDS: &[SyntaxKind] = &[
 ];
 
 fn keyword_items(words: &[SyntaxKind], edit_range: TextRange) -> Vec<CompletionItem> {
-    words
+    words.iter().map(|&w| keyword_item(w, edit_range)).collect()
+}
+
+fn keyword_item(word: SyntaxKind, edit_range: TextRange) -> CompletionItem {
+    completion_item(
+        word.keyword_text()
+            .expect("keyword_item takes a keyword kind"),
+        CompletionItemKind::Keyword,
+        Provenance::Keyword,
+        TYPE_TIER_NONE,
+        None,
+        edit_range,
+    )
+}
+
+/// The item keywords, `extern` writing its provider list.
+fn item_keyword_items(edit_range: TextRange) -> Vec<CompletionItem> {
+    ITEM_KEYWORDS
         .iter()
-        .map(|w| {
-            completion_item(
-                w.keyword_text().expect("keyword_items takes keyword kinds"),
-                CompletionItemKind::Keyword,
-                Provenance::Keyword,
-                TYPE_TIER_NONE,
-                None,
-                edit_range,
-            )
+        .map(|&kind| match kind {
+            SyntaxKind::EXTERN_KW => extern_item(edit_range),
+            _ => keyword_item(kind, edit_range),
         })
         .collect()
+}
+
+/// `extern("$1") static $0`: an `extern` item names its provider (E4), so
+/// the marker comes with the parentheses to write it in. Never the `unsafe`
+/// vouch, which the user writes.
+fn extern_item(edit_range: TextRange) -> CompletionItem {
+    keyword_snippet_item(
+        "extern",
+        "extern(\"$1\") static $0".to_owned(),
+        "extern".to_owned(),
+        edit_range,
+    )
 }
 
 /// A keyword item inserting `snippet`, or `plain` for a snippet-incapable

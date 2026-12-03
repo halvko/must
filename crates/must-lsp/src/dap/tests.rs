@@ -130,6 +130,40 @@ fn launch_session_runs_the_program() {
 }
 
 #[test]
+fn a_debugged_proc_exit_ends_the_session_with_its_status() {
+    // Ending with a status is not a crash: no stop, no stderr report, and
+    // the exited event carries the status.
+    let program = fixture(
+        "proc-exit",
+        r#"
+unsafe extern("wasi_snapshot_preview1") static proc_exit: fn(u32) -> !;
+static main = fn { print("bye\n"); proc_exit(3) };
+"#,
+    );
+    let messages = run_session(&[
+        ("initialize", json!({ "adapterID": "must" })),
+        ("launch", json!({ "program": program.to_str().unwrap() })),
+        ("configurationDone", json!({})),
+        ("disconnect", json!({})),
+    ]);
+
+    let output = events(&messages, "output");
+    assert!(
+        output.iter().any(|e| e["body"]["output"] == "bye\n"),
+        "output before the exit arrives: {output:?}"
+    );
+    assert!(
+        output.iter().all(|e| e["body"]["category"] != "stderr"),
+        "nothing is reported: {output:?}"
+    );
+    assert!(events(&messages, "stopped").is_empty());
+    assert_eq!(events(&messages, "exited")[0]["body"]["exitCode"], 3);
+    assert_eq!(events(&messages, "terminated").len(), 1);
+
+    let _ = std::fs::remove_file(program);
+}
+
+#[test]
 fn a_debugged_programs_read_line_sees_end_of_input() {
     // A debug session speaks DAP over its own transport, not a terminal:
     // there is no stdin to hand the program, so `read_line` reports `End`

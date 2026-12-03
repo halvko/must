@@ -87,8 +87,8 @@ fn item(p: &mut Parser<'_>) {
         p.error(if head.is_extern {
             "expected `static` after `extern`: an `extern` item declares one name with one type"
         } else {
-            "expected `extern static` after `unsafe`: the marker vouches for an \
-             `extern` item's declared signature, and only an `extern` item declares one"
+            "expected `extern` after `unsafe`: the marker vouches for an `extern` \
+             item's declared signature, and only an `extern` item declares one"
         });
         let e = p.start();
         while !p.at(EOF) && !p.at(SEMICOLON) && !at_item_recovery(p) {
@@ -441,7 +441,20 @@ fn item_head(p: &mut Parser<'_>) -> ParsedHead {
     loop {
         match p.current() {
             UNSAFE_KW => {}
-            EXTERN_KW => head.is_extern = true,
+            EXTERN_KW => {
+                head.is_extern = true;
+                p.bump_any();
+                if p.at(L_PAREN) {
+                    extern_provider(p);
+                } else if p.at(STRING) {
+                    // `extern "p"`, Rust's spelling: kept as the provider so
+                    // validation can offer the parentheses.
+                    let m = p.start();
+                    p.bump_any();
+                    m.complete(p, EXTERN_PROVIDER);
+                }
+                continue;
+            }
             STATIC_KW | CONST_KW | TYPE_KW | TRAIT_KW => {
                 head.kind.get_or_insert(p.current());
             }
@@ -452,6 +465,39 @@ fn item_head(p: &mut Parser<'_>) -> ParsedHead {
     m.complete(p, ITEM_HEAD);
     head
 }
+
+/// `("wasi_snapshot_preview1", "fd_read")`: who provides an `extern` item,
+/// and optionally the name it goes by there (E1–E3). Superset-parsed as
+/// a comma-separated list of string literals; validation judges how many.
+fn extern_provider(p: &mut Parser<'_>) {
+    let m = p.start();
+    p.bump(L_PAREN);
+    let mut first = true;
+    loop {
+        if p.at(STRING) {
+            p.bump_any();
+        } else if p.at(R_PAREN) && !first {
+            // A trailing comma.
+            break;
+        } else if p.at(R_PAREN) || p.at(COMMA) {
+            p.error(EXPECTED_PROVIDER_STRING);
+        } else if p.at(EOF) || at_item_recovery(p) || p.at(STATIC_KW) || p.at(SEMICOLON) {
+            p.error(EXPECTED_PROVIDER_STRING);
+            break;
+        } else {
+            p.err_and_bump(EXPECTED_PROVIDER_STRING);
+        }
+        first = false;
+        if !p.eat(COMMA) {
+            break;
+        }
+    }
+    p.expect_after_prev(R_PAREN);
+    m.complete(p, EXTERN_PROVIDER);
+}
+
+const EXPECTED_PROVIDER_STRING: &str = "expected a string literal: the provider's name (and optionally \
+     the item's foreign name) as the other side spells it";
 
 /// Whether the current token can only mean an enclosing item continues.
 /// The one item-keyword recovery set, asked wherever a nested construct

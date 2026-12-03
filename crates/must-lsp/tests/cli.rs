@@ -133,6 +133,24 @@ fn a_clean_run_writes_only_what_the_program_wrote() {
     assert_eq!(merged, "ab");
 }
 
+#[test]
+fn proc_exit_is_the_runs_exit_status() {
+    // Output written before the exit still arrives, and nothing is
+    // reported: ending with a status is not a failure.
+    let path = fixture(
+        "proc-exit",
+        r#"
+unsafe extern("wasi_snapshot_preview1") static proc_exit: fn(u32) -> !;
+static main = fn { print("bye"); proc_exit(4) };
+"#,
+    );
+    let (merged, code) = run_merged(&["run", path.to_str().unwrap()]);
+    let _ = std::fs::remove_file(&path);
+
+    assert_eq!(code, 4, "{merged}");
+    assert_eq!(merged, "bye");
+}
+
 /// A fresh directory holding `files` (`(path, text)`, paths relative to it).
 fn project(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("must-cli-{}-{name}", std::process::id()));

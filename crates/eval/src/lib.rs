@@ -481,6 +481,10 @@ pub enum EvalErrorKind {
     /// skips it like [`Self::Trap`]; every *instantiated* execution
     /// carries the values and never produces this.
     Uninstantiated,
+    /// The program ended itself with this exit status
+    /// (`wasi_snapshot_preview1.proc_exit`). Not a failure; it travels as an
+    /// error because nothing after it runs.
+    Exit(u32),
 }
 
 /// The item's value as a compile-time constant — the `static x = const { … }`
