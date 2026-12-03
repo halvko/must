@@ -49,6 +49,7 @@ pub(crate) fn validate(root: &SyntaxNode) -> Vec<SyntaxError> {
             reject_open_record(record_ty.dot3_token(), &mut errors);
             for field in record_ty.fields() {
                 reject_pub_field(field.pub_token(), &mut errors);
+                reject_shared_mut_field(field.shared_mut(), &mut errors);
             }
         } else if let Some(record_expr) = ast::RecordExpr::cast(node.clone()) {
             let names = record_expr
@@ -69,6 +70,9 @@ pub(crate) fn validate(root: &SyntaxNode) -> Vec<SyntaxError> {
             let is_type_decl_rhs = record_expr.is_type_decl_shape();
             for field in record_expr.fields() {
                 reject_pub_field(field.pub_token(), &mut errors);
+                if !is_type_decl_rhs {
+                    reject_shared_mut_field(field.shared_mut(), &mut errors);
+                }
                 if !is_type_decl_rhs
                     && field.ty().is_some()
                     && field.eq_token().is_none()
@@ -1057,6 +1061,19 @@ fn reject_pub_field(pub_token: Option<SyntaxToken>, errors: &mut Vec<SyntaxError
     errors.push(SyntaxError {
         message: "field visibility is not supported yet".to_owned(),
         range: pub_token.text_range(),
+        fix: None,
+    });
+}
+
+/// `shared mut` is allowed only on a field of a `type` declaration's
+/// struct (G31).
+fn reject_shared_mut_field(shared_mut: Option<SyntaxNode>, errors: &mut Vec<SyntaxError>) {
+    let Some(shared_mut) = shared_mut else {
+        return;
+    };
+    errors.push(SyntaxError {
+        message: "only a field of a `type` declaration's struct can be `shared mut`".to_owned(),
+        range: shared_mut.text_range(),
         fix: None,
     });
 }

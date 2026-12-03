@@ -1763,6 +1763,11 @@ impl RecordTypeField {
     pub fn pub_token(&self) -> Option<SyntaxToken> {
         token(&self.syntax, PUB_KW)
     }
+    /// The `shared mut` modifier; validation rejects it on a structural
+    /// record type.
+    pub fn shared_mut(&self) -> Option<SyntaxNode> {
+        self.syntax.children().find(|n| n.kind() == SHARED_MUT)
+    }
 }
 
 impl RecordExpr {
@@ -1855,6 +1860,11 @@ impl RecordExprField {
     /// supported yet; validation rejects it.
     pub fn pub_token(&self) -> Option<SyntaxToken> {
         token(&self.syntax, PUB_KW)
+    }
+    /// The `shared mut` modifier (#186); validation rejects it outside a
+    /// `type` declaration's struct.
+    pub fn shared_mut(&self) -> Option<SyntaxNode> {
+        self.syntax.children().find(|n| n.kind() == SHARED_MUT)
     }
 }
 

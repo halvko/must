@@ -603,3 +603,78 @@ fn variant_path_missing_second_segment() {
         "#]],
     );
 }
+
+#[test]
+fn shared_mut_field_in_a_type_declaration() {
+    // `shared` is a word only before `mut` at a field's start, so a field
+    // NAMED `shared` stays an ordinary field.
+    check(
+        "type Cell = struct::<T> { shared mut value: T, shared: bool };",
+        expect![[r#"
+            SOURCE_FILE@0..62
+              TYPE_ITEM@0..62
+                ITEM_HEAD@0..4
+                  TYPE_KW@0..4 "type"
+                WHITESPACE@4..5 " "
+                NAME@5..9
+                  IDENT@5..9 "Cell"
+                WHITESPACE@9..10 " "
+                EQ@10..11 "="
+                WHITESPACE@11..12 " "
+                RECORD_EXPR@12..61
+                  STRUCT_KW@12..18 "struct"
+                  GENERIC_PARAM_LIST@18..23
+                    COLON2@18..20 "::"
+                    L_ANGLE@20..21 "<"
+                    TYPE_PARAM@21..22
+                      NAME@21..22
+                        IDENT@21..22 "T"
+                    R_ANGLE@22..23 ">"
+                  WHITESPACE@23..24 " "
+                  L_BRACE@24..25 "{"
+                  WHITESPACE@25..26 " "
+                  RECORD_EXPR_FIELD@26..45
+                    SHARED_MUT@26..36
+                      IDENT@26..32 "shared"
+                      WHITESPACE@32..33 " "
+                      MUT_KW@33..36 "mut"
+                    WHITESPACE@36..37 " "
+                    NAME_REF@37..42
+                      IDENT@37..42 "value"
+                    COLON@42..43 ":"
+                    WHITESPACE@43..44 " "
+                    PATH_TYPE@44..45
+                      NAME_REF@44..45
+                        IDENT@44..45 "T"
+                  COMMA@45..46 ","
+                  WHITESPACE@46..47 " "
+                  RECORD_EXPR_FIELD@47..59
+                    NAME_REF@47..53
+                      IDENT@47..53 "shared"
+                    COLON@53..54 ":"
+                    WHITESPACE@54..55 " "
+                    PATH_TYPE@55..59
+                      NAME_REF@55..59
+                        IDENT@55..59 "bool"
+                  WHITESPACE@59..60 " "
+                  R_BRACE@60..61 "}"
+                SEMICOLON@61..62 ";"
+        "#]],
+    );
+}
+
+#[test]
+fn shared_mut_is_refused_outside_a_type_declaration() {
+    // A construction defines values and a record type is structural, so
+    // neither declares a field that could carry it.
+    check_errors(
+        r#"
+static f = struct { shared mut x = 1 };
+type T = struct { inner: struct { shared mut x: usize } };
+"#,
+        expect![[r#"
+            21..31: only a field of a `type` declaration's struct can be `shared mut`
+            75..85: only a field of a `type` declaration's struct can be `shared mut`
+        "#]],
+    );
+}

@@ -30,6 +30,12 @@ pub(super) fn samples() -> Vec<Sample> {
 
 const SNIPPETS: &[(&str, &str)] = &[
     (
+        "shared mut fields",
+        r#"
+type Cell = struct::<T> { shared mut value: T, shared: bool };
+"#,
+    ),
+    (
         "imports",
         r#"
 use helpers::double;

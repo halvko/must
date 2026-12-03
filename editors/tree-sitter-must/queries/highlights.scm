@@ -23,7 +23,7 @@
 "return" @keyword.control.return
 "fn" @keyword.function
 ["static" "const" "type" "struct" "enum" "trait" "let"] @keyword.storage.type
-["mut" "pub" "raw" "unsafe" "extern"] @keyword.storage.modifier
+["mut" "pub" "raw" "unsafe" "extern" "shared"] @keyword.storage.modifier
 ["as" "use" "with" "only" "impl" "for" "requires"] @keyword
 
 ; ---- operators and punctuation --------------------------------------------

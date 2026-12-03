@@ -117,6 +117,9 @@ pub enum SyntaxKind {
     RECORD_TYPE_FIELD,
     RECORD_EXPR,
     RECORD_EXPR_FIELD,
+    /// `shared mut` before a struct field's name (#186): the field stays
+    /// writable while the struct is shared.
+    SHARED_MUT,
     FIELD_EXPR,
     ENUM_EXPR,
     ENUM_VARIANT,

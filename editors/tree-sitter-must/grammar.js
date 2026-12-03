@@ -323,10 +323,17 @@ module.exports = grammar({
 
     record_type_field: $ => seq(
       optional('pub'),
+      optional($.shared_mut),
       field('name', $.identifier),
       ':',
       field('type', $._type),
     ),
+
+    // `shared mut` before a field's name. `shared` is an identifier
+    // everywhere else (a field may be named `shared`), so it is matched as
+    // one and aliased, never as a keyword token: the `mut` after it is
+    // what tells the two apart.
+    shared_mut: $ => seq(alias($.identifier, 'shared'), 'mut'),
 
     enum_type: $ => seq(
       'enum',
@@ -534,6 +541,7 @@ module.exports = grammar({
 
     record_expr_field: $ => seq(
       optional('pub'),
+      optional($.shared_mut),
       field('name', $.identifier),
       optional(seq(':', choice(
         field('type', $._type),
