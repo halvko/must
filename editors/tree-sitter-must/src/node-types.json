@@ -4230,6 +4230,16 @@
           }
         ]
       }
+    },
+    "children": {
+      "multiple": false,
+      "required": false,
+      "types": [
+        {
+          "type": "shared_mut",
+          "named": true
+        }
+      ]
     }
   },
   {
@@ -4380,6 +4390,16 @@
           }
         ]
       }
+    },
+    "children": {
+      "multiple": false,
+      "required": false,
+      "types": [
+        {
+          "type": "shared_mut",
+          "named": true
+        }
+      ]
     }
   },
   {
@@ -4662,6 +4682,11 @@
         }
       ]
     }
+  },
+  {
+    "type": "shared_mut",
+    "named": true,
+    "fields": {}
   },
   {
     "type": "source_file",
@@ -5705,6 +5730,10 @@
   },
   {
     "type": "return",
+    "named": false
+  },
+  {
+    "type": "shared",
     "named": false
   },
   {

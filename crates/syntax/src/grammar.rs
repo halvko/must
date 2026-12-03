@@ -2078,6 +2078,7 @@ fn enum_variant(p: &mut Parser<'_>) {
 fn record_expr_field(p: &mut Parser<'_>, shape: FieldShape) -> RecordField {
     let m = p.start();
     p.eat(PUB_KW);
+    shared_mut(p);
     let name = if p.at(IDENT) {
         let nm = p.start();
         p.bump(IDENT);
@@ -2130,6 +2131,19 @@ fn record_expr_field(p: &mut Parser<'_>, shape: FieldShape) -> RecordField {
         node: m.complete(p, RECORD_EXPR_FIELD),
         name,
         reading,
+    }
+}
+
+/// A field's `shared mut` modifier (#186). `shared` is an ordinary word
+/// everywhere else, so it counts only right before `mut` at a field's
+/// start, where no field name can be followed by `mut`. Parsed on every
+/// field shape; validation keeps it to a `type` declaration's struct.
+fn shared_mut(p: &mut Parser<'_>) {
+    if p.at_word("shared") && p.nth(1) == MUT_KW {
+        let m = p.start();
+        p.bump(IDENT);
+        p.bump(MUT_KW);
+        m.complete(p, SHARED_MUT);
     }
 }
 
@@ -2845,6 +2859,7 @@ fn record_type(p: &mut Parser<'_>) -> CompletedMarker {
 fn record_type_field(p: &mut Parser<'_>) {
     let m = p.start();
     p.eat(PUB_KW);
+    shared_mut(p);
     if p.at(IDENT) {
         name(p);
     } else {

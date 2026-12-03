@@ -153,3 +153,28 @@ static f = fn::<const N: usize>(a: [usize; N], b: [u8; const { 2 }], g: fn(usize
             (ret_type
               (unit_type)))))
       (block_expr))))
+
+==================
+Shared mut fields
+==================
+
+type Cell = struct::<T> { shared mut value: T, shared: bool };
+
+---
+
+(source_file
+  (type_item
+    (identifier)
+    (record_type
+      (generic_param_list
+        (type_param
+          (identifier)))
+      (record_type_field
+        (shared_mut)
+        (identifier)
+        (path_type
+          (identifier)))
+      (record_type_field
+        (identifier)
+        (path_type
+          (identifier))))))

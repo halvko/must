@@ -13,7 +13,7 @@ repository = "https://github.com/halvko/must-lsp-server"
 # local checkout (`file:///abs/path/to/must`) and `rev` at a commit in it.
 [grammars.must]
 repository = "https://github.com/halvko/must"
-rev = "8e7e1e8c303971b203f264ce334e0ff49b43bc32"
+rev = "aa47ebfe28d642cee490e81adadbffbed40fea9e"
 path = "editors/tree-sitter-must"
 
 [language_servers.must-lsp]

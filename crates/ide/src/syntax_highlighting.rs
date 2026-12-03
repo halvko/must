@@ -128,6 +128,10 @@ fn classify_ident(
     use SyntaxKind::*;
     use syntax::ast::{self, AstNode};
     let parent = token.parent()?;
+    // `shared` in a field's `shared mut` is a word only there (#186).
+    if parent.kind() == SHARED_MUT {
+        return Some((HlTag::Keyword, HlMods::NONE));
+    }
     let owner = parent.parent()?;
     match (parent.kind(), owner.kind()) {
         (NAME, STATIC_ITEM) => {
