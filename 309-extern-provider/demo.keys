@@ -1,0 +1,15 @@
+# Declare WASI's proc_exit the old way, look at the error, then name the provider.
+pause 2
+goto 2:1
+type_text 'unsafe extern static proc_exit: fn(u32) -> !;'
+pause 3
+key F8
+pause 4
+key Escape
+goto 2:14
+type_text '("wasi_snapshot_preview1'
+pause 3
+key F8
+pause 4
+key Escape
+pause 1

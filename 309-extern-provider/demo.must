@@ -1,0 +1,3 @@
+// WASI's exit, declared by the program itself
+
+static main = fn { proc_exit(3) };
