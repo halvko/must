@@ -6,7 +6,10 @@
 //! *imports* for effects (`print`), data segments for string literals and
 //! const-baked statics, a shadow stack for locals that are borrowed or have
 //! their address taken (a global and the memory past the static data;
-//! see `emit.rs`), and `unreachable` for traps. The module IS a platform
+//! see `emit.rs`), and `unreachable` for traps. The heap is not runtime
+//! either: `alloc_array`/`dealloc_array` call the prelude's size-class allocator,
+//! ordinary Must code compiled like the program's own, over a few
+//! linear-memory builtins (`mono::MemoryOp`). The module IS a platform
 //! instance: it exports `main`, and the host supplies the effects.
 //!
 //! **What compilation means here.** Every reachable function is
@@ -16,7 +19,7 @@
 //! direct `call`. Nothing is dispatched dynamically anywhere.
 //!
 //! **Refusals, never silence.** Anything the backend cannot compile (the
-//! heap builtins, an address crossing an `extern` signature to anything
+//! string and stdin builtins, an address crossing an `extern` signature to anything
 //! but 64-bit integers or arrays of them, a callee it cannot pin down) is
 //! reported as a located "not supported by the wasm backend yet" diagnostic
 //! naming the construct. A program either compiles to something that
@@ -92,6 +95,23 @@ pub enum TrapKind {
     /// interpreter's limit is a frame count instead, so the two sides give
     /// up at different depths (see the harness's known gaps).
     StackOverflow,
+    /// `alloc_array` of zero elements: reserved, as under the interpreter.
+    ZeroAllocation,
+}
+
+impl TrapKind {
+    /// Every kind, in code order: a kind's position here is the code the
+    /// trap table and the JS host (`tools/must-wasm.js`) know it by.
+    pub const ALL: [TrapKind; 8] = [
+        TrapKind::Panic,
+        TrapKind::Overflow,
+        TrapKind::DivideByZero,
+        TrapKind::IndexOutOfBounds,
+        TrapKind::Diagnostic,
+        TrapKind::Internal,
+        TrapKind::StackOverflow,
+        TrapKind::ZeroAllocation,
+    ];
 }
 
 #[derive(Debug, Clone)]
@@ -194,6 +214,7 @@ pub enum TrapKey {
     Unreachable,
     /// The shadow stack outgrew the memory the engine would give it.
     StackOverflow,
+    ZeroAllocation,
 }
 
 impl TrapKey {
@@ -248,6 +269,12 @@ impl TrapKey {
                 TrapKind::StackOverflow,
                 "stack overflow".to_owned(),
                 false,
+                String::new(),
+            ),
+            TrapKey::ZeroAllocation => (
+                TrapKind::ZeroAllocation,
+                eval::ZERO_ALLOCATION.to_owned(),
+                true,
                 String::new(),
             ),
         };
@@ -396,6 +423,10 @@ pub const IMPORT_MODULE: &str = "must";
 /// thread.
 pub const STACK_BUDGET: usize = 8 * 1024 * 1024;
 
+/// Bytes of shadow stack a compiled program has; deeper recursion traps as
+/// a stack overflow.
+const STACK_RESERVE: i64 = 1 << 20;
+
 /// Compile the program whose entry point is `entry`'s initializer — the
 /// same body the runner evaluates, so `must run` and `must
 /// compile` execute the same code by construction.
@@ -470,6 +501,9 @@ pub fn compile(db: &dyn Db, entry: &ItemLoc) -> Result<Artifact, CompileError> {
         .collect();
     let needs_stack = borrowed.iter().flatten().any(|&b| b);
     let stack_pointer = needs_stack.then(|| module.global(ValType::I64, true, 0));
+    // Where the shadow stack ends and the prelude's allocator starts
+    // handing out memory, set once the static data's size is known.
+    let heap_base = (needs_stack || mono.uses_heap).then(|| module.global(ValType::I64, false, 0));
 
     let mut data = StaticData::default();
     let mut traps = Traps::default();
@@ -489,6 +523,7 @@ pub fn compile(db: &dyn Db, entry: &ItemLoc) -> Result<Artifact, CompileError> {
             panic_len,
             func_indices: &[],
             stack_pointer,
+            heap_base,
             borrowed: &borrowed,
             extern_imports: &extern_imports,
         };
@@ -514,6 +549,7 @@ pub fn compile(db: &dyn Db, entry: &ItemLoc) -> Result<Artifact, CompileError> {
             panic_len,
             func_indices: &func_indices,
             stack_pointer,
+            heap_base,
             borrowed: &borrowed,
             extern_imports: &extern_imports,
         };
@@ -538,11 +574,22 @@ pub fn compile(db: &dyn Db, entry: &ItemLoc) -> Result<Artifact, CompileError> {
     module.set_body(str_eq, emit::str_eq_body());
 
     // One page holds 64KiB of static data; grow only if a program needs
-    // more. The shadow stack starts at the next 8-byte boundary past it,
-    // and its prologues grow memory as frames need it.
+    // more. The shadow stack takes the next `STACK_RESERVE` bytes past it,
+    // its prologues growing memory as frames need it, and the heap starts
+    // where the stack ends.
     let pages = (data.data.len() as u32).div_ceil(65_536).max(1);
+    let data_end = data.data.len().next_multiple_of(8) as i64;
     if let Some(sp) = stack_pointer {
-        module.set_global_init(sp, data.data.len().next_multiple_of(8) as i64);
+        module.set_global_init(sp, data_end);
+    }
+    if let Some(heap) = heap_base {
+        let reserve = if stack_pointer.is_some() {
+            STACK_RESERVE
+        } else {
+            0
+        };
+        // Never 0: the allocator answers 0 for "out of memory".
+        module.set_global_init(heap, (data_end + reserve).max(8));
     }
     module.memory(pages);
     if !data.data.is_empty() {
@@ -563,21 +610,20 @@ pub fn compile(db: &dyn Db, entry: &ItemLoc) -> Result<Artifact, CompileError> {
     })
 }
 
+/// A trap kind's byte in the `must.traps` section; `tools/must-wasm.js`
+/// names them by the same index.
+fn kind_code(kind: TrapKind) -> u8 {
+    let code = TrapKind::ALL.iter().position(|k| *k == kind);
+    code.expect("every trap kind is in `TrapKind::ALL`") as u8
+}
+
 /// The trap table, as a custom section: a disassembler (or a host with no
 /// access to this crate) can still say which trap fired.
 fn encode_traps(entries: &[TrapInfo]) -> Vec<u8> {
     let mut out = Vec::new();
     wasm::uleb(&mut out, entries.len() as u64);
     for entry in entries {
-        out.push(match entry.kind {
-            TrapKind::Panic => 0,
-            TrapKind::Overflow => 1,
-            TrapKind::DivideByZero => 2,
-            TrapKind::IndexOutOfBounds => 3,
-            TrapKind::Diagnostic => 4,
-            TrapKind::Internal => 5,
-            TrapKind::StackOverflow => 6,
-        });
+        out.push(kind_code(entry.kind));
         out.push(u8::from(entry.exact));
         wasm::uleb(&mut out, entry.message.len() as u64);
         out.extend_from_slice(entry.message.as_bytes());
@@ -590,6 +636,18 @@ fn encode_traps(entries: &[TrapInfo]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_js_host_names_every_trap_kind() {
+        let js = include_str!("../../../tools/must-wasm.js");
+        let start = js
+            .find("const TRAP_KINDS = [")
+            .expect("the JS host's kind table");
+        let end = start + js[start..].find("];").expect("the table's end");
+        let names: Vec<&str> = js[start..end].split('"').skip(1).step_by(2).collect();
+        let kinds: Vec<String> = TrapKind::ALL.iter().map(|k| format!("{k:?}")).collect();
+        assert_eq!(names, kinds);
+    }
 
     fn summary(traps: &Traps) -> Vec<(TrapKind, &str, bool, &str)> {
         traps

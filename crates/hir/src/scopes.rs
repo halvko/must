@@ -310,6 +310,17 @@ pub enum Builtin {
     /// message, numbers included (`panic` takes only a `str`). Resolves
     /// only in the prelude.
     IndexOutOfBounds,
+    /// `heap_start()` — the first byte of linear memory past the static
+    /// data and the shadow stack.
+    HeapStart,
+    /// `memory_reserve(end)` — grow linear memory to cover `[0, end)`;
+    /// `false` when the engine refuses.
+    MemoryReserve,
+    /// `heap_ptr::<T>(addr)` — the `T.&raw` at byte address `addr`.
+    /// UNSAFE: the address is the caller's claim.
+    HeapPtr,
+    /// `heap_addr::<T>(p)` — `p`'s byte address.
+    HeapAddr,
     /// `alloc_array::<T>(n)` — one fresh heap allocation of `n`
     /// uninitialized elements. SAFE (allocating cannot UB); returns the
     /// result-shaped [`ALLOC_RESULT_NAME`] enum (`Ok(T.&raw)` /
@@ -470,6 +481,10 @@ impl Builtin {
             "str_from_utf8" => Some(Builtin::StrFromUtf8),
             "str_from_utf8_unchecked" => Some(Builtin::StrFromUtf8Unchecked),
             "str_bytes" => Some(Builtin::StrBytes),
+            "heap_start" => Some(Builtin::HeapStart),
+            "memory_reserve" => Some(Builtin::MemoryReserve),
+            "heap_ptr" => Some(Builtin::HeapPtr),
+            "heap_addr" => Some(Builtin::HeapAddr),
             // `len` is deliberately absent for `next_char`'s reason: it is
             // a MEMBER of `str`, so the name stays out of the value
             // namespace entirely.
@@ -520,7 +535,24 @@ impl Builtin {
             Builtin::StrBytes => "str_bytes",
             Builtin::Into => "into",
             Builtin::TryInto => "try_into",
+            Builtin::HeapStart => "heap_start",
+            Builtin::MemoryReserve => "memory_reserve",
+            Builtin::HeapPtr => "heap_ptr",
+            Builtin::HeapAddr => "heap_addr",
         }
+    }
+
+    /// Whether only the prelude can name this builtin: the ones its Must
+    /// code is written with, which no program needs.
+    pub fn prelude_only(self) -> bool {
+        matches!(
+            self,
+            Builtin::IndexOutOfBounds
+                | Builtin::HeapStart
+                | Builtin::MemoryReserve
+                | Builtin::HeapPtr
+                | Builtin::HeapAddr
+        )
     }
 
     /// Whether calling this builtin requires an enclosing
@@ -546,6 +578,8 @@ impl Builtin {
             // that it is writable — `copy`'s destination half, with the
             // length coming from the text instead of an argument.
             Builtin::StrBytes => true,
+            // The address is the caller's word that a `T` lives there.
+            Builtin::HeapPtr => true,
             // Nothing to vouch for. The effects (`print`, `panic`,
             // `read_line`) have no precondition, allocating cannot UB, a
             // `dangling` pointer is hazardous only at a deref — which
@@ -560,7 +594,10 @@ impl Builtin {
             | Builtin::NextChar
             | Builtin::StrLen
             | Builtin::Into
-            | Builtin::TryInto => false,
+            | Builtin::TryInto
+            | Builtin::HeapStart
+            | Builtin::MemoryReserve
+            | Builtin::HeapAddr => false,
         }
     }
 
@@ -604,7 +641,12 @@ impl Builtin {
             // see it, and the escape rule in `eval` guards the results.
             Builtin::Copy | Builtin::StrBytes => ConstLegality::Legal,
             Builtin::Print | Builtin::ReadLine => ConstLegality::HostEffect,
-            Builtin::AllocArray | Builtin::DeallocArray => ConstLegality::HeapFence,
+            Builtin::AllocArray
+            | Builtin::DeallocArray
+            | Builtin::HeapStart
+            | Builtin::MemoryReserve
+            | Builtin::HeapPtr
+            | Builtin::HeapAddr => ConstLegality::HeapFence,
         }
     }
 }
@@ -623,9 +665,24 @@ pub fn prelude_index_loc(db: &dyn Db, mutable: bool) -> ItemLoc {
     prelude_loc(db, if mutable { "index_mut" } else { "index" })
 }
 
-/// Prelude items no file sees: lowering calls them by location
-/// ([`prelude_check_index_loc`]), and their names stay the user's.
-const PRELUDE_LOWERING_ONLY: &[&str] = &["check_index"];
+/// The prelude items every file sees. The rest are what lowering and the
+/// wasm backend call by location ([`prelude_check_index_loc`],
+/// [`prelude_heap_loc`]), and their names stay the user's.
+const PRELUDE_EXPORTS: &[&str] = &["index", "index_mut", "Result", "OutOfRange"];
+
+/// The prelude function compiled code calls for `alloc_array` (or, with
+/// `dealloc`, for `dealloc_array`): the wasm heap, written in Must. Its last
+/// parameter is the bytes one element spans, which the backend passes.
+pub fn prelude_heap_loc(db: &dyn Db, dealloc: bool) -> ItemLoc {
+    prelude_loc(
+        db,
+        if dealloc {
+            "heap_dealloc_array"
+        } else {
+            "heap_alloc_array"
+        },
+    )
+}
 
 /// The prelude's `check_index`: the bounds check `a[i].&raw` makes without
 /// borrowing the array.
@@ -1160,13 +1217,11 @@ pub fn file_scope(db: &dyn Db, file: SourceFile) -> FileScope {
             },
         );
     }
-    // The prelude's own items, visible everywhere on the same terms,
-    // except those only lowering calls.
+    // The prelude's exported items, visible everywhere on the same terms.
     let prelude = base_db::prelude_file(db);
     if file != prelude {
         for (name, entry) in &file_scope(db, prelude).entries {
-            if !scope.entries.contains_key(name) && !PRELUDE_LOWERING_ONLY.contains(&name.as_str())
-            {
+            if !scope.entries.contains_key(name) && PRELUDE_EXPORTS.contains(&name.as_str()) {
                 scope.entries.insert(name.clone(), entry.clone());
             }
         }
@@ -1227,7 +1282,7 @@ pub fn resolutions<'db>(db: &'db dyn Db, item: ItemId<'db>) -> ArenaMap<ExprId, 
                 }
                 file_scope.resolve(name).or_else(|| {
                     Builtin::by_name(name)
-                        .filter(|builtin| *builtin != Builtin::IndexOutOfBounds || in_prelude)
+                        .filter(|builtin| !builtin.prelude_only() || in_prelude)
                         .map(Resolution::Builtin)
                 })
             })

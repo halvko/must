@@ -2,12 +2,13 @@
 
 ## Conclusions
 
-- **A01** The root allocator is a platform import: immutable, program-level, resolved at final
-  link, supplied by the platform or embedder, per embedding instance rather than per process.
-  No user setter, no fallback; a target without a root fails to link (a symbol scan over
-  weak-symbol resolution). The core language never allocates implicitly. This is not a global:
-  a global is a user-settable ambient singleton; this is an explicit, immutable, per-instance
-  binding written by the embedder instead of the application.
+- **A01** The root allocator belongs to the target: immutable, program-level, per embedding
+  instance rather than per process. The platform or embedder supplies memory; the allocator over
+  it is the target's (on wasm, the prelude's allocator compiled into the module, its state a
+  module `static`, P06). The heap is not a platform hook: the compiler knows whether a program
+  allocates, and the host's only lever is how far memory grows (a refusal is `Err`). No user
+  setter, no fallback. The core language never allocates implicitly. This is not a global: a
+  global is a user-settable ambient singleton; this is fixed per target and per instance.
 - **A02** Every allocation site names its allocator; nothing is elided. A container stores its
   allocator handle, so disposal takes no allocator argument and freeing with the wrong
   allocator is structurally impossible per value. Mixing instances is an explicit clone;
@@ -32,7 +33,7 @@
   pointer.
 - **A06** Concrete containers, no vtable. A heap vector and a typed arena are the v1 library.
   Rootless allocators exist: a raw borrow of a mutable local array plus pointer stepping is a
-  stack-buffer arena that references no root symbol. A stateless allocator still takes a state
+  stack-buffer arena that uses no root allocator. A stateless allocator still takes a state
   pointer; `dangling` supplies it. Accepted debt: M×N duplication once there is a second
   container or a third allocator.
 - **A07** Type-level allocator brands are rejected: a brand parameter is viral through every
@@ -53,8 +54,7 @@
 ## Discarded
 
 - **A program-wide link-time global allocator** — no per-subsystem override and no
-  multi-instance embedding. Rejected as a model; its weak-symbol mechanism is kept and is what
-  makes layer-0 purity a symbol scan. **A01**
+  multi-instance embedding. **A01**
 - **The allocator as a type parameter** — two allocators give incompatible container types and
   every touching signature goes generic. A codegen-time strategy const parameter for
   specialized embedded containers stays possible, never as the foundation. **As a const

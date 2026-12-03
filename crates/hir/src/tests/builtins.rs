@@ -291,7 +291,7 @@ fn every_builtin_answers_its_properties() {
     // dot-call via `InferenceResult::builtin_of_call`, unsafe_check's
     // named and dot-call arms alike — ends at `Builtin::const_legality`
     // / `Builtin::requires_unsafe`, and none of them names a builtin.
-    const ALL: [Builtin; 17] = [
+    const ALL: [Builtin; 21] = [
         Builtin::Print,
         Builtin::Panic,
         Builtin::IndexOutOfBounds,
@@ -309,6 +309,10 @@ fn every_builtin_answers_its_properties() {
         Builtin::StrBytes,
         Builtin::Into,
         Builtin::TryInto,
+        Builtin::HeapStart,
+        Builtin::MemoryReserve,
+        Builtin::HeapPtr,
+        Builtin::HeapAddr,
     ];
 
     // `(const_legality, requires_unsafe)` per builtin.
@@ -322,6 +326,12 @@ fn every_builtin_answers_its_properties() {
             // the allocation, while allocating cannot UB.
             Builtin::AllocArray => (ConstLegality::HeapFence, false),
             Builtin::DeallocArray => (ConstLegality::HeapFence, true),
+            // The compiled heap's view of linear memory: fenced from const
+            // contexts; naming an address as a `T` is the caller's claim.
+            Builtin::HeapStart | Builtin::MemoryReserve | Builtin::HeapAddr => {
+                (ConstLegality::HeapFence, false)
+            }
+            Builtin::HeapPtr => (ConstLegality::HeapFence, true),
             // Pure and safe: `panic` is the one effect const contexts
             // allow, `dangling` only names an address, and the two `str`
             // MEMBERS read what the receiver already holds.

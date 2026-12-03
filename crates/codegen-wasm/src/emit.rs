@@ -36,7 +36,7 @@ use mir::{
 use rustc_hash::FxHashMap;
 
 use crate::layout::{self, EqSlot, SLOT_BYTES, Unsupported};
-use crate::mono::{CallTarget, InstanceKey, Mono, PointerOp, Refusal};
+use crate::mono::{CallTarget, InstanceKey, MemoryOp, Mono, PointerOp, Refusal};
 use crate::wasm::{FuncBody, ValType};
 use crate::{StaticData, TrapKey, TrapKind, Traps};
 
@@ -121,6 +121,9 @@ pub struct Emitter<'a, 'db> {
     /// Global index of the shadow stack's `stack_pointer`; declared iff
     /// `borrowed` marks any local.
     pub stack_pointer: Option<u32>,
+    /// Global index of the heap's start (immutable), which is also the
+    /// shadow stack's end; declared iff the module has either.
+    pub heap_base: Option<u32>,
     /// [`borrowed_locals`] per registered instance, by registration order.
     pub borrowed: &'a [Vec<bool>],
     /// Function index per `extern` ITEM, keyed by the name the module imports
@@ -358,6 +361,17 @@ impl<'a, 'db> Emitter<'a, 'db> {
         ctx.body.i64_add();
         ctx.body.local_tee(top);
         ctx.body.global_set(sp);
+        // The stack stops where the heap starts.
+        let heap = self
+            .heap_base
+            .expect("`compile` declares the heap base whenever it declares the stack pointer");
+        ctx.body.local_get(top);
+        ctx.body.global_get(heap);
+        ctx.body.i64_gt_u();
+        ctx.body.if_void();
+        let trap = self.traps.intern_key(TrapKey::StackOverflow);
+        self.trap(ctx, trap);
+        ctx.body.end();
         // Does the frame's end lie past the memory's end?
         ctx.body.local_get(top);
         ctx.body.memory_size();
@@ -1815,6 +1829,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
                             index,
                             expected,
                             results,
+                            &[],
                             format_args!("a function"),
                         )?;
                     }
@@ -1843,11 +1858,60 @@ impl<'a, 'db> Emitter<'a, 'db> {
                             index,
                             params.len() as u32,
                             results.len() as u32,
+                            &[],
                             format_args!("the `extern` item `{name}`"),
                         )?;
                     }
                     Some(CallTarget::Pointer(op)) => {
                         self.pointer_call(ctx, op, args, *dest, origin)?;
+                    }
+                    // The prelude's wasm heap, at this element type: the
+                    // written arguments, then the element's stride.
+                    Some(CallTarget::Heap {
+                        root,
+                        stride,
+                        refuse_zero,
+                    }) => {
+                        if refuse_zero {
+                            let Some(count) = args.first() else {
+                                return Err(Refusal::new(
+                                    "an `alloc_array` call with no arguments (that is a bug \
+                                     in the wasm backend, not in your program)",
+                                    &ctx.loc,
+                                    origin,
+                                ));
+                            };
+                            let (count, _) = self.operand(ctx, count, origin)?;
+                            self.push_range(ctx, &count, 0, 1, origin)?;
+                            ctx.body.i64_eqz();
+                            ctx.body.if_void();
+                            let trap = self.traps.intern_key(TrapKey::ZeroAllocation);
+                            self.trap(ctx, trap);
+                            ctx.body.end();
+                        }
+                        let (params, results) = self.signature(&root)?;
+                        let Some(slot) = self.mono.func_index(&root) else {
+                            return Err(Refusal::new(
+                                "a call to the wasm heap, which was never registered",
+                                &ctx.loc,
+                                origin,
+                            ));
+                        };
+                        let index = self.func_indices[slot as usize];
+                        self.direct_call(
+                            ctx,
+                            args,
+                            *dest,
+                            origin,
+                            index,
+                            params.len() as u32,
+                            results.len() as u32,
+                            &[i64::from(stride)],
+                            format_args!("the wasm heap"),
+                        )?;
+                    }
+                    Some(CallTarget::Memory(op)) => {
+                        self.memory_call(ctx, op, args, *dest, origin)?;
                     }
                     Some(CallTarget::Refused(refusal)) => return Err(refusal),
                     None => {
@@ -1907,10 +1971,11 @@ impl<'a, 'db> Emitter<'a, 'db> {
         }
     }
 
-    /// Emit one direct `call`: push the arguments, guard the arity, call
-    /// `index`, and reconcile the callee's result count with the
-    /// destination's width. A defined function and an `extern` item differ
-    /// only in which index space `index` came from, so they share this.
+    /// Emit one direct `call`: push the arguments and then the constant
+    /// `extra` slots, guard the arity, call `index`, and reconcile the
+    /// callee's result count with the destination's width. A defined
+    /// function and an `extern` item differ only in which index space
+    /// `index` came from, so they share this.
     ///
     /// The arity guard is defense in depth. Under the dispatch-loop shape
     /// stray operands are LEGALLY abandoned at every block exit, so a
@@ -1932,6 +1997,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
         index: u32,
         expected: u32,
         results: u32,
+        extra: &[i64],
         callee: std::fmt::Arguments<'_>,
     ) -> Result<(), Refusal> {
         let mut pushed = 0;
@@ -1940,6 +2006,10 @@ impl<'a, 'db> Emitter<'a, 'db> {
             let width = self.slots(ctx, &ty, origin)?;
             self.push_range(ctx, &src, 0, width, origin)?;
             pushed += width;
+        }
+        for &slot in extra {
+            ctx.body.i64_const(slot);
+            pushed += 1;
         }
         if pushed != expected {
             return Err(Refusal::new(
@@ -2030,6 +2100,104 @@ impl<'a, 'db> Emitter<'a, 'db> {
                     return Err(arity());
                 }
                 ctx.body.i64_const(DANGLING);
+                self.store_results(ctx, dest, 1);
+            }
+        }
+        Ok(())
+    }
+
+    /// One of the linear-memory builtins the prelude's wasm heap is written
+    /// with.
+    fn memory_call(
+        &mut self,
+        ctx: &mut Ctx<'db>,
+        op: MemoryOp,
+        args: &[Operand],
+        dest: LocalId,
+        origin: ExprId,
+    ) -> Result<(), Refusal> {
+        let arity = || {
+            Refusal::new(
+                format!(
+                    "a heap builtin call with {} argument(s) (that is a bug in the wasm \
+                     backend, not in your program)",
+                    args.len()
+                ),
+                &ctx.loc,
+                origin,
+            )
+        };
+        match op {
+            MemoryOp::HeapStart => {
+                if !args.is_empty() {
+                    return Err(arity());
+                }
+                let Some(heap) = self.heap_base else {
+                    return Err(Refusal::new(
+                        "`heap_start` in a module with no heap (that is a bug in the wasm \
+                         backend, not in your program)",
+                        &ctx.loc,
+                        origin,
+                    ));
+                };
+                ctx.body.global_get(heap);
+                self.store_results(ctx, dest, 1);
+            }
+            MemoryOp::Address => {
+                let [value] = args else {
+                    return Err(arity());
+                };
+                let (value, _) = self.operand(ctx, value, origin)?;
+                self.push_range(ctx, &value, 0, 1, origin)?;
+                self.store_results(ctx, dest, 1);
+            }
+            // `true` once memory covers `[0, end)`; `false` when `end` lies
+            // past what a 32-bit memory can address or the engine refuses
+            // to grow.
+            MemoryOp::Reserve => {
+                let [end] = args else {
+                    return Err(arity());
+                };
+                let (end, _) = self.operand(ctx, end, origin)?;
+                let target = ctx.claim_scratch(1);
+                let ok = ctx.claim_scratch(1);
+                self.push_range(ctx, &end, 0, 1, origin)?;
+                ctx.body.local_set(target);
+                ctx.body.i64_const(1);
+                ctx.body.local_set(ok);
+                ctx.body.local_get(target);
+                ctx.body.i64_const(DANGLING);
+                ctx.body.i64_gt_u();
+                ctx.body.if_void();
+                ctx.body.i64_const(0);
+                ctx.body.local_set(ok);
+                ctx.body.else_();
+                ctx.body.local_get(target);
+                ctx.body.memory_size();
+                ctx.body.i64_extend_i32_u();
+                ctx.body.i64_const(PAGE_BYTES);
+                ctx.body.i64_mul();
+                ctx.body.i64_gt_u();
+                ctx.body.if_void();
+                ctx.body.local_get(target);
+                ctx.body.i64_const(PAGE_BYTES - 1);
+                ctx.body.i64_add();
+                ctx.body.i64_const(PAGE_BYTES);
+                ctx.body.i64_div_u();
+                ctx.body.memory_size();
+                ctx.body.i64_extend_i32_u();
+                ctx.body.i64_sub();
+                ctx.body.i32_wrap_i64();
+                ctx.body.memory_grow();
+                ctx.body.i32_const(-1);
+                ctx.body.i32_eq();
+                ctx.body.if_void();
+                ctx.body.i64_const(0);
+                ctx.body.local_set(ok);
+                ctx.body.end();
+                ctx.body.end();
+                ctx.body.end();
+                ctx.body.local_get(ok);
                 self.store_results(ctx, dest, 1);
             }
         }

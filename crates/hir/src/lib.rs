@@ -55,9 +55,9 @@ pub use scopes::{
     ALLOC_RESULT_NAME, Builtin, ConstLegality, ExprScopes, FileScope, NEXT_CHAR_NAME,
     OUT_OF_RANGE_NAME, READ_LINE_RESULT_NAME, RESULT_NAME, Resolution, SyntheticDecl, TypeScope,
     UTF8_RESULT_NAME, alloc_result_loc, conversion_result, expr_scopes, file_scope,
-    index_is_a_call, next_char_loc, out_of_range, prelude_check_index_loc, prelude_index_loc,
-    read_line_result_loc, resolutions, result_loc, synthetic_decl_loc, synthetic_decl_named,
-    synthetic_decls, type_scope, utf8_result_loc,
+    index_is_a_call, next_char_loc, out_of_range, prelude_check_index_loc, prelude_heap_loc,
+    prelude_index_loc, read_line_result_loc, resolutions, result_loc, synthetic_decl_loc,
+    synthetic_decl_named, synthetic_decls, type_scope, utf8_result_loc,
 };
 pub use traits::{
     BoundSlot, MemberDotOffer, bound_dot_offers, bound_slots, builtin_can_implement,

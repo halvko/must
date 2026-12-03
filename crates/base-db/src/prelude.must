@@ -1,10 +1,12 @@
-// The Must half of the prelude: items every file sees without a `use`.
+// The Must half of the prelude. Files see the items hir's `PRELUDE_EXPORTS`
+// names without a `use`; lowering and the wasm backend call the rest.
 //
 // `a[i]` outside this file is a call of `index` or `index_mut`. Here, `[i]`
 // is the compiler's own element step.
 //
-// Nothing here loops or recurses: a prelude body runs without const fuel
-// (C03).
+// No `const fn` here loops or recurses: a prelude body runs without const
+// fuel (C03). The wasm heap below is not `const` and never runs at compile
+// time.
 
 // `a[i]` read or borrowed `.&`: element `i` of `s`, or a panic.
 static index = const fn::<@a, T, const N: usize>(s: [T; N].&::<@a>, i: usize) -> T.&::<@a> {
@@ -50,3 +52,145 @@ type Result = enum::<T, E> {
 
 // Why `x.try_into::<T>()` has no value: `T` cannot hold `x`.
 type OutOfRange = struct {};
+
+// ---- the wasm heap ------------------------------------------------------
+//
+// A size-class allocator: requests up to `HEAP_LARGEST_BLOCK` bytes take a
+// power-of-two block from 8 bytes up, each size with its own free list;
+// larger ones take whole `HEAP_PAGE`s from one first-fit list of free runs.
+// Free runs are never merged.
+
+const HEAP_LARGEST_BLOCK: usize = 16384;
+const HEAP_PAGE: usize = 65536;
+// Free lists, one per power of two from 8 bytes to `HEAP_LARGEST_BLOCK`:
+// the length of `HeapState.free`.
+const HEAP_CLASSES: usize = 12;
+
+type HeapState = struct {
+    // The first byte no block has used; 0 before the first allocation.
+    shared mut top: usize,
+    // The free list of `8 << k`-byte blocks at index `k`; 0 ends a list.
+    shared mut free: [usize; 12],
+    shared mut runs: usize,
+};
+
+static heap_state = HeapState(struct { top = 0, free = [0; 12], runs = 0 });
+
+static heap_alloc_array = fn::<T>(n: usize, stride: usize) -> AllocResult::<T> {
+    // A wasm memory holds at most 4 GiB.
+    if stride != 0 {
+        if n > 4294967296 / stride {
+            return AllocResult::<T>::Err;
+        }
+    }
+    let addr = heap_alloc(n * stride);
+    if addr == 0 {
+        AllocResult::<T>::Err
+    } else {
+        AllocResult::<T>::Ok(unsafe { heap_ptr::<T>(addr) })
+    }
+};
+
+static heap_dealloc_array = fn::<T>(p: T.&raw, n: usize, stride: usize) -> () {
+    heap_dealloc(heap_addr(p), n * stride);
+};
+
+// The free list `class` a request of `bytes` takes a block from, or
+// `HEAP_CLASSES` for a run of whole pages; `bytes` in the result is the
+// request rounded up to that block or run.
+static heap_size = fn(bytes: usize) -> struct { class: usize, bytes: usize } {
+    if bytes > HEAP_LARGEST_BLOCK {
+        return struct { class = HEAP_CLASSES, bytes = (bytes + HEAP_PAGE - 1) / HEAP_PAGE * HEAP_PAGE };
+    }
+    let mut class = 0;
+    let mut size = 8;
+    loop {
+        if size >= bytes {
+            break struct { class, bytes = size };
+        }
+        size = size * 2;
+        class = class + 1;
+    }
+};
+
+// Fresh memory from the end of the heap, or 0 when the engine will not
+// grow the memory.
+static heap_bump = fn(bytes: usize) -> usize {
+    let state = heap_state.&raw;
+    let top = unsafe { state.*.top };
+    let start = if top == 0 { heap_start() } else { top };
+    let end = start + bytes;
+    if memory_reserve(end) {
+        unsafe { state.*.top = end; }
+        start
+    } else {
+        0
+    }
+};
+
+// The address of `bytes` fresh bytes, or 0 when memory ran out.
+static heap_alloc = fn(bytes: usize) -> usize {
+    let state = heap_state.&raw;
+    let size = heap_size(bytes);
+    if size.class < HEAP_CLASSES {
+        let head = unsafe { state.*.free[size.class] };
+        if head == 0 {
+            heap_bump(size.bytes)
+        } else {
+            unsafe {
+                let link = heap_ptr::<usize>(head);
+                state.*.free[size.class] = link.*;
+            }
+            head
+        }
+    } else {
+        // A free run: its first word links the list, its second is its
+        // size.
+        let mut prev = 0;
+        let mut run = unsafe { state.*.runs };
+        loop {
+            if run == 0 {
+                break heap_bump(size.bytes);
+            }
+            let link = unsafe { heap_ptr::<usize>(run) };
+            let length = unsafe { heap_ptr::<usize>(run + 8) };
+            let next = unsafe { link.* };
+            let run_size = unsafe { length.* };
+            if run_size == size.bytes {
+                if prev == 0 {
+                    unsafe { state.*.runs = next; }
+                } else {
+                    let prev_link = unsafe { heap_ptr::<usize>(prev) };
+                    unsafe { prev_link.* = next; }
+                }
+                break run;
+            }
+            if run_size > size.bytes {
+                unsafe { length.* = run_size - size.bytes; }
+                break run + run_size - size.bytes;
+            }
+            prev = run;
+            run = next;
+        }
+    }
+};
+
+// Give back the block at `addr`, `bytes` long as it was asked for.
+static heap_dealloc = fn(addr: usize, bytes: usize) -> () {
+    let state = heap_state.&raw;
+    let size = heap_size(bytes);
+    let link = unsafe { heap_ptr::<usize>(addr) };
+    if size.class < HEAP_CLASSES {
+        unsafe {
+            link.* = state.*.free[size.class];
+            state.*.free[size.class] = addr;
+        }
+    } else {
+        let length = unsafe { heap_ptr::<usize>(addr + 8) };
+        unsafe {
+            link.* = state.*.runs;
+            length.* = size.bytes;
+            state.*.runs = addr;
+        }
+    }
+};

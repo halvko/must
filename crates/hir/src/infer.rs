@@ -11119,6 +11119,8 @@ fn builtin_type_unpriced(db: &dyn Db, builtin: Builtin) -> Ty {
             vec![Ty::Int(IntKind::Usize), Ty::Int(IntKind::Usize)],
             Ty::Never,
         ),
+        Builtin::HeapStart => Ty::fn_type(Vec::new(), Ty::Int(IntKind::Usize)),
+        Builtin::MemoryReserve => Ty::fn_type(vec![Ty::Int(IntKind::Usize)], Ty::Bool),
         Builtin::ReadLine => Ty::fn_type(
             Vec::new(),
             Ty::Named(NamedTy::plain(crate::read_line_result_loc(db))),
@@ -11156,7 +11158,9 @@ fn builtin_type_unpriced(db: &dyn Db, builtin: Builtin) -> Ty {
         | Builtin::Add
         | Builtin::Offset
         | Builtin::Copy
-        | Builtin::Dangling => Ty::Error,
+        | Builtin::Dangling
+        | Builtin::HeapPtr
+        | Builtin::HeapAddr => Ty::Error,
         // A conversion's type depends on its receiver:
         // `builtin_member_type` is the one way to ask it.
         Builtin::Into | Builtin::TryInto => {
@@ -11196,10 +11200,14 @@ fn builtin_generics(builtin: Builtin) -> Option<&'static [GenericParamData]> {
         | Builtin::Offset
         | Builtin::Copy
         | Builtin::Into
-        | Builtin::TryInto => Some(ONE_TYPE_PARAM.as_slice()),
+        | Builtin::TryInto
+        | Builtin::HeapPtr
+        | Builtin::HeapAddr => Some(ONE_TYPE_PARAM.as_slice()),
         Builtin::Print
         | Builtin::Panic
         | Builtin::IndexOutOfBounds
+        | Builtin::HeapStart
+        | Builtin::MemoryReserve
         | Builtin::ReadLine
         | Builtin::NextChar
         | Builtin::StrLen
@@ -11256,9 +11264,13 @@ fn builtin_scheme(db: &dyn Db, builtin: Builtin) -> (ItemLoc, Ty) {
             ],
             Ty::Unit,
         ),
+        Builtin::HeapPtr => Ty::fn_type(vec![Ty::Int(IntKind::Usize)], Ty::raw_ptr(t)),
+        Builtin::HeapAddr => Ty::fn_type(vec![Ty::raw_ptr(t)], Ty::Int(IntKind::Usize)),
         Builtin::Print
         | Builtin::Panic
         | Builtin::IndexOutOfBounds
+        | Builtin::HeapStart
+        | Builtin::MemoryReserve
         | Builtin::ReadLine
         | Builtin::NextChar
         | Builtin::StrLen

@@ -130,13 +130,10 @@ fn an_unsupported_construct_is_refused_by_name_and_located() {
     let source = fixture(
         "unsupported",
         r#"
-static main = fn () -> () {
+static main = fn () -> usize {
     print("x");
-    match alloc_array::<usize>(1) {
-        AllocResult::Ok(p) => unsafe { dealloc_array(p, 1); },
-        AllocResult::Err => {},
-    }
-}
+    "abc".len()
+};
 "#,
     );
     let wasm = out_path("unsupported");
@@ -153,7 +150,7 @@ static main = fn () -> () {
         "the refusal must name itself:\n{message}"
     );
     assert!(
-        message.contains("alloc_array"),
+        message.contains("`len`"),
         "the refusal must name the construct:\n{message}"
     );
     assert!(
