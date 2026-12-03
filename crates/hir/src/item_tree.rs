@@ -762,6 +762,43 @@ pub fn type_decl<'db>(db: &'db dyn Db, item: crate::ItemId<'db>) -> Option<TypeD
     }
 }
 
+/// What an `extern(ordered)` type declaration fixes beyond its shape.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ExternDecl {
+    /// The field names in declaration order, the order the layout places
+    /// them in.
+    Struct { field_order: Vec<String> },
+    /// The tag type; `None` when the declaration names none (diagnosed in
+    /// `syntax::validation`).
+    Enum { tag: Option<TypeRef> },
+}
+
+/// The [`ExternDecl`] of an `extern(ordered)` type item; `None` for any
+/// other item.
+#[salsa::tracked(returns(ref))]
+pub fn extern_decl<'db>(db: &'db dyn Db, item: crate::ItemId<'db>) -> Option<ExternDecl> {
+    let ast::Item::TypeItem(decl) = item_source(db, item)? else {
+        return None;
+    };
+    match decl.body()? {
+        ast::Expr::RecordExpr(record) => {
+            record.extern_layout()?;
+            let mut field_order: Vec<String> = Vec::new();
+            for name in record.fields().filter_map(|field| field.name_ref()) {
+                let name = name.text();
+                if !field_order.contains(&name) {
+                    field_order.push(name);
+                }
+            }
+            Some(ExternDecl::Struct { field_order })
+        }
+        ast::Expr::EnumExpr(en) => Some(ExternDecl::Enum {
+            tag: en.extern_layout()?.tag_type().map(TypeRef::from_ast),
+        }),
+        _ => None,
+    }
+}
+
 /// The fields of a `struct` literal used as a type declaration: each
 /// field's `: Type` annotation, read as the real type syntax it now is
 /// (the equals-defines respell — the colon annotates a TYPE everywhere).

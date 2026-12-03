@@ -2663,6 +2663,12 @@ impl<'db, M: Mode> Machine<'db, M> {
             }
         }
         match builtin {
+            // Lowered to the constant they answer; reaching one as a value
+            // passed the checker's refusal.
+            Builtin::SizeOf | Builtin::AlignOf | Builtin::OffsetOf => Err(self.internal_error(
+                format!("`{}` called through a value", builtin.name()),
+                Some((loc.clone(), origin)),
+            )),
             Builtin::IndexOutOfBounds => {
                 expect_args(self, 2)?;
                 let usize_arg = |value: &Value| match value {

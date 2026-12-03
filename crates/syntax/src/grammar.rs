@@ -5,7 +5,7 @@
 use crate::BRACE_RULE;
 use crate::SyntaxKind;
 use crate::SyntaxKind::*;
-use crate::parser::{CompletedMarker, Parser};
+use crate::parser::{CompletedMarker, Marker, Parser};
 
 /// Tokens an expression parser must not consume on error: the enclosing
 /// construct knows what to do with them.
@@ -108,6 +108,8 @@ fn item(p: &mut Parser<'_>) {
     if has_eq || (node == TRAIT_ITEM && at_trait_constructor(p)) {
         if node == TRAIT_ITEM {
             trait_rhs(p, has_eq);
+        } else if node == TYPE_ITEM && p.at(EXTERN_KW) && p.nth(1) == L_PAREN {
+            extern_type_literal(p);
         } else if node == TYPE_ITEM && p.at(STRUCT_KW) && at_type_literal_body(p) {
             record_expr(p, FieldShape::Type);
         } else {
@@ -2011,12 +2013,51 @@ enum FieldShape {
     Value,
 }
 
+/// `extern(ordered) struct { ... }` or `extern(ordered, u16) enum { ... }`:
+/// a `type` declaration's literal with a fixed layout. The layout clause is
+/// the literal's first child. The caller has confirmed `extern (`.
+fn extern_type_literal(p: &mut Parser<'_>) {
+    let m = p.start();
+    extern_layout(p);
+    if p.at(STRUCT_KW) && at_type_literal_body(p) {
+        record_expr_in(p, m, FieldShape::Type);
+    } else if p.at(ENUM_KW) && at_type_literal_body(p) {
+        enum_expr_in(p, m);
+    } else {
+        p.error("expected `struct { ... }` or `enum { ... }` after the layout");
+        expr(p);
+        m.complete(p, ERROR);
+    }
+}
+
+/// `extern(rule)` or `extern(rule, Tag)`: the layout rule's name and, for
+/// an enum, its tag type.
+fn extern_layout(p: &mut Parser<'_>) {
+    let m = p.start();
+    p.bump(EXTERN_KW);
+    p.bump(L_PAREN);
+    if !p.eat(IDENT) {
+        p.error("expected a layout rule: `ordered`");
+    }
+    if p.eat(COMMA) {
+        type_(p);
+    }
+    p.expect_after_prev(R_PAREN);
+    m.complete(p, EXTERN_LAYOUT);
+}
+
 /// `struct { field, field: expr, ... }` — a record literal, with an
 /// optional `::<T, const N: usize>` binder between the keyword and the
 /// braces (`type Pair = struct::<T> { ... }`). The caller has already
 /// confirmed `p.at(STRUCT_KW)` and [`at_type_literal_body`].
 fn record_expr(p: &mut Parser<'_>, shape: FieldShape) -> CompletedMarker {
     let m = p.start();
+    record_expr_in(p, m, shape)
+}
+
+/// [`record_expr`] inside a node already started, which may hold an
+/// [`extern_layout`] clause.
+fn record_expr_in(p: &mut Parser<'_>, m: Marker, shape: FieldShape) -> CompletedMarker {
     p.bump(STRUCT_KW);
     if p.at(COLON2) && p.nth(1) == L_ANGLE {
         generic_param_list(p);
@@ -2041,6 +2082,12 @@ fn record_expr(p: &mut Parser<'_>, shape: FieldShape) -> CompletedMarker {
 /// `p.at(ENUM_KW)` and [`at_type_literal_body`].
 fn enum_expr(p: &mut Parser<'_>) -> CompletedMarker {
     let m = p.start();
+    enum_expr_in(p, m)
+}
+
+/// [`enum_expr`] inside a node already started, which may hold an
+/// [`extern_layout`] clause.
+fn enum_expr_in(p: &mut Parser<'_>, m: Marker) -> CompletedMarker {
     p.bump(ENUM_KW);
     if p.at(COLON2) && p.nth(1) == L_ANGLE {
         generic_param_list(p);

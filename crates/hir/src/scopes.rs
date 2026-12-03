@@ -345,6 +345,15 @@ pub enum Builtin {
     /// reserved never-live allocation per machine). SAFE; any deref is
     /// detected UB.
     Dangling,
+    /// `size_of::<T>()` — the bytes of a value of the `extern(ordered)`
+    /// type `T` on the build target (T25). It measures only where called,
+    /// and the call is a constant.
+    SizeOf,
+    /// `align_of::<T>()` — the alignment of the `extern(ordered)` type `T`.
+    AlignOf,
+    /// `offset_of::<T, "field">()` — where `field` starts in the
+    /// `extern(ordered)` struct `T`, the name a string literal.
+    OffsetOf,
     /// `read_line()` — `print`'s input twin, a layer-1 platform hook
     /// (P01, P04). SAFE, monomorphic, nullary: returns the compiler-provided
     /// [`READ_LINE_RESULT_NAME`] enum (`Line(str)` / `End`), exactly the
@@ -466,6 +475,9 @@ impl Builtin {
             "offset" => Some(Builtin::Offset),
             "copy" => Some(Builtin::Copy),
             "dangling" => Some(Builtin::Dangling),
+            "size_of" => Some(Builtin::SizeOf),
+            "align_of" => Some(Builtin::AlignOf),
+            "offset_of" => Some(Builtin::OffsetOf),
             "read_line" => Some(Builtin::ReadLine),
             "str_from_utf8" => Some(Builtin::StrFromUtf8),
             "str_from_utf8_unchecked" => Some(Builtin::StrFromUtf8Unchecked),
@@ -512,6 +524,9 @@ impl Builtin {
             Builtin::Offset => "offset",
             Builtin::Copy => "copy",
             Builtin::Dangling => "dangling",
+            Builtin::SizeOf => "size_of",
+            Builtin::AlignOf => "align_of",
+            Builtin::OffsetOf => "offset_of",
             Builtin::ReadLine => "read_line",
             Builtin::NextChar => "next_char",
             Builtin::StrFromUtf8 => "str_from_utf8",
@@ -557,6 +572,9 @@ impl Builtin {
             | Builtin::AllocArray
             | Builtin::ReadLine
             | Builtin::Dangling
+            | Builtin::SizeOf
+            | Builtin::AlignOf
+            | Builtin::OffsetOf
             | Builtin::NextChar
             | Builtin::StrLen
             | Builtin::Into
@@ -593,6 +611,9 @@ impl Builtin {
             | Builtin::Add
             | Builtin::Offset
             | Builtin::Dangling
+            | Builtin::SizeOf
+            | Builtin::AlignOf
+            | Builtin::OffsetOf
             | Builtin::NextChar
             | Builtin::StrLen
             | Builtin::StrFromUtf8

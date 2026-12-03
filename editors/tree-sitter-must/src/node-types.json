@@ -1952,6 +1952,64 @@
     }
   },
   {
+    "type": "extern_layout",
+    "named": true,
+    "fields": {
+      "rule": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      },
+      "tag": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "array_type",
+            "named": true
+          },
+          {
+            "type": "borrow_type",
+            "named": true
+          },
+          {
+            "type": "fn_type",
+            "named": true
+          },
+          {
+            "type": "hole_type",
+            "named": true
+          },
+          {
+            "type": "never_type",
+            "named": true
+          },
+          {
+            "type": "path_type",
+            "named": true
+          },
+          {
+            "type": "raw_ptr_type",
+            "named": true
+          },
+          {
+            "type": "record_type",
+            "named": true
+          },
+          {
+            "type": "unit_type",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
     "type": "field_expr",
     "named": true,
     "fields": {
@@ -5140,6 +5198,10 @@
       "multiple": true,
       "required": false,
       "types": [
+        {
+          "type": "extern_layout",
+          "named": true
+        },
         {
           "type": "only_clause",
           "named": true

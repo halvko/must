@@ -663,6 +663,9 @@ impl<'db> Mono<'db> {
                     Builtin::Dangling => return CallTarget::Pointer(PointerOp::Dangling),
                     Builtin::AllocArray
                     | Builtin::DeallocArray
+                    | Builtin::SizeOf
+                    | Builtin::AlignOf
+                    | Builtin::OffsetOf
                     | Builtin::ReadLine
                     | Builtin::NextChar
                     | Builtin::StrFromUtf8
@@ -697,7 +700,7 @@ impl<'db> Mono<'db> {
                 let refuse = |err| extern_refusal(&name, &site.blame(self.db), err);
                 // TODO: halvko/must#16: a foreign callee reads bytes where this
                 // backend writes 8-byte slots.
-                // TODO: halvko/must#304: a foreign callee reads struct fields in
+                // TODO: halvko/must#307: a foreign callee reads struct fields in
                 // definition order where this backend sorts them by name.
                 if let Some(ty) = sig
                     .params

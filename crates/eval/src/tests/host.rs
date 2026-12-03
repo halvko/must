@@ -302,7 +302,7 @@ fn an_extern_item_declared_with_the_wrong_signature_is_refused() {
         "#]],
     );
     check_run(
-        &program("str", "\"x\"", "8", "isize"),
+        &program("bool", "true", "8", "isize"),
         "f()",
         expect![[r#"
             error[Runtime]: the `extern` item `read` was declared with a signature this host does not provide; it provides `unsafe fn(buf: u8.&raw, len: usize) -> isize`

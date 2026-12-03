@@ -664,6 +664,99 @@ fn shared_mut_field_in_a_type_declaration() {
 }
 
 #[test]
+fn extern_layout_heads_the_type_literal() {
+    check(
+        r#"type Iovec = extern(ordered) struct { buf: u8.&raw, len: usize };
+type Errno = extern(ordered, u16) enum { Success, TooBig };"#,
+        expect![[r#"
+            SOURCE_FILE@0..125
+              TYPE_ITEM@0..65
+                ITEM_HEAD@0..4
+                  TYPE_KW@0..4 "type"
+                WHITESPACE@4..5 " "
+                NAME@5..10
+                  IDENT@5..10 "Iovec"
+                WHITESPACE@10..11 " "
+                EQ@11..12 "="
+                WHITESPACE@12..13 " "
+                RECORD_EXPR@13..64
+                  EXTERN_LAYOUT@13..28
+                    EXTERN_KW@13..19 "extern"
+                    L_PAREN@19..20 "("
+                    IDENT@20..27 "ordered"
+                    R_PAREN@27..28 ")"
+                  WHITESPACE@28..29 " "
+                  STRUCT_KW@29..35 "struct"
+                  WHITESPACE@35..36 " "
+                  L_BRACE@36..37 "{"
+                  WHITESPACE@37..38 " "
+                  RECORD_EXPR_FIELD@38..50
+                    NAME_REF@38..41
+                      IDENT@38..41 "buf"
+                    COLON@41..42 ":"
+                    WHITESPACE@42..43 " "
+                    RAW_PTR_TYPE@43..50
+                      PATH_TYPE@43..45
+                        NAME_REF@43..45
+                          IDENT@43..45 "u8"
+                      DOT@45..46 "."
+                      AMP@46..47 "&"
+                      RAW_KW@47..50 "raw"
+                  COMMA@50..51 ","
+                  WHITESPACE@51..52 " "
+                  RECORD_EXPR_FIELD@52..62
+                    NAME_REF@52..55
+                      IDENT@52..55 "len"
+                    COLON@55..56 ":"
+                    WHITESPACE@56..57 " "
+                    PATH_TYPE@57..62
+                      NAME_REF@57..62
+                        IDENT@57..62 "usize"
+                  WHITESPACE@62..63 " "
+                  R_BRACE@63..64 "}"
+                SEMICOLON@64..65 ";"
+              WHITESPACE@65..66 "\n"
+              TYPE_ITEM@66..125
+                ITEM_HEAD@66..70
+                  TYPE_KW@66..70 "type"
+                WHITESPACE@70..71 " "
+                NAME@71..76
+                  IDENT@71..76 "Errno"
+                WHITESPACE@76..77 " "
+                EQ@77..78 "="
+                WHITESPACE@78..79 " "
+                ENUM_EXPR@79..124
+                  EXTERN_LAYOUT@79..99
+                    EXTERN_KW@79..85 "extern"
+                    L_PAREN@85..86 "("
+                    IDENT@86..93 "ordered"
+                    COMMA@93..94 ","
+                    WHITESPACE@94..95 " "
+                    PATH_TYPE@95..98
+                      NAME_REF@95..98
+                        IDENT@95..98 "u16"
+                    R_PAREN@98..99 ")"
+                  WHITESPACE@99..100 " "
+                  ENUM_KW@100..104 "enum"
+                  WHITESPACE@104..105 " "
+                  L_BRACE@105..106 "{"
+                  WHITESPACE@106..107 " "
+                  ENUM_VARIANT@107..114
+                    NAME@107..114
+                      IDENT@107..114 "Success"
+                  COMMA@114..115 ","
+                  WHITESPACE@115..116 " "
+                  ENUM_VARIANT@116..122
+                    NAME@116..122
+                      IDENT@116..122 "TooBig"
+                  WHITESPACE@122..123 " "
+                  R_BRACE@123..124 "}"
+                SEMICOLON@124..125 ";"
+        "#]],
+    );
+}
+
+#[test]
 fn shared_mut_is_refused_outside_a_type_declaration() {
     // A construction defines values and a record type is structural, so
     // neither declares a field that could carry it.
@@ -675,6 +768,49 @@ type T = struct { inner: struct { shared mut x: usize } };
         expect![[r#"
             21..31: only a field of a `type` declaration's struct can be `shared mut`
             75..85: only a field of a `type` declaration's struct can be `shared mut`
+        "#]],
+    );
+}
+
+#[test]
+fn extern_layout_errors() {
+    check_errors(
+        r#"
+type A = extern(packed) struct { a: u8 };
+type B = extern(ordered) enum { X, Y };
+type C = extern(ordered, u8) enum { X(u8), Y };
+type D = extern(ordered) fn() -> ();
+type E = extern() struct { a: u8 };
+"#,
+        expect![[r#"
+            17..23: `packed` is not a layout rule; the one rule is `ordered`
+            52..67: an `extern(ordered)` enum names its tag type: `extern(ordered, u8)`
+            121..123: a variant of an `extern(ordered)` enum carries no payload
+            156..158: expected `struct { ... }` or `enum { ... }` after the layout
+            166..167: expected `{`: function bodies are blocks
+            184..185: expected a layout rule: `ordered`
+        "#]],
+    );
+}
+
+#[test]
+fn a_struct_tag_type_is_removed_by_its_fix() {
+    check_errors_and_fixes(
+        "type A = extern(ordered, u16) struct { a: u8 };",
+        expect![[r#"
+            25..28: a `struct` has no tag type; only an `extern(ordered)` enum names one
+                Remove the tag type: type A = extern(ordered) struct { a: u8 };
+        "#]],
+    );
+}
+
+#[test]
+fn an_unknown_layout_rule_is_replaced_by_its_fix() {
+    check_errors_and_fixes(
+        "type A = extern(packed) struct { a: u8 };",
+        expect![[r#"
+            16..22: `packed` is not a layout rule; the one rule is `ordered`
+                Write `ordered`: type A = extern(ordered) struct { a: u8 };
         "#]],
     );
 }

@@ -36,6 +36,14 @@ type Cell = struct::<T> { shared mut value: T, shared: bool };
 "#,
     ),
     (
+        "fixed layouts",
+        r#"
+type Iovec = extern(ordered) struct { buf: u8.&raw, len: usize };
+type Errno = extern(ordered, u16) enum { Success, TooBig };
+static size = fn () -> usize { size_of::<Iovec>() + offset_of::<Iovec, "len">() };
+"#,
+    ),
+    (
         "imports",
         r#"
 use helpers::double;

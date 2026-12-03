@@ -12,6 +12,7 @@ pub mod constraint;
 pub mod conversion_check;
 pub mod diag;
 pub mod dot_chains;
+pub mod fixed_layout;
 pub mod groups;
 pub mod infer;
 pub mod inferred_signature;
@@ -47,8 +48,8 @@ pub use inferred_signature::{
     InferredSignature, SignaturePart, inferred_signature, insert_inferred_signature,
 };
 pub use item_tree::{
-    Constness, ItemKind, ItemTree, MemberHome, TypeDeclData, TypeRef, item_source,
-    trait_requirements, type_decl,
+    Constness, ExternDecl, ItemKind, ItemTree, MemberHome, TypeDeclData, TypeRef, extern_decl,
+    item_source, trait_requirements, type_decl,
 };
 pub use outlives::{OutlivesDiagnostic, outlives_check};
 pub use scopes::{
@@ -2550,9 +2551,15 @@ pub fn range_diagnostics(db: &dyn Db, file: SourceFile) -> Vec<Diagnostic> {
         match rhs {
             ast::Expr::RecordExpr(record) => {
                 type_decl_field_diagnostics(&record, &mut diagnostics);
+                if record.extern_layout().is_some() {
+                    fixed_layout::struct_diagnostics(db, item, &record, &mut diagnostics);
+                }
             }
             ast::Expr::EnumExpr(en) => {
                 enum_decl_payload_diagnostics(&en, &mut diagnostics);
+                if let Some(layout) = en.extern_layout() {
+                    fixed_layout::enum_diagnostics(db, item, &en, &layout, &mut diagnostics);
+                }
             }
             other => diagnostics.push(Diagnostic {
                 range: other.syntax().text_range(),
@@ -2561,6 +2568,12 @@ pub fn range_diagnostics(db: &dyn Db, file: SourceFile) -> Vec<Diagnostic> {
                 fix: None,
                 related: Vec::new(),
             }),
+        }
+    }
+
+    for &item in file_item_ids(db, file) {
+        if is_extern(db, item) {
+            fixed_layout::signature_diagnostics(db, item, &mut diagnostics);
         }
     }
 
