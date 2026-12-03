@@ -1304,8 +1304,8 @@ growable vector and a typed arena).
 - `alloc_array::<T>(n)` is safe and result-shaped. It returns
   `AllocResult::<T>`, a compiler-provided `enum { Ok(T.&raw), Err }`,
   so every allocation site says what it does when memory runs out (the
-  interpreter's own allocator never answers `Err`; allocators written over
-  it do). Fresh elements are *uninitialized*: reading one before its first
+  interpreter's own allocator never answers `Err`; compiled code and
+  allocators written over it do). Fresh elements are *uninitialized*: reading one before its first
   write is detected UB, not a zero. `alloc_array(0)` is a trap — a refused
   request, defined behaviour.
 - `dealloc_array(p, n)` is `unsafe` and exact-match: `p` is the head
@@ -2725,18 +2725,18 @@ the module's `trap_code`/`panic_message_*` globals (also read by the
 differential test harness) and its `must.traps` custom section, which
 exists so a host with no access to the compiler can still name the trap.
 
-This backend has no heap yet, so `examples/heap.must` refuses to compile
-rather than miscompiling. Raw pointers compile (`examples/pointers.must`
+`alloc_array` and `dealloc_array` compile, so `examples/heap.must` runs
+compiled. A compiled allocation answers `Err` when memory runs out (a
+request past 4 GiB, or an engine that will not grow the memory),
+`alloc_array(0)` traps as under the interpreter, and nothing in the
+`dealloc_array` contract is checked. The shadow stack is 1 MiB: deeper
+recursion through borrowed locals traps as a stack overflow. Raw pointers compile (`examples/pointers.must`
 runs compiled), with no runtime checks: what the interpreter reports as
 undefined behavior is undefined here too. An `extern` signature may pass an
 address only to 64-bit integers or arrays of them: this backend gives every
 value an 8-byte slot and orders record fields by name, so a host reading a
 `u8` buffer or a struct would misread it, and such a signature is refused.
-Every example whose `main` needs a heap-allocated buffer refuses for the
-same reason, though not always at the same call: `examples/stdin_lib.must`'s
-reader stops at `alloc_array` itself, while `examples/string_lib.must`'s
-`main` calls `s.len()` directly and stops there first, before ever reaching
-its own `alloc_array` call. Safe borrows do compile: a borrowed local lives
+Safe borrows do compile: a borrowed local lives
 in its function's frame on a shadow stack in linear memory, a borrow is its
 address, and the loan checker's verdict is all the exclusivity there is to
 enforce, so `examples/borrows.must`, `examples/reborrow.must` and
@@ -2747,9 +2747,8 @@ has no wasm story either and refuses by name in its turn. Characters
 themselves are no trouble: a `char` is one scalar slot here, so literals,
 `==` and character-pattern dispatch all compile. The two `str` primitives,
 `len` and `str_bytes`, have no wasm story either and refuse by name in
-their turn. The two blesses refuse by name as well; neither
-`stdin_lib.must` (stopped at `alloc_array`) nor `string_lib.must` (stopped
-at `len`) gets far enough to exercise them.
+their turn, which stops `examples/string_lib.must`. The two blesses refuse
+by name as well, which stops `examples/stdin_lib.must` at `str_from_utf8`.
 
 Monomorphization has refusals of its own. A program whose instantiations
 never bottom out — polymorphic recursion, where every call needs an

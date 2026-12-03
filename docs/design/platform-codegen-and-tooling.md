@@ -2,16 +2,17 @@
 
 ## Conclusions
 
-- **P01** Three layers, and the platform owns `main`. Layer 0 is bare: no platform, no
-  effects; purity is checkable by a symbol scan. Layer 1 is platform hooks: effects are
-  platform imports, so a host that does not provide a hook has statically denied the
-  capability, and a program declares its own hooks with `extern static` (P05). Layer 2 is
-  batteries: day-to-day users write what they write today and never learn the word "platform";
-  embedders replace layer 2, not the language. Const check's "no effects in const contexts" is
-  the same judgment at a different boundary.
+- **P01** Three layers, and the platform owns `main`. Layer 0 is bare: no platform, no effects;
+  purity is checkable by a symbol scan, plus whether the program allocates, which the compiler
+  knows (A01). Layer 1 is platform hooks: effects are platform imports, so a host that does not
+  provide a hook has statically denied the capability (the heap is not a hook; a host refuses it
+  only by not growing memory), and a program declares its own hooks with `extern static` (P05).
+  Layer 2 is batteries: day-to-day users write what they write today and never learn the word
+  "platform"; embedders replace layer 2, not the language. Const check's "no effects in const
+  contexts" is the same judgment at a different boundary.
 - **P02** The embeddability checklist, an acceptance test for any memory, FFI or platform
   ruling: no process-global mutable state, many instances per process; the host supplies the
-  allocator at instantiation through one small uniform interface; deterministic teardown;
+  memory each instance allocates from (A01); deterministic teardown;
   errors cross a registered boundary and never unwind host frames; no raw pointers cross the
   boundary; no ambient authority. Items 1 and 3 rule out tracing GC and pervasive refcounting;
   item 4 is why traps map to a panic hook.
@@ -36,7 +37,7 @@
   reserved name is rejected, not "unsupported": two imports of one (module, field) is a module
   an engine resolves twice, a silent-wrong-answer class.
 - **P06** The wasm backend. A compiled module's entire host dependency is one builtin import,
-  plus one per `extern` item the program itself declares (P05): no allocator, no GC, no unwinder, no
+  plus one per `extern` item the program itself declares (P05): no allocator import, no GC, no unwinder, no
   scheduler, no support library, no start function, no runtime initialization; statics are
   const-evaluated at compile time and baked in. The encoder is hand-rolled with no runtime
   dependencies. Monomorphization happens at codegen, licensed by X11, and a differential
@@ -47,11 +48,13 @@
   refuse by name, pointing at the source; the backend must never miscompile silently.
   A safe borrow is the referent's byte address: a local whose place is borrowed lives in its
   function's frame on a shadow stack in linear memory (a `stack_pointer` global past the
-  static data, grown on demand), and every other local stays in wasm locals. A borrowed
+  static data, grown on demand), and every other local stays in wasm locals. The shadow stack
+  is 1 MiB; a deeper one traps as a stack overflow. A borrowed
   `static` is its baked value placed once in the static data, so every borrow of it is one
   address. A `static` holding a `shared mut` field (M18) is placed there too and read from
   that place, never baked into the code, since writes into the field change it. Wasm memory
-  has no read-only part, so this needs nothing else. A frame holds a value in its slot layout, 8 bytes per slot (not the
+  has no read-only part, so this needs nothing else.
+  A frame holds a value in its slot layout, 8 bytes per slot (not the
   natural-alignment, packed-field byte layout ruled in halvko/must#16); nothing can observe
   the difference. There is no runtime aliasing check: the backend compiles safe borrows only
   because every loan refusal plants a trap (`mir_checked`, M14), so a change that stops
@@ -66,6 +69,13 @@
   refused unless it points to 64-bit integers or arrays of them: the foreign side would read
   narrower values' slots as bytes, and record fields in definition order rather than this
   backend's name-sorted order (X14).
+  The heap is the prelude's allocator (A01), compiled into the module like any other code: a
+  size-class allocator whose state is a `shared mut` static, starting past the shadow stack and
+  growing memory with `memory.grow`. It is written in a prelude-only dialect, builtins that
+  turn addresses into pointers and back and reserve memory, which no program can name and the
+  interpreter cannot run; the interpreter keeps its own heap model, so the differential law
+  covers what the allocator hands out, not its code. The backend passes each instance's element
+  size, which no program sees, and traps `alloc_array(0)` at the call.
   Monomorphization's own limits are refusals too: a body that recurs at an ever-new
   instantiation of itself is named after a fixed number of re-entries counted across the whole
   cycle (polymorphic recursion), and a call chain too deep to walk safely — even one with

@@ -1032,6 +1032,31 @@ fn index_out_of_bounds_does_not_resolve_in_user_code() {
 }
 
 #[test]
+fn the_wasm_heap_does_not_resolve_in_user_code() {
+    // The prelude's allocator and the builtins it is written with are
+    // what `alloc_array` compiles to; a program never names them.
+    for name in [
+        "heap_state",
+        "heap_alloc",
+        "heap_alloc_array",
+        "heap_start",
+        "memory_reserve",
+        "heap_ptr",
+        "heap_size",
+        "HEAP_PAGE",
+    ] {
+        let src = format!("static f = fn () {{ {name} }};");
+        let (analysis, file, _pos) = fixture(&format!("{src}$0"));
+        let messages: Vec<_> = analysis
+            .diagnostics(file)
+            .into_iter()
+            .map(|d| d.message)
+            .collect();
+        assert_eq!(messages, [format!("unresolved name `{name}`")]);
+    }
+}
+
+#[test]
 fn diagnostics_report_an_index_out_of_bounds_in_a_const_context() {
     // `a[i]` calls the prelude's `index`, a const fn, so a const context
     // may index, and an index out of range there is a compile error.

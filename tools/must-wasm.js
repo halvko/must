@@ -27,6 +27,8 @@ const TRAP_KINDS = [
   "IndexOutOfBounds",
   "Diagnostic",
   "Internal",
+  "StackOverflow",
+  "ZeroAllocation",
 ];
 
 function uleb(buf, pos) {

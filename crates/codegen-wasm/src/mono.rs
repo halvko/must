@@ -171,7 +171,29 @@ pub enum CallTarget {
     /// A pointer builtin, with the pointee's stride already worked out
     /// from this instance's concrete types.
     Pointer(PointerOp),
+    /// `alloc_array` or `dealloc_array`: a call of the prelude's wasm heap
+    /// (`root`, an ordinary instance), with the bytes one element spans
+    /// passed after the written arguments.
+    Heap {
+        root: InstanceKey,
+        stride: u32,
+        /// `alloc_array`: a zero count traps (A05) before the call.
+        refuse_zero: bool,
+    },
+    /// One of the builtins the wasm heap's Must code is written with.
+    Memory(MemoryOp),
     Refused(Refusal),
+}
+
+/// The linear-memory builtins of the prelude's wasm heap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryOp {
+    /// `heap_start()`: the heap's first byte.
+    HeapStart,
+    /// `memory_reserve(end)`: grow memory to cover `[0, end)`.
+    Reserve,
+    /// `heap_ptr(addr)` and `heap_addr(p)`: an address is a pointer.
+    Address,
 }
 
 /// The pointer builtins this backend compiles. A `stride` is the bytes
@@ -215,6 +237,9 @@ pub struct Mono<'db> {
     /// functions are emitted in, and therefore deterministic.
     pub order: Vec<InstanceKey>,
     index: FxHashMap<InstanceKey, u32>,
+    /// Whether a reachable body calls `heap_start`, i.e. the module has a
+    /// heap.
+    pub uses_heap: bool,
 }
 
 /// A generic body that instantiates itself with ever-larger arguments
@@ -286,6 +311,7 @@ impl<'db> Mono<'db> {
             reentry_depth: 0,
             order: Vec::new(),
             index: FxHashMap::default(),
+            uses_heap: false,
         }
     }
 
@@ -602,15 +628,15 @@ impl<'db> Mono<'db> {
         }
     }
 
-    /// The stride of the pointee a pointer builtin's first argument points
-    /// to. The emitter checks the call's arity.
-    fn pointer_stride(
+    /// The pointee of a pointer builtin's first argument. The emitter
+    /// checks the call's arity.
+    fn pointee(
         &mut self,
         key: &InstanceKey,
         locals: &[Ty],
         args: &[Operand],
         origin: ExprId,
-    ) -> Result<u32, Refusal> {
+    ) -> Result<Ty, Refusal> {
         let pointer = args.first().ok_or_else(|| {
             Refusal::new(
                 "a pointer builtin call with no arguments (that is a bug in the wasm \
@@ -621,8 +647,75 @@ impl<'db> Mono<'db> {
         })?;
         self.operand_ty(key, locals, pointer)
             .and_then(|ty| layout::referent(&ty))
-            .and_then(|pointee| layout::stride(self.db, &pointee))
             .map_err(|err| Refusal::from_layout(err, &key.func.value.item, origin))
+    }
+
+    /// The stride of [`Self::pointee`].
+    fn pointer_stride(
+        &mut self,
+        key: &InstanceKey,
+        locals: &[Ty],
+        args: &[Operand],
+        origin: ExprId,
+    ) -> Result<u32, Refusal> {
+        let pointee = self.pointee(key, locals, args, origin)?;
+        layout::stride(self.db, &pointee)
+            .map_err(|err| Refusal::from_layout(err, &key.func.value.item, origin))
+    }
+
+    /// `alloc_array::<T>(n)` or `dealloc_array(p, n)` as a call of the
+    /// prelude's wasm heap at `T`. `T` is the result's `AllocResult::<T>`
+    /// argument, or the freed pointer's pointee: MIR carries no type
+    /// arguments for a builtin.
+    fn heap_call(
+        &mut self,
+        key: &InstanceKey,
+        locals: &[Ty],
+        builtin: Builtin,
+        args: &[Operand],
+        dest: LocalId,
+        origin: ExprId,
+    ) -> Result<CallTarget, Refusal> {
+        let refuse = |err: Unsupported| Refusal::from_layout(err, &key.func.value.item, origin);
+        let dealloc = builtin == Builtin::DeallocArray;
+        let elem = if dealloc {
+            self.pointee(key, locals, args, origin)?
+        } else {
+            match locals.get(raw(dest)) {
+                Some(Ty::Named(named)) if named.decl == hir::alloc_result_loc(self.db) => {
+                    match named.args.first() {
+                        Some(GenericArg::Ty(elem)) => elem.clone(),
+                        _ => {
+                            return Err(refuse(Unsupported::new(
+                                "an allocation of an unknown type",
+                            )));
+                        }
+                    }
+                }
+                _ => return Err(refuse(Unsupported::new("an allocation of an unknown type"))),
+            }
+        };
+        let stride = layout::stride(self.db, &elem).map_err(refuse)?;
+        let loc = hir::prelude_heap_loc(self.db, dealloc);
+        let Ok(Value::Fn(value)) = self.force_item(&loc) else {
+            return Err(Refusal::new(
+                "the prelude's wasm heap (it did not evaluate to a function — that is a bug \
+                 in the compiler, not in your program)",
+                &key.func.value.item,
+                origin,
+            ));
+        };
+        Ok(CallTarget::Heap {
+            root: InstanceKey {
+                func: FnRef {
+                    value,
+                    type_args: vec![Some(elem)],
+                },
+                arg_statics: Vec::new(),
+            },
+            stride,
+            refuse_zero: !dealloc,
+        })
     }
 
     /// Resolve one `Call` terminator to a concrete target.
@@ -661,9 +754,21 @@ impl<'db> Mono<'db> {
                         };
                     }
                     Builtin::Dangling => return CallTarget::Pointer(PointerOp::Dangling),
-                    Builtin::AllocArray
-                    | Builtin::DeallocArray
-                    | Builtin::ReadLine
+                    Builtin::AllocArray | Builtin::DeallocArray => {
+                        return match self.heap_call(key, locals, builtin, args, dest, origin) {
+                            Ok(target) => target,
+                            Err(refusal) => CallTarget::Refused(refusal),
+                        };
+                    }
+                    Builtin::HeapStart => {
+                        self.uses_heap = true;
+                        return CallTarget::Memory(MemoryOp::HeapStart);
+                    }
+                    Builtin::MemoryReserve => return CallTarget::Memory(MemoryOp::Reserve),
+                    Builtin::HeapPtr | Builtin::HeapAddr => {
+                        return CallTarget::Memory(MemoryOp::Address);
+                    }
+                    Builtin::ReadLine
                     | Builtin::NextChar
                     | Builtin::StrFromUtf8
                     | Builtin::StrFromUtf8Unchecked
@@ -963,7 +1068,9 @@ impl<'db> Mono<'db> {
         let mut targets = Vec::new();
         for (_, target) in sites {
             match target {
-                CallTarget::Instance(callee) => targets.push(callee.clone()),
+                CallTarget::Instance(callee) | CallTarget::Heap { root: callee, .. } => {
+                    targets.push(callee.clone())
+                }
                 CallTarget::Refused(refusal) => return Err(refusal.clone()),
                 // An `extern` item declares no instance to register — the module
                 // grows an import entry for it in `compile` instead. A pointer
@@ -972,7 +1079,8 @@ impl<'db> Mono<'db> {
                 | CallTarget::Panic
                 | CallTarget::IndexOutOfBounds
                 | CallTarget::Extern { .. }
-                | CallTarget::Pointer(_) => {}
+                | CallTarget::Pointer(_)
+                | CallTarget::Memory(_) => {}
             }
         }
         self.register_path.push(item);

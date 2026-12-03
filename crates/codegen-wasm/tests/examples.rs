@@ -76,6 +76,8 @@ const SUPPORTED: &[(&str, &str)] = &[
     ),
     // Raw pointers: frame slots and address arithmetic, like borrows.
     ("pointers.must", "main()"),
+    // The heap: the prelude's size-class allocator, compiled like any other code.
+    ("heap.must", "main()"),
     ("records.must", "sum_pair"),
     ("records.must", "moved"),
     ("records.must", "same_point"),
@@ -84,17 +86,10 @@ const SUPPORTED: &[(&str, &str)] = &[
 /// `(file, entry expression, what the refusal must name)` — the
 /// invocations this backend does NOT compile, with the diagnostic each
 /// owes the user.
-/// The heap is out of scope for this backend; refusing it honestly is the
-/// requirement, and this is where that is checked.
 const UNSUPPORTED: &[(&str, &str, &str)] = &[
-    (
-        "heap.must",
-        "main()",
-        "the `alloc_array` builtin is not supported by the wasm backend yet",
-    ),
     // `read_line` has no wasm import yet — `mono::resolve_call`'s
     // exhaustive `Builtin` match lists it among the refused, so it is
-    // named by its own name, exactly like `alloc_array` above.
+    // named by its own name.
     (
         "stdin.must",
         "main()",
@@ -110,20 +105,19 @@ const UNSUPPORTED: &[(&str, &str, &str)] = &[
         "main()",
         "the `read_line` builtin is not supported by the wasm backend yet",
     ),
-    // The stdin LIBRARY needs a heap for its buffer, so it stops at
-    // `alloc_array` — before either of the two things this backend cannot
-    // do for it. Those are pinned on their own programs elsewhere, so
-    // neither can quietly start compiling behind this one: the `extern`
-    // item `read` (a raw pointer in an `extern` signature) in `structure.rs`'s
-    // `an_extern_item_whose_signature_has_no_wasm_shape_is_refused_by_name`, and
-    // the two blesses in `differential.rs`'s `the_blesses_are_refused_by_name`.
+    // The stdin LIBRARY gets its buffer from the heap, then stops at its
+    // first bless, `str_from_utf8`. What else it needs is pinned on its own
+    // programs elsewhere, so nothing can quietly start compiling behind
+    // this one: the `extern` item `read` (a raw pointer in an `extern`
+    // signature) in `structure.rs`'s
+    // `an_extern_item_whose_signature_has_no_wasm_shape_is_refused_by_name`,
+    // and both blesses in `differential.rs`'s `the_blesses_are_refused_by_name`.
     (
         "stdin_lib.must",
         "main()",
-        "the `alloc_array` builtin is not supported by the wasm backend yet",
+        "the `str_from_utf8` builtin is not supported by the wasm backend yet",
     ),
-    // Its heap allocations (`heap.must`, `stdin_lib.must`) are not what
-    // fires here: `register` reports the first refused call site in a
+    // `register` reports the first refused call site in a
     // function's own body before descending into a callee, and `s.len()` is
     // one in `main`. The refusal is about a builtin, not linearity (see
     // `structure.rs`'s `a_linear_type_changes_nothing_about_the_emitted_module`).

@@ -2663,6 +2663,18 @@ impl<'db, M: Mode> Machine<'db, M> {
             }
         }
         match builtin {
+            // The compiled heap's view of linear memory. Only the wasm
+            // heap's Must code names them, and the interpreter's own
+            // `alloc_array` never calls that code.
+            Builtin::HeapStart | Builtin::MemoryReserve | Builtin::HeapPtr | Builtin::HeapAddr => {
+                Err(self.internal_error(
+                    format!(
+                        "`{}` exists only in compiled code, which has a linear memory",
+                        builtin.name()
+                    ),
+                    Some((loc.clone(), origin)),
+                ))
+            }
             Builtin::IndexOutOfBounds => {
                 expect_args(self, 2)?;
                 let usize_arg = |value: &Value| match value {
@@ -2915,14 +2927,7 @@ impl<'db, M: Mode> Machine<'db, M> {
             return Err(self.ill_typed("a `usize` element count", n, loc, origin));
         };
         if n == 0 {
-            return Err(EvalError {
-                kind: EvalErrorKind::Runtime,
-                message: "cannot allocate zero elements: zero-size allocation support \
-                          is reserved"
-                    .to_owned(),
-                origin: Some((loc.clone(), origin)),
-                notes: Vec::new(),
-            });
+            return Err(zero_allocation(loc, origin));
         }
         let n = usize::try_from(n).map_err(|_| EvalError {
             kind: EvalErrorKind::Runtime,
@@ -3991,6 +3996,20 @@ impl BorrowNode {
         self.shared && self.state == NodeState::Frozen && frozen_excludes(path, &self.path)
     }
 }
+
+/// `alloc_array(0)`'s refusal (A05).
+fn zero_allocation(loc: &ItemLoc, origin: ExprId) -> EvalError {
+    EvalError {
+        kind: EvalErrorKind::Runtime,
+        message: ZERO_ALLOCATION.to_owned(),
+        origin: Some((loc.clone(), origin)),
+        notes: Vec::new(),
+    }
+}
+
+/// The message of [`zero_allocation`].
+pub const ZERO_ALLOCATION: &str =
+    "cannot allocate zero elements: zero-size allocation support is reserved";
 
 /// A resolved field step as a pointer-path step: the one place the
 /// `shared mut` flag crosses from a projection into a path.

@@ -659,3 +659,147 @@ static deep = fn(n: u64) -> u64 {
     assert_eq!(info.kind, codegen_wasm::TrapKind::StackOverflow);
     assert_eq!(info.message, "stack overflow");
 }
+
+/// Run `artifact`'s entry point in an engine that grows memory to at most
+/// `max_memory` bytes: its result, or the kind of trap that fired.
+fn run_entry(
+    artifact: &codegen_wasm::Artifact,
+    max_memory: Option<usize>,
+) -> Result<i64, codegen_wasm::TrapKind> {
+    let engine = wasmi::Engine::default();
+    let module = wasmi::Module::new(&engine, &artifact.wasm[..]).expect("validates");
+    let mut limits = wasmi::StoreLimitsBuilder::new();
+    if let Some(bytes) = max_memory {
+        limits = limits.memory_size(bytes);
+    }
+    let mut store = wasmi::Store::new(&engine, limits.build());
+    store.limiter(|limits| limits);
+    let mut linker = wasmi::Linker::new(&engine);
+    linker
+        .func_wrap("must", "print", |_: i32, _: i32| {})
+        .expect("print");
+    let instance = linker
+        .instantiate_and_start(&mut store, &module)
+        .expect("instantiates");
+    let entry = instance
+        .get_typed_func::<(), i64>(&store, codegen_wasm::ENTRY_EXPORT)
+        .expect("entry");
+    entry.call(&mut store, ()).map_err(|_| {
+        let code = instance
+            .get_global(&store, "trap_code")
+            .expect("the module exports `trap_code`")
+            .get(&store)
+            .i32()
+            .expect("`trap_code` is an i32");
+        artifact.traps[usize::try_from(code).expect("the module recorded a trap")].kind
+    })
+}
+
+#[test]
+fn freed_heap_memory_is_reused() {
+    // A thousand rounds of an 8 KiB block and a 128 KiB run, each freed
+    // before the next round: without reuse that is over 130 MiB, so a
+    // memory capped at 24 pages (with the 1 MiB stack below the heap) only
+    // completes if freed blocks come back.
+    let source = r#"
+static round = fn(i: usize) -> usize {
+    let small = match alloc_array::<usize>(1000) {
+        AllocResult::Ok(p) => p,
+        AllocResult::Err => panic("out of memory"),
+    };
+    let big = match alloc_array::<usize>(16384) {
+        AllocResult::Ok(p) => p,
+        AllocResult::Err => panic("out of memory"),
+    };
+    unsafe {
+        small.* = i;
+        let last = add(big, 16383);
+        last.* = small.*;
+        let r = last.*;
+        dealloc_array(small, 1000);
+        dealloc_array(big, 16384);
+        r
+    }
+};
+static churn = fn() -> usize {
+    let mut i = 0;
+    let mut sum = 0;
+    loop {
+        if i == 1000 { break sum; }
+        let here = i;
+        let r = here.&;
+        sum = sum + round(r.*);
+        i = i + 1;
+    }
+};
+"#;
+    let artifact = compile(source, "churn()");
+    assert_eq!(run_entry(&artifact, Some(24 * 65536)), Ok(999 * 1000 / 2));
+}
+
+#[test]
+fn an_allocation_memory_cannot_hold_is_err() {
+    // Past what a 32-bit memory holds (also when `n * stride` would wrap),
+    // and past what the engine will grow the memory to: `Err`, not a trap.
+    let source = r#"
+static words = fn(n: usize) -> u64 {
+    match alloc_array::<usize>(n) {
+        AllocResult::Ok(p) => { unsafe { dealloc_array(p, n); } 0 }
+        AllocResult::Err => 1,
+    }
+};
+static quads = fn(n: usize) -> u64 {
+    match alloc_array::<[u64; 4]>(n) {
+        AllocResult::Ok(p) => { unsafe { dealloc_array(p, n); } 0 }
+        AllocResult::Err => 1,
+    }
+};
+static go = fn() -> u64 {
+    words(1099511627776) * 100 + quads(576460752303423489) * 10 + words(1048576)
+};
+"#;
+    let artifact = compile(source, "go()");
+    assert_eq!(run_entry(&artifact, Some(4 * 65536)), Ok(111));
+    assert_eq!(run_entry(&artifact, None), Ok(110));
+}
+
+#[test]
+fn a_shadow_stack_traps_past_one_mib_with_or_without_a_heap() {
+    // 200 frames of 1024 slots overrun the 1 MiB stack; with a heap, the
+    // overrun traps before a frame lands on heap blocks.
+    let with_heap = r#"
+static first = fn::<@a>(r: [u64; 1024].&::<@a>) -> u64 { r.*[1023] };
+static deep = fn(n: u64) -> u64 {
+    let big: [u64; 1024] = [n; 1024];
+    let mine = first(big.&);
+    if n == 0 { mine } else { mine + deep(n - 1) }
+};
+static go = fn() -> u64 {
+    match alloc_array::<u64>(1) {
+        AllocResult::Ok(p) => {
+            unsafe { p.* = 5; }
+            let r = deep(200) + unsafe { p.* };
+            unsafe { dealloc_array(p, 1); }
+            r
+        }
+        AllocResult::Err => 0,
+    }
+};
+"#;
+    let without_heap = r#"
+static first = fn::<@a>(r: [u64; 1024].&::<@a>) -> u64 { r.*[1023] };
+static deep = fn(n: u64) -> u64 {
+    let big: [u64; 1024] = [n; 1024];
+    let mine = first(big.&);
+    if n == 0 { mine } else { mine + deep(n - 1) }
+};
+static go = fn() -> u64 { deep(200) };
+"#;
+    for source in [with_heap, without_heap] {
+        let artifact = compile(source, "go()");
+        assert_eq!(
+            run_entry(&artifact, None),
+            Err(codegen_wasm::TrapKind::StackOverflow)
+        );
+    }
+}

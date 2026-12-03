@@ -2174,3 +2174,208 @@ static go = fn() -> usize {
         "go()",
     );
 }
+
+// --- the heap: the prelude's size-class allocator -----------------------------
+
+#[test]
+fn heap_blocks_of_every_class_hold_their_own_values() {
+    // 1, 2, 4 ... 2048 elements of 8 bytes take one block of each of the
+    // twelve classes, and 2049 the first page run. Each is filled with its
+    // own pattern before the next is made, then all are summed and freed
+    // in a different order, then made again (from the free lists this
+    // time) and summed again.
+    check(
+        r#"
+static fill = fn(p: usize.&raw, n: usize, seed: usize) -> () {
+    let mut i = 0;
+    loop {
+        if i == n { break; }
+        unsafe { let q = add(p, i); q.* = seed * 10000 + i; }
+        i = i + 1;
+    }
+};
+static total = fn(p: usize.&raw, n: usize) -> usize {
+    let mut i = 0;
+    let mut sum = 0;
+    loop {
+        if i == n { break sum; }
+        sum = sum + unsafe { add(p, i).* };
+        i = i + 1;
+    }
+};
+static count = fn(k: usize) -> usize {
+    let mut n = 1;
+    let mut i = 0;
+    loop {
+        if i == k { break if k == 12 { 2049 } else { n }; }
+        n = n * 2;
+        i = i + 1;
+    }
+};
+static round = fn() -> usize {
+    let mut blocks: [usize.&raw; 13] = [dangling::<usize>(); 13];
+    let mut k = 0;
+    loop {
+        if k == 13 { break; }
+        let n = count(k);
+        let p = match alloc_array::<usize>(n) {
+            AllocResult::Ok(p) => p,
+            AllocResult::Err => panic("out of memory"),
+        };
+        fill(p, n, k + 1);
+        blocks[k] = p;
+        k = k + 1;
+    }
+    let mut sum = 0;
+    let mut j = 0;
+    loop {
+        if j == 13 { break; }
+        // 0, 5, 10, 2, 7, 12, 4, 9, 1, 6, 11, 3, 8: every block once.
+        let k = j * 5 % 13;
+        let n = count(k);
+        sum = sum + total(blocks[k], n);
+        unsafe { dealloc_array(blocks[k], n); }
+        j = j + 1;
+    }
+    sum
+};
+static go = fn() -> usize { round() + round() };
+"#,
+        "go()",
+    );
+}
+
+#[test]
+fn heap_elements_of_other_sizes_keep_their_values() {
+    // The backend passes each element type's own size: three-field records,
+    // five-word arrays and bytes each fill a block, read back and free.
+    check(
+        r#"
+type Trio = struct { a: u64, b: u64, c: u64 };
+static trios = fn(n: u64) -> u64 {
+    let p = match alloc_array::<Trio>(30) {
+        AllocResult::Ok(p) => p,
+        AllocResult::Err => panic("out of memory"),
+    };
+    let mut i = 0;
+    loop {
+        if i == 30 { break; }
+        unsafe { let q = add(p, i); q.* = Trio(struct { a = n, b = 2 * n, c = 3 * n }); }
+        i = i + 1;
+    }
+    let last = unsafe { add(p, 29).* };
+    let first = unsafe { p.* };
+    unsafe { dealloc_array(p, 30); }
+    last.a + last.b + last.c + first.c
+};
+static rows = fn(n: u64) -> u64 {
+    let p = match alloc_array::<[u64; 5]>(7) {
+        AllocResult::Ok(p) => p,
+        AllocResult::Err => panic("out of memory"),
+    };
+    let mut i = 0;
+    loop {
+        if i == 7 { break; }
+        unsafe { let q = add(p, i); q.* = [n; 5]; }
+        i = i + 1;
+    }
+    let row = unsafe { add(p, 6).* };
+    unsafe { dealloc_array(p, 7); }
+    row[0] + row[4]
+};
+static bytes = fn() -> u64 {
+    let p = match alloc_array::<u8>(100) {
+        AllocResult::Ok(p) => p,
+        AllocResult::Err => panic("out of memory"),
+    };
+    let mut i = 0;
+    loop {
+        if i == 100 { break; }
+        unsafe { let q = add(p, i); q.* = 7; }
+        i = i + 1;
+    }
+    let last = unsafe { add(p, 99).* };
+    unsafe { dealloc_array(p, 100); }
+    last.into::<u64>()
+};
+static go = fn() -> u64 { trios(1) + rows(10) + trios(2) + bytes() };
+"#,
+        "go()",
+    );
+}
+
+#[test]
+fn heap_runs_of_whole_pages_are_split_and_reused() {
+    // Above 16 KiB a request takes whole pages: a run of three pages,
+    // freed, serves a one-page request from its tail and then a two-page
+    // one exactly.
+    check(
+        r#"
+static make = fn(n: usize) -> usize.&raw {
+    match alloc_array::<usize>(n) {
+        AllocResult::Ok(p) => {
+            unsafe { p.* = 7; let last = add(p, n - 1); last.* = 9; }
+            p
+        }
+        AllocResult::Err => panic("out of memory"),
+    }
+};
+static ends = fn(p: usize.&raw, n: usize) -> usize {
+    unsafe { p.* * 10 + add(p, n - 1).* }
+};
+static go = fn() -> usize {
+    let big = make(20000);
+    let first = ends(big, 20000);
+    unsafe { dealloc_array(big, 20000); }
+    let one = make(2500);
+    let two = make(8750);
+    let rest = ends(one, 2500) + ends(two, 8750);
+    unsafe { dealloc_array(one, 2500); dealloc_array(two, 8750); }
+    first * 1000 + rest
+};
+"#,
+        "go()",
+    );
+}
+
+#[test]
+fn a_heap_and_a_deep_shadow_stack_stay_apart() {
+    // Every frame borrows a local, so the shadow stack grows while the
+    // heap holds a value each level checks on the way back.
+    check(
+        r#"
+static deep = fn(p: usize.&raw, n: usize) -> usize {
+    let here = n;
+    let mine = here.&;
+    if n == 0 { unsafe { p.* } } else { mine.* + deep(p, n - 1) }
+};
+static go = fn() -> usize {
+    match alloc_array::<usize>(4) {
+        AllocResult::Ok(p) => {
+            unsafe { p.* = 1000000; }
+            let r = deep(p, 200);
+            unsafe { dealloc_array(p, 4); }
+            r
+        }
+        AllocResult::Err => 0,
+    }
+};
+"#,
+        "go()",
+    );
+}
+
+#[test]
+fn a_zero_element_allocation_traps_like_the_interpreter() {
+    check(
+        r#"
+static go = fn() -> usize {
+    match alloc_array::<usize>(0) {
+        AllocResult::Ok(_) => 1,
+        AllocResult::Err => 2,
+    }
+};
+"#,
+        "go()",
+    );
+}

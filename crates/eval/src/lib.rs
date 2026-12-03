@@ -24,7 +24,7 @@ use hir::{Builtin, ExprId, ItemId, ItemLoc};
 use mir::BodyId;
 
 pub use hir::IntValue;
-pub use machine::{ConstMode, Frame, Machine, Mode, RunMode, StepEvent};
+pub use machine::{ConstMode, Frame, Machine, Mode, RunMode, StepEvent, ZERO_ALLOCATION};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {

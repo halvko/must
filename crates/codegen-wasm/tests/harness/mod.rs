@@ -24,15 +24,17 @@
 //!   the module's multi-value return (integers, `bool`, `str`, `()`).
 //!
 //! **Known gaps, stated rather than closed.** An engine-level trap (a call
-//! stack exhausted by real native recursion) is not comparable to the
-//! interpreter's own frame-count limit, so deep recursion near either
-//! limit is untested by design — the two sides can legitimately give up
-//! at different depths. And the interpreter is both the specification
-//! *and* the source of the backend's compile-time values (`static`s,
-//! `const` blocks, const arguments all run through the same const
-//! machine, X08): a bug in const evaluation is invisible to this harness
-//! by construction, since it would produce the same wrong value on both
-//! sides.
+//! stack exhausted by real native recursion) or the 1 MiB shadow stack
+//! running out is not comparable to the interpreter's own frame-count
+//! limit, so deep recursion near either limit is untested by design — the
+//! two sides can legitimately give up at different depths. The interpreter
+//! never answers `Err` from `alloc_array`, so running out of memory is
+//! tested on the wasm side alone (`structure.rs`). And the interpreter is
+//! both the specification *and* the source of the backend's compile-time
+//! values (`static`s, `const` blocks, const arguments all run through the
+//! same const machine, X08): a bug in const evaluation is invisible to
+//! this harness by construction, since it would produce the same wrong
+//! value on both sides.
 
 use base_db::{RootDatabase, SourceFile};
 use codegen_wasm::{Artifact, CompileError, TrapKind};
