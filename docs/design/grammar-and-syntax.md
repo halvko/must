@@ -66,6 +66,10 @@
   `struct { a: usize = 10 }`. Colon means has-type, everywhere, so a field's annotation is a
   real type and fn, pointer and array field types are first class. Shorthand `struct { x }` is
   `struct { x = x }`.
+- **G31** `shared mut` before a field's name marks it shared-mutable (M18). `shared` is a word
+  only there, before `mut`, so a field may still be named `shared`. Only a `type`
+  declaration's struct takes it: a construction defines values, and a record type is
+  structural, so two spellings of one shape would differ by a flag.
 - **G20** Block comments nest. Both comment spellings lex to one `COMMENT` kind. An unclosed
   `/*` swallows the rest of the file; every still-open `/*` gets its own diagnostic, and only
   the innermost gets a fix, because nothing in the file says where the others were meant to

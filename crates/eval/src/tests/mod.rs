@@ -18,6 +18,7 @@ mod patterns;
 mod raw_pointers;
 mod records_and_enums;
 mod run;
+mod shared_mut;
 mod stdin;
 mod stepping;
 mod traps;

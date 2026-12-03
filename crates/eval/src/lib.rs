@@ -146,11 +146,14 @@ pub struct AllocId(pub u64);
 /// One step of a pointer's path into its allocation — element-granular
 /// (a record field by canonical sorted index; an array element by index),
 /// NEVER a byte offset: v1 observes no layout.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy)]
 pub enum PathElem {
     /// A record field, by the canonical sorted-field index (the same order
-    /// `Ty::Record` and `mir::Place::projection` use).
-    Field(u32),
+    /// `Ty::Record` and `mir::Place::projection` use). `shared_mut` when
+    /// the field is declared `shared mut` (#186). It says what a write into
+    /// the field may do, not where the field is, so the hand-written
+    /// equality and hashing below skip it.
+    Field { index: u32, shared_mut: bool },
     /// An array element (`a[i].&raw`, `p.*.buf[i].&raw`). Minted
     /// WITHOUT a bounds check — validity is a deref-time judgement — so
     /// an out-of-range step here is exactly what the deref-time
@@ -158,6 +161,27 @@ pub enum PathElem {
     /// pointer-arithmetic builtins (`alloc_array`, `add`) reuse this same
     /// shape.
     Index(u64),
+}
+
+impl PartialEq for PathElem {
+    fn eq(&self, other: &PathElem) -> bool {
+        match (self, other) {
+            (PathElem::Field { index: a, .. }, PathElem::Field { index: b, .. }) => a == b,
+            (PathElem::Index(a), PathElem::Index(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for PathElem {}
+
+impl std::hash::Hash for PathElem {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        match self {
+            PathElem::Field { index, .. } => (0u8, u64::from(*index)).hash(state),
+            PathElem::Index(index) => (1u8, *index).hash(state),
+        }
+    }
 }
 
 /// A function value: which item's lowered MIR holds its code, and which of

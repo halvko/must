@@ -148,7 +148,7 @@ impl Module {
 
     /// Fix a global's initial value after it was declared — for a value
     /// only known once every body is emitted (the shadow stack's base sits
-    /// right after the read-only data).
+    /// right after the static data).
     pub fn set_global_init(&mut self, index: u32, init: i64) {
         self.globals[index as usize].2 = init;
     }

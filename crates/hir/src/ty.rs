@@ -2176,7 +2176,8 @@ pub(crate) fn generic_param_scope(
 /// substitution ([`substitute_args`]) stops at `Named` args the same way.
 #[salsa::tracked]
 pub fn type_underlying<'db>(db: &'db dyn Db, item: ItemId<'db>) -> Option<Ty> {
-    let crate::item_tree::TypeDeclData::Struct { fields } = type_decl(db, item).as_ref()? else {
+    let crate::item_tree::TypeDeclData::Struct { fields, .. } = type_decl(db, item).as_ref()?
+    else {
         return None;
     };
     let file = item.file(db);
@@ -2505,6 +2506,60 @@ pub fn record_of(db: &dyn Db, ty: &Ty) -> Option<std::sync::Arc<RecordTy>> {
         },
         _ => None,
     }
+}
+
+/// Whether field `index` (canonical order) of the struct `named` is
+/// declared `shared mut` (#186).
+pub fn is_shared_mut_field(db: &dyn Db, named: &NamedTy, index: u32) -> bool {
+    match crate::item_tree::type_decl(db, named.decl.to_id(db)) {
+        Some(crate::item_tree::TypeDeclData::Struct { shared_mut, .. }) => {
+            shared_mut.get(index as usize).copied().unwrap_or(false)
+        }
+        _ => false,
+    }
+}
+
+/// Whether a value of `ty` holds a `shared mut` field in its own storage
+/// (in a field, array element or enum payload, at any depth). A pointer or
+/// borrow stops the search.
+pub fn holds_shared_mut(db: &dyn Db, ty: &Ty) -> bool {
+    /// `open`: the declarations being walked. One met again is not walked
+    /// twice; only its type arguments are searched, which may over-answer
+    /// (an argument behind a pointer) but never misses a field.
+    fn walk(db: &dyn Db, ty: &Ty, open: &mut Vec<ItemLoc>) -> bool {
+        match ty {
+            Ty::Record(record) => record.fields.iter().any(|(_, field)| walk(db, field, open)),
+            Ty::Array { elem, .. } => walk(db, elem, open),
+            Ty::Named(named) => {
+                if open.contains(&named.decl) {
+                    return named.args.iter().any(|arg| match arg {
+                        GenericArg::Ty(arg) => walk(db, arg, open),
+                        _ => false,
+                    });
+                }
+                open.push(named.decl.clone());
+                let decl = named.decl.to_id(db);
+                let found = match crate::item_tree::type_decl(db, decl) {
+                    Some(crate::item_tree::TypeDeclData::Struct { shared_mut, .. }) => {
+                        shared_mut.contains(&true)
+                            || type_underlying_for(db, named)
+                                .is_some_and(|underlying| walk(db, &underlying, open))
+                    }
+                    _ => enum_variants(db, decl).as_ref().is_some_and(|variants| {
+                        (0..variants.len()).any(|index| {
+                            variant_payload_tys(db, &named.decl, &named.args, index as u32)
+                                .iter()
+                                .any(|payload| walk(db, payload, open))
+                        })
+                    }),
+                };
+                open.pop();
+                found
+            }
+            _ => false,
+        }
+    }
+    walk(db, ty, &mut Vec::new())
 }
 
 /// The payload types of one variant *mention* — [`enum_variants`]'s stored

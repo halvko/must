@@ -227,8 +227,11 @@ fn projection_suffix(projection: &[ProjElem]) -> String {
     let mut out = String::new();
     for elem in projection {
         match elem {
-            ProjElem::Field(index) => {
+            ProjElem::Field { index, shared_mut } => {
                 let _ = write!(out, ".{index}");
+                if *shared_mut {
+                    out.push_str("(shared mut)");
+                }
             }
             ProjElem::Index(op) => {
                 let _ = write!(out, "[{}]", operand(op));

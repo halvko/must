@@ -388,10 +388,13 @@ pub struct Machine<'db, M> {
     /// (pay-for-what-you-use, applied to the interpreter itself).
     memory: FxHashMap<AllocId, Allocation>,
     /// `static` items' one place each, minted read-only on the first
-    /// `S.&raw` — so `S.&raw == S.&raw` holds across mentions
-    /// (static=identity, observable). Plain mentions of `S` keep cloning
-    /// the `forced` memo, unchanged.
+    /// `S.&raw`, so `S.&raw == S.&raw` holds across mentions
+    /// (static=identity, observable). A plain mention of `S` reads it.
     static_allocs: FxHashMap<ItemLoc, AllocId>,
+    /// The same for const contexts, which see every static at its initial
+    /// value: a `shared mut` field written at runtime is not visible here,
+    /// and a const context may not write one.
+    const_static_allocs: FxHashMap<ItemLoc, AllocId>,
     /// Every aliasing-tree node minted this run, indexed by [`BorrowTag`].
     /// One flat table rather than a tree per allocation: nodes are never
     /// removed (a disabled node stays, exactly as a freed [`AllocId`]
@@ -455,6 +458,7 @@ impl<'db, M: Mode> Machine<'db, M> {
             next_frame_serial: 0,
             memory: FxHashMap::default(),
             static_allocs: FxHashMap::default(),
+            const_static_allocs: FxHashMap::default(),
             borrow_nodes: Vec::new(),
             borrow_roots: FxHashMap::default(),
             borrow_nodes_of: FxHashMap::default(),
@@ -1116,7 +1120,10 @@ impl<'db, M: Mode> Machine<'db, M> {
         projection
             .iter()
             .map(|elem| match elem {
-                ProjElem::Field(index) => Ok(ResolvedProj::Field(*index)),
+                ProjElem::Field { index, shared_mut } => Ok(ResolvedProj::Field {
+                    index: *index,
+                    shared_mut: *shared_mut,
+                }),
                 ProjElem::Index(op) => {
                     let value = self.eval_operand(loc, body, op, origin)?;
                     // The checker pins index positions to `usize`; any other
@@ -1209,9 +1216,9 @@ impl<'db, M: Mode> Machine<'db, M> {
                 return self.fail_after_reads(reads, error, loc, origin);
             }
             current = match elem {
-                ResolvedProj::Field(index) => {
+                ResolvedProj::Field { index, shared_mut } => {
                     if after_deref && let Some(pending) = reads.last_mut() {
-                        pending.2.push(PathElem::Field(*index));
+                        pending.2.push(field_path_elem(*index, *shared_mut));
                     }
                     match field_step(current, *index) {
                         Ok(next) => next,
@@ -1348,7 +1355,9 @@ impl<'db, M: Mode> Machine<'db, M> {
         };
         for elem in rest {
             match elem {
-                ResolvedProj::Field(index) => path.push(PathElem::Field(*index)),
+                ResolvedProj::Field { index, shared_mut } => {
+                    path.push(field_path_elem(*index, *shared_mut))
+                }
                 ResolvedProj::Index(index) => {
                     if mode == PathMode::Store {
                         // The program's own checked `[i]` step: bounds
@@ -1435,7 +1444,7 @@ impl<'db, M: Mode> Machine<'db, M> {
         // exclusivity, the dynamic half; `mir::loans` refuses the safe
         // shapes before they run.
         self.aliasing_access(provenance, alloc, &path, Access::Write, loc, origin)?;
-        let allocation = self.writable_allocation(alloc, loc, origin)?;
+        let allocation = self.writable_allocation(alloc, &path, loc, origin)?;
         if path.is_empty() {
             allocation.moved = None;
         }
@@ -1460,10 +1469,12 @@ impl<'db, M: Mode> Machine<'db, M> {
     /// than reusing this one. LIVENESS is the caller's to have judged
     /// first (`allocation_for_deref`, directly or through
     /// `checked_range`); this gate only asks whether the memory accepts
-    /// writes at all.
+    /// writes at all. A write into a `shared mut` field (`path` enters one)
+    /// is accepted anywhere: the field is writable whatever holds it (#186).
     fn writable_allocation(
         &mut self,
         alloc: AllocId,
+        path: &[PathElem],
         loc: &ItemLoc,
         origin: ExprId,
     ) -> Result<&mut Allocation, EvalError> {
@@ -1471,7 +1482,20 @@ impl<'db, M: Mode> Machine<'db, M> {
             .memory
             .get(&alloc)
             .expect("liveness judged before the write");
-        if let Some(read_only) = allocation.read_only.clone() {
+        if self.const_depth > 0
+            && matches!(allocation.kind, AllocKind::Static)
+            && frozen_excludes(path, &[])
+        {
+            return Err(EvalError {
+                kind: EvalErrorKind::NotConst,
+                message: "a `static`'s `shared mut` field cannot be written during compile-time evaluation".to_owned(),
+                origin: Some((loc.clone(), origin)),
+                notes: Vec::new(),
+            });
+        }
+        if let Some(read_only) = allocation.read_only.clone()
+            && !frozen_excludes(path, &[])
+        {
             let what = match read_only {
                 ReadOnlyAlloc::Static => "a `static`".to_owned(),
                 ReadOnlyAlloc::ConstCopy => "a `const`'s copy".to_owned(),
@@ -1923,13 +1947,18 @@ impl<'db, M: Mode> Machine<'db, M> {
                 let tag = self.mint_borrow(parent, alloc, &path, *mutable, loc, origin)?;
                 Ok(Value::Ptr { alloc, path, tag })
             }
-            // `S[.field | [index]]....&raw`: the static's ONE allocation,
-            // minted read-only on first mention — so two `S.&raw` are the
-            // same address (static=identity, observable). Plain `S`
-            // mentions keep cloning the memo, unchanged. Element steps
-            // append unchecked, like every address-taking.
+            // `S[.field | [index]]....&raw`: the static's ONE allocation
+            // (one per side of the const boundary), minted read-only on
+            // first mention, so two `S.&raw` are the same address
+            // (static=identity, observable). Element steps append
+            // unchecked, like every address-taking.
             ValueExpr::AddrOfStatic { item, projection } => {
-                let alloc = match self.static_allocs.get(item) {
+                let existing = if self.const_depth > 0 {
+                    self.const_static_allocs.get(item)
+                } else {
+                    self.static_allocs.get(item)
+                };
+                let alloc = match existing {
                     Some(&alloc) => alloc,
                     None => {
                         let value = self.force_item(item.clone())?;
@@ -1942,7 +1971,11 @@ impl<'db, M: Mode> Machine<'db, M> {
                             ended: None,
                             moved: None,
                         });
-                        self.static_allocs.insert(item.clone(), alloc);
+                        if self.const_depth > 0 {
+                            self.const_static_allocs.insert(item.clone(), alloc);
+                        } else {
+                            self.static_allocs.insert(item.clone(), alloc);
+                        }
                         alloc
                     }
                 };
@@ -1950,7 +1983,9 @@ impl<'db, M: Mode> Machine<'db, M> {
                 let mut path = Vec::with_capacity(resolved.len());
                 for elem in &resolved {
                     match elem {
-                        ResolvedProj::Field(index) => path.push(PathElem::Field(*index)),
+                        ResolvedProj::Field { index, shared_mut } => {
+                            path.push(field_path_elem(*index, *shared_mut))
+                        }
                         ResolvedProj::Index(index) => {
                             let index = u64::try_from(*index).map_err(|_| {
                                 self.internal_error(
@@ -2357,7 +2392,14 @@ impl<'db, M: Mode> Machine<'db, M> {
                 Const::Bool(b) => Value::Bool(*b),
                 Const::Char(c) => Value::Char(*c),
                 Const::Builtin(b) => Value::Builtin(*b),
-                Const::Item(item) => self.force_item(item.clone())?,
+                // At runtime a static is read from its place once it has
+                // one: only a `shared mut` field can have changed it (#186;
+                // any other write is UB), and without a place nothing has.
+                // A const context sees the initial value.
+                Const::Item(item) => match self.static_allocs.get(item) {
+                    Some(alloc) if self.const_depth == 0 => self.memory[alloc].value.clone(),
+                    _ => self.force_item(item.clone())?,
+                },
                 // A fn literal constructed inside a generic frame inherits
                 // the frame's const-param values: its body may read them
                 // (the binder scopes the whole item), so const params
@@ -3372,7 +3414,7 @@ impl<'db, M: Mode> Machine<'db, M> {
             unreachable!("checked_range verified the pointer shape");
         };
         self.aliasing_access_range(*tag, *alloc, path, n, Access::Write, loc, origin)?;
-        self.writable_allocation(*alloc, loc, origin)?;
+        self.writable_allocation(*alloc, path, loc, origin)?;
         Ok(())
     }
 
@@ -3566,7 +3608,7 @@ fn project_path<'v>(slot: &'v Value, path: &[PathElem]) -> Result<&'v Value, Pro
             // Stepping INTO uninitialized memory: its structure was never
             // written — detected UB, not a shape violation.
             (_, Value::Uninit) => return Err(ProjectError::Uninit),
-            (PathElem::Field(index), value) => field_step(value, *index)?,
+            (PathElem::Field { index, .. }, value) => field_step(value, *index)?,
             (PathElem::Index(index), Value::Array(values)) => {
                 let len = values.len() as u128;
                 let index = *index as u128;
@@ -3598,7 +3640,7 @@ fn project_path_mut<'v>(
             // (A path ENDING at an uninit slot succeeds: the write
             // replaces the poison — that is how elements get initialized.)
             (_, Value::Uninit) => return Err(ProjectError::Uninit),
-            (PathElem::Field(index), value) => field_step_mut(value, *index)?,
+            (PathElem::Field { index, .. }, value) => field_step_mut(value, *index)?,
             (PathElem::Index(index), Value::Array(values)) => {
                 let len = values.len() as u128;
                 let index = *index as u128;
@@ -3701,8 +3743,9 @@ enum PathMode {
 /// One resolved step of a place projection: index operands already
 /// evaluated, ready to walk a value.
 enum ResolvedProj {
-    /// A record field, by canonical sorted index.
-    Field(u32),
+    /// A record field, by canonical sorted index, and whether the place
+    /// named it as declared `shared mut`.
+    Field { index: u32, shared_mut: bool },
     /// An array element. Kept as the raw `u128` the index evaluated to so
     /// the bounds check compares honestly (a `usize` conversion would have
     /// to invent a verdict for huge indices).
@@ -3742,7 +3785,7 @@ fn project_mut<'v>(
         match (elem, current) {
             // Stepping INTO uninitialized memory — see `project_path`.
             (_, Value::Uninit) => return Err(ProjectError::Uninit),
-            (ResolvedProj::Field(index), Value::Record { fields }) => {
+            (ResolvedProj::Field { index, .. }, Value::Record { fields }) => {
                 let index = *index as usize;
                 let len = fields.len();
                 current = match fields.get_mut(index) {
@@ -3761,7 +3804,7 @@ fn project_mut<'v>(
                 }
                 current = &mut values[*index as usize];
             }
-            (ResolvedProj::Field(_), other) => {
+            (ResolvedProj::Field { .. }, other) => {
                 return Err(ProjectError::Shape(format!(
                     "expected a record value to assign into, found `{}`",
                     other.display()
@@ -3926,6 +3969,8 @@ struct BorrowNode {
     /// fields/elements of one allocation be borrowed independently.
     path: Vec<PathElem>,
     state: NodeState,
+    /// Minted by `.&` (born `Frozen`), not a `.&mut` a read suspended.
+    shared: bool,
     /// Where this borrow was created — `None` for a root, which no
     /// expression writes.
     born: Option<(ItemLoc, ExprId)>,
@@ -3935,6 +3980,40 @@ struct BorrowNode {
     /// use is routinely inside a callee while both interesting sites are
     /// in the caller.
     invalidated: Option<(ItemLoc, ExprId)>,
+}
+
+impl BorrowNode {
+    /// Whether a write at `path` leaves this node valid: the node is a
+    /// live `.&` and the write lands in a `shared mut` field below what it
+    /// covers (M18, #186). A `.&mut` frozen by a foreign read stays
+    /// exclusive over every field.
+    fn spares_write_to(&self, path: &[PathElem]) -> bool {
+        self.shared && self.state == NodeState::Frozen && frozen_excludes(path, &self.path)
+    }
+}
+
+/// A resolved field step as a pointer-path step: the one place the
+/// `shared mut` flag crosses from a projection into a path.
+fn field_path_elem(index: u32, shared_mut: bool) -> PathElem {
+    PathElem::Field { index, shared_mut }
+}
+
+fn is_shared_mut_step(elem: &PathElem) -> bool {
+    matches!(
+        elem,
+        PathElem::Field {
+            shared_mut: true,
+            ..
+        }
+    )
+}
+
+/// Whether a write along `path` lies outside what a frozen node at
+/// `node_path` froze (M18): the write enters a `shared mut` field at or
+/// below the node's own end. `node_path` is empty for the whole allocation.
+fn frozen_excludes(path: &[PathElem], node_path: &[PathElem]) -> bool {
+    path.get(node_path.len()..)
+        .is_some_and(|below| below.iter().any(is_shared_mut_step))
 }
 
 /// Whether an access covering `a` and a node covering `b` could name
@@ -3956,7 +4035,7 @@ fn resolved_proj_path(projection: &[ResolvedProj]) -> Vec<PathElem> {
     projection
         .iter()
         .map(|elem| match elem {
-            ResolvedProj::Field(index) => PathElem::Field(*index),
+            ResolvedProj::Field { index, shared_mut } => field_path_elem(*index, *shared_mut),
             ResolvedProj::Index(index) => {
                 PathElem::Index(u64::try_from(*index).unwrap_or(u64::MAX))
             }
@@ -3999,6 +4078,7 @@ impl<M: Mode> Machine<'_, M> {
             parent: None,
             path: Vec::new(),
             state: NodeState::Unique,
+            shared: false,
             born: None,
             invalidated: None,
         });
@@ -4064,6 +4144,7 @@ impl<M: Mode> Machine<'_, M> {
             },
         };
         let node = &self.borrow_nodes[tag.0 as usize];
+        let spared = node.spares_write_to(path);
         // The two sites a reader actually needs: where this borrow came
         // from, and what killed it. Both are usually in the caller while
         // the failing use is inside a callee.
@@ -4111,7 +4192,9 @@ impl<M: Mode> Machine<'_, M> {
                      while this borrow was still live"
                 )));
             }
-            NodeState::Frozen if access == Access::Write => {
+            // A write a `.&` spares (`spares_write_to`) is not a write to
+            // the value it froze (#186).
+            NodeState::Frozen if access == Access::Write && !spared => {
                 // A node reaches `Frozen` two ways, and they are different
                 // stories. A `.&mut` was frozen by a foreign READ
                 // (something else looked at the place while this borrow
@@ -4121,14 +4204,12 @@ impl<M: Mode> Machine<'_, M> {
                 // statically before it can run (no write may travel
                 // through a shared step), so that arm is the backstop for
                 // a path the static rule does not see.
-                return Err(ub(
-                    if self.borrow_nodes[tag.0 as usize].invalidated.is_some() {
-                        "write through a borrow that was suspended by a read of the same place \
+                return Err(ub(if self.borrow_nodes[tag.0 as usize].shared {
+                    "write through a shared borrow — only `.&mut` may write through a borrow"
+                } else {
+                    "write through a borrow that was suspended by a read of the same place \
                      while this borrow was live"
-                    } else {
-                        "write through a shared borrow — only `.&mut` may write through a borrow"
-                    },
-                ));
+                }));
             }
             NodeState::Unique | NodeState::Frozen => {}
         }
@@ -4158,6 +4239,13 @@ impl<M: Mode> Machine<'_, M> {
             // cannot name the same memory — two borrows into different
             // fields/elements of one allocation never interact.
             if !paths_overlap(path, &self.borrow_nodes[other.0 as usize].path) {
+                continue;
+            }
+            // A `.&` of a value holding a `shared mut` field froze
+            // everything but that field: a write into the field leaves it
+            // valid (#186).
+            if access == Access::Write && self.borrow_nodes[other.0 as usize].spares_write_to(path)
+            {
                 continue;
             }
             touched = true;
@@ -4284,6 +4372,7 @@ impl<M: Mode> Machine<'_, M> {
             } else {
                 NodeState::Frozen
             },
+            shared: !mutable,
             born: Some(self.user_site(loc, origin)),
             invalidated: None,
         });
