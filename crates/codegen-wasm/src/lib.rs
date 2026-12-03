@@ -5,7 +5,7 @@
 //! exactly what the three-layer platform model (P01) permits: platform
 //! *imports* for effects (`print`), data segments for string literals and
 //! const-baked statics, a shadow stack for locals that are borrowed or have
-//! their address taken (a global and the memory past the read-only data;
+//! their address taken (a global and the memory past the static data;
 //! see `emit.rs`), and `unreachable` for traps. The module IS a platform
 //! instance: it exports `main`, and the host supplies the effects.
 //!
@@ -127,18 +127,18 @@ impl CompileError {
     }
 }
 
-/// The module's read-only data: every string literal, interned by content,
-/// and the baked value of every borrowed `static`, laid out in one data
-/// segment. Two identical literals share bytes; nothing is ever written to
-/// this memory at runtime.
+/// The module's static data: every string literal, interned by content,
+/// and the baked value of every `static` that has a place, in one data
+/// segment. Only a `static`'s `shared mut` fields (#186) may be written;
+/// any other write is undefined behavior.
 #[derive(Debug, Default)]
-pub struct ReadOnlyData {
+pub struct StaticData {
     data: Vec<u8>,
     offsets: FxHashMap<String, u32>,
     statics: FxHashMap<ItemLoc, u32>,
 }
 
-impl ReadOnlyData {
+impl StaticData {
     /// Returns `(offset, length)` — the two slots a `str` value occupies.
     pub fn intern(&mut self, text: &str) -> (u32, u32) {
         let len = text.len() as u32;
@@ -460,7 +460,7 @@ pub fn compile(db: &dyn Db, entry: &ItemLoc) -> Result<Artifact, CompileError> {
     let panic_offset = module.global(ValType::I64, true, 0);
     let panic_len = module.global(ValType::I64, true, 0);
     // The shadow stack exists only when some reachable body borrows a
-    // local. Its start is set once the read-only data's size is known.
+    // local. Its start is set once the static data's size is known.
     let borrowed: Vec<Vec<bool>> = order
         .iter()
         .map(|key| {
@@ -471,7 +471,7 @@ pub fn compile(db: &dyn Db, entry: &ItemLoc) -> Result<Artifact, CompileError> {
     let needs_stack = borrowed.iter().flatten().any(|&b| b);
     let stack_pointer = needs_stack.then(|| module.global(ValType::I64, true, 0));
 
-    let mut rodata = ReadOnlyData::default();
+    let mut data = StaticData::default();
     let mut traps = Traps::default();
     let mut func_indices = Vec::with_capacity(mono.order.len());
 
@@ -480,7 +480,7 @@ pub fn compile(db: &dyn Db, entry: &ItemLoc) -> Result<Artifact, CompileError> {
     {
         let mut emitter = emit::Emitter {
             mono: &mut mono,
-            rodata: &mut rodata,
+            data: &mut data,
             traps: &mut traps,
             print,
             str_eq,
@@ -505,7 +505,7 @@ pub fn compile(db: &dyn Db, entry: &ItemLoc) -> Result<Artifact, CompileError> {
     let entry_results = {
         let mut emitter = emit::Emitter {
             mono: &mut mono,
-            rodata: &mut rodata,
+            data: &mut data,
             traps: &mut traps,
             print,
             str_eq,
@@ -537,16 +537,16 @@ pub fn compile(db: &dyn Db, entry: &ItemLoc) -> Result<Artifact, CompileError> {
 
     module.set_body(str_eq, emit::str_eq_body());
 
-    // One page holds 64KiB of read-only data; grow only if a program needs
+    // One page holds 64KiB of static data; grow only if a program needs
     // more. The shadow stack starts at the next 8-byte boundary past it,
     // and its prologues grow memory as frames need it.
-    let pages = (rodata.data.len() as u32).div_ceil(65_536).max(1);
+    let pages = (data.data.len() as u32).div_ceil(65_536).max(1);
     if let Some(sp) = stack_pointer {
-        module.set_global_init(sp, rodata.data.len().next_multiple_of(8) as i64);
+        module.set_global_init(sp, data.data.len().next_multiple_of(8) as i64);
     }
     module.memory(pages);
-    if !rodata.data.is_empty() {
-        module.data_segment(0, rodata.data.clone());
+    if !data.data.is_empty() {
+        module.data_segment(0, data.data.clone());
     }
     module.export("memory", ExportKind::Memory, 0);
     module.export("trap_code", ExportKind::Global, trap_global);

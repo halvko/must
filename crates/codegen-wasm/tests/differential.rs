@@ -2035,3 +2035,142 @@ static go = fn() -> usize {
         "go()",
     );
 }
+
+// --- `shared mut` fields: statics that change -------------------------------
+
+#[test]
+fn a_shared_mut_field_of_a_static_is_written_through_a_raw_pointer() {
+    // The static is read whole, by field and through a borrow after the
+    // writes, so a compiled read that baked the initial value in would
+    // disagree with the interpreter.
+    check(
+        r#"
+type Counter = struct { shared mut hits: usize, step: usize };
+static C = Counter(struct { hits = 0, step = 3 });
+static bump = fn() -> () {
+    let p = C.hits.&raw;
+    unsafe { p.* = p.* + C.step; }
+};
+static go = fn() -> usize {
+    bump();
+    bump();
+    let whole = C;
+    let r = C.&;
+    whole.hits * 100 + C.hits * 10 + r.*.hits / 3
+};
+"#,
+        "go()",
+    );
+}
+
+#[test]
+fn a_shared_mut_field_nested_in_a_static_is_written_through_its_container() {
+    // The field sits inside an array inside the static, and the pointer is
+    // minted from the whole static: the write enters the field below it.
+    check(
+        r#"
+type Cell = struct { shared mut value: usize };
+type Table = struct { cells: [Cell; 3], name: usize };
+static T = Table(struct { cells = [Cell(struct { value = 1 }); 3], name = 7 });
+static go = fn() -> usize {
+    let whole = T.&raw;
+    unsafe {
+        whole.*.cells[1].value = 20;
+        let last = whole.*.cells[2].value.&raw;
+        last.* = 300;
+    }
+    T.cells[0].value + T.cells[1].value + T.cells[2].value + T.name * 1000
+};
+"#,
+        "go()",
+    );
+}
+
+#[test]
+fn a_shared_mut_field_through_a_generic_a_nested_type_and_a_payload() {
+    // Each way a static can hold the field makes compiled code read it
+    // from its place: both statics are written, then read.
+    check(
+        r#"
+type Cell = struct::<T> { shared mut value: T };
+type Pair = struct { left: Cell::<usize>, right: usize };
+type Slot = enum { Empty, Full(Pair) };
+static P = Pair(struct { left = Cell::<usize>(struct { value = 1 }), right = 2 });
+static S = Slot::Full(Pair(struct { left = Cell::<usize>(struct { value = 3 }), right = 4 }));
+static go = fn() -> usize {
+    let p = P.left.value.&raw;
+    unsafe { p.* = 10; }
+    let q: usize.&raw = match S.& {
+        Slot::Full(pair) => pair.*.left.value.&raw,
+        Slot::Empty => dangling::<usize>(),
+    };
+    unsafe { q.* = 7; }
+    match S {
+        Slot::Full(pair) => pair.right + pair.left.value * 100 + P.left.value * 1000,
+        Slot::Empty => 0,
+    }
+};
+"#,
+        "go()",
+    );
+}
+
+#[test]
+fn a_static_built_from_a_shared_mut_static_keeps_its_initial_value() {
+    // `D` is computed at compile time from `C`'s initial value; the
+    // interpreter, forcing it after the write, must agree.
+    check(
+        r#"
+type Counter = struct { shared mut hits: usize };
+static C = Counter(struct { hits = 1 });
+static D = C.hits * 10;
+static go = fn() -> usize {
+    let p = C.hits.&raw;
+    unsafe { p.* = 5; }
+    D + C.hits * 100
+};
+"#,
+        "go()",
+    );
+}
+
+#[test]
+fn a_static_of_a_type_holding_itself_twice_is_refused_quickly() {
+    // `holds_shared_mut` meets `E` again inside `E`, twice per level; it
+    // must stop at once rather than branch, so layout's refusal is reached.
+    let message = harness::refusal(
+        r#"
+type E = enum { Leaf, Node(E, E) };
+static S = E::Leaf;
+static go = fn() -> usize {
+    match S {
+        E::Leaf => 1,
+        E::Node(_, _) => 2,
+    }
+};
+"#,
+        "go()",
+    );
+    assert!(message.contains("a recursive type"), "{message}");
+}
+
+#[test]
+fn a_shared_mut_field_under_a_generic_nested_in_itself() {
+    // A `shared mut` field is found under a generic declaration nested in
+    // itself with other args.
+    check(
+        r#"
+type Cell = struct::<T> { shared mut value: T };
+type W = struct::<T> { inner: T };
+static S = W::<W::<Cell::<usize>>>(struct {
+    inner = W::<Cell::<usize>>(struct { inner = Cell::<usize>(struct { value = 1 }) }),
+});
+static go = fn() -> usize {
+    let p = S.inner.inner.value.&raw;
+    unsafe { p.* = 9; }
+    S.inner.inner.value
+};
+"#,
+        "go()",
+    );
+}

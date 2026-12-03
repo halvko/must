@@ -71,9 +71,9 @@ pub use ty::{
     ConstArgValue, DerefReceiver, DotOffer, DotReach, Fit, FnTy, GenericArg, IntKind, IntValue,
     NamedTy, ReceiverShape, RecordTy, Region, RegionVar, ResolvedVariant, Safety, Scalar,
     SelfPosition, Ty, annotation_text, deref_receiver, dispatches_on, dot_offer, dot_reach,
-    enum_variants, member_self_position, member_self_ty, receiver_takes, render_variant, signature,
-    substitute_args, type_underlying, type_underlying_for, value_fit, variant_payload_tys,
-    variant_payloads_for, widens_to,
+    enum_variants, holds_shared_mut, is_shared_mut_field, member_self_position, member_self_ty,
+    receiver_takes, render_variant, signature, substitute_args, type_underlying,
+    type_underlying_for, value_fit, variant_payload_tys, variant_payloads_for, widens_to,
 };
 pub use unsafe_check::UnsafeCheckDiagnostic;
 

@@ -80,7 +80,9 @@
 - **TR09** Send-ness is derived from structure: a value fails to cross iff its type
   transitively contains a fn value with captures at non-portable, a raw pointer to shared
   mutable state (every raw pointer counts as mutable, M23), or a field of a type that opted
-  out. Everything else crosses silently.
+  out. Everything else crosses silently. A `shared mut` field (M18) makes a value unshareable
+  across threads (Rust's `!Sync`); whether it may still move to another thread waits on the
+  Send/Sync split.
   Annotation inventory: one for the stdlib author, one per thread-safe allocator, zero for
   application code.
 - **TR12** No derive in v1. Copyability stays a builtin judgment (T08); the override of any

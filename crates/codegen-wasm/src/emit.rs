@@ -14,7 +14,7 @@
 //!
 //! **Borrowed places live in memory.** A local whose place is borrowed
 //! lives in its function's frame on a shadow stack in linear memory, and a
-//! borrowed `static` in the module's read-only data. A borrow is the
+//! borrowed `static` in the module's static data. A borrow is the
 //! referent's byte address; a place through one (`r.*`, `r.*[i]`) is
 //! address arithmetic plus `i64.load`/`i64.store`. There is no runtime
 //! aliasing check: the static loan check is the fence (M14).
@@ -38,7 +38,7 @@ use rustc_hash::FxHashMap;
 use crate::layout::{self, EqSlot, SLOT_BYTES, Unsupported};
 use crate::mono::{CallTarget, InstanceKey, Mono, PointerOp, Refusal};
 use crate::wasm::{FuncBody, ValType};
-use crate::{ReadOnlyData, TrapKey, TrapKind, Traps};
+use crate::{StaticData, TrapKey, TrapKind, Traps};
 
 /// Where a value's slots come from.
 enum Src {
@@ -104,7 +104,7 @@ const PAGE_BYTES: i64 = 65_536;
 
 pub struct Emitter<'a, 'db> {
     pub mono: &'a mut Mono<'db>,
-    pub rodata: &'a mut ReadOnlyData,
+    pub data: &'a mut StaticData,
     pub traps: &'a mut Traps,
     /// Function index of the imported `print`.
     pub print: u32,
@@ -538,10 +538,11 @@ impl<'a, 'db> Emitter<'a, 'db> {
             // recorded which function this is.
             ValueExpr::Instantiate { .. } => Ok(0),
             // `S.&` / `S.&raw` (and `S.f.&`, `S[i].&raw`): the static's
-            // one place, its baked value in the module's read-only data.
+            // one place, its baked value in the module's static data.
             // Safe code never writes there (`.&mut` of a static is
-            // rejected upstream), and a write through a raw pointer into
-            // it is undefined behavior.
+            // rejected upstream). A raw pointer may write its `shared mut`
+            // fields (#186); any other write through one is undefined
+            // behavior.
             ValueExpr::AddrOfStatic { item, projection } => {
                 let ty = hir::signature(self.db(), item.to_id(self.db()));
                 let offset = self.static_place(ctx, item, &ty, origin)?;
@@ -633,11 +634,35 @@ impl<'a, 'db> Emitter<'a, 'db> {
                 let base = self.read_place(ctx, place, &ty, origin)?;
                 Ok((Src::Locals(base), ty))
             }
+            // A static holding a `shared mut` field is read from its one
+            // place, which writes into that field change (#186).
+            Operand::Const(Const::Item(item)) if self.is_mutable_static(item, &ty) => {
+                let offset = self.static_place(ctx, item, &ty, origin)?;
+                let width =
+                    layout::slots(self.db(), &ty).map_err(|err| self.refuse(ctx, err, origin))?;
+                let base = ctx.claim_scratch(1);
+                ctx.body.i64_const(i64::from(offset));
+                ctx.body.local_set(base);
+                let out = ctx.claim_scratch(width);
+                self.load_memory(ctx, Addr { base, offset: 0 }, out, width);
+                Ok((Src::Locals(out), ty))
+            }
             Operand::Const(konst) => {
                 let slots = self.const_slots(ctx, konst, &ty, origin)?;
                 Ok((Src::Consts(slots), ty))
             }
         }
+    }
+
+    /// Whether `item` is a `static` whose value can change while the
+    /// program runs: one holding a `shared mut` field (#186). Its reads
+    /// go to its place in memory instead of being baked in.
+    fn is_mutable_static(&self, item: &ItemLoc, ty: &Ty) -> bool {
+        let is_static = hir::item_data(self.db(), item.to_id(self.db()))
+            .as_ref()
+            .and_then(|data| data.kind.constness())
+            == Some(hir::Constness::Static);
+        is_static && hir::holds_shared_mut(self.db(), ty)
     }
 
     /// Resolve a place to the first wasm local of its value, emitting code
@@ -743,7 +768,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
                 ));
             };
             match elem {
-                ProjElem::Field(index) => {
+                ProjElem::Field { index, .. } => {
                     let read = layout::field(self.db(), &current, *index)
                         .map_err(|err| self.refuse(ctx, err, origin))?;
                     match &mut at {
@@ -976,7 +1001,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
         let mut base = ctx.base[raw(place.local)];
         for elem in &place.projection {
             match elem {
-                ProjElem::Field(index) => {
+                ProjElem::Field { index, .. } => {
                     let (offset, field) = self.field_of(ctx, &ty, *index, origin)?;
                     base += offset;
                     ty = field;
@@ -1057,7 +1082,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
             // `layout::slots`).
             Const::Char(value) => Ok(vec![i64::from(u32::from(*value))]),
             Const::Str(text) => {
-                let (offset, len) = self.rodata.intern(text);
+                let (offset, len) = self.data.intern(text);
                 Ok(vec![i64::from(offset), i64::from(len)])
             }
             Const::Item(item) => {
@@ -1098,11 +1123,11 @@ impl<'a, 'db> Emitter<'a, 'db> {
         ty: &Ty,
         origin: ExprId,
     ) -> Result<u32, Refusal> {
-        if let Some(offset) = self.rodata.static_offset(item) {
+        if let Some(offset) = self.data.static_offset(item) {
             return Ok(offset);
         }
         let slots = self.const_slots(ctx, &Const::Item(item.clone()), ty, origin)?;
-        Ok(self.rodata.place_static(item, &slots))
+        Ok(self.data.place_static(item, &slots))
     }
 
     /// Lay out an interpreter value — the bridge that makes const-baked
@@ -1130,7 +1155,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
             Value::Bool(b) => Ok(vec![i64::from(*b)]),
             Value::Char(c) => Ok(vec![i64::from(u32::from(*c))]),
             Value::Str(text) => {
-                let (offset, len) = self.rodata.intern(text);
+                let (offset, len) = self.data.intern(text);
                 Ok(vec![i64::from(offset), i64::from(len)])
             }
             Value::Record { fields } => {
@@ -2103,7 +2128,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
         let mut ty = ctx.ty(place.local);
         for elem in &place.projection {
             ty = match elem {
-                ProjElem::Field(index) => self.field_of(ctx, &ty, *index, origin)?.1,
+                ProjElem::Field { index, .. } => self.field_of(ctx, &ty, *index, origin)?.1,
                 ProjElem::Index(_) => {
                     layout::element(self.db(), &ty)
                         .map_err(|err| self.refuse(ctx, err, origin))?

@@ -217,16 +217,27 @@
   moves a memcpy and invented pinning to cope. It is safer here because the borrow checker
   guarantees no outstanding borrows at the move. The price is that memcpy-move dies: growth,
   swap, sort and replace all route through the hook. Design `unsafe move` first.
-- **M18** Interior mutability in v1 is an immutable handle containing a raw pointer to
-  writable storage, with the pointer's provenance governing write-through (M23). Long term, a
-  compiler-known primitive for inline state.
+- **M18** Interior mutability is a field modifier: `shared mut value: T` in a `type`
+  declaration's struct (#186). A `.&` freezes a value except its `shared mut` fields, and a
+  write into one through a raw pointer, in `unsafe` code, invalidates no `.&` of a value
+  holding it. Such a field is writable in a `static`, a non-`mut` local or a `const` copy too.
+  Compile-time evaluation sees every `static` at its initial value and cannot write a
+  `static`'s `shared mut` field.
+  The rest is unchanged: a `.&` of the field itself (or anything inside it) freezes it, a
+  `.&mut` stays exclusive, and safe code still writes through no `.&`. `Shared`, `Cell` and
+  `Mutex` are library code (`type Shared = struct::<T> { shared mut value: T }`), so nothing
+  is a lang item. It is not volatile: it lifts the freeze, nothing more. A struct must stay
+  invariant in a `shared mut` field's type when variance arrives (M09). Safe writes through a
+  `.&` were rejected for now: every borrow-minting feature would have to keep the field
+  unborrowable.
 - **M23** The raw pointer type `T.&raw`, minted by `x.&raw`, can be written through; the
   type carries no write permission. Provenance carries it: a raw pointer inherits the
   aliasing node it was minted through (M08/M10). `x.&raw` of a non-`mut` local, a `static`
   or a `const` is legal, and a write through it is undefined behavior: the interpreter mints
   those allocations read-only and detects it, and a write under a `.&` lands on a frozen
   node. Compiled code gets no such check. A read-only kind, if one is added, is a narrower
-  `T.&raw const` that `T.&raw` converts into implicitly.
+  `T.&raw const` that `T.&raw` converts into implicitly. A `shared mut` field (M18) is the
+  exception: it is writable wherever it lives.
 - The acceptance test the design must pass: use-after-free after arena teardown (an outlives
   violation); double free by value copy (moves plus region close); dangling handle copies
   after growth (use-after-move); cross-allocator buffer stealing (region inequality, with the

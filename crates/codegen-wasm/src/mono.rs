@@ -835,7 +835,7 @@ impl<'db> Mono<'db> {
                         // A tagged enum's payload column has no knowable
                         // type (see `layout::FieldRead`); MIR never
                         // projects into one, and refusing beats guessing.
-                        ProjElem::Field(index) => layout::field(self.db, &ty, *index)?
+                        ProjElem::Field { index, .. } => layout::field(self.db, &ty, *index)?
                             .ty()
                             .cloned()
                             .ok_or_else(|| {

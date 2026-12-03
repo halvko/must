@@ -6097,7 +6097,7 @@ impl<'db> InferCtx<'db> {
     fn decl_has_field(&self, item: ItemId<'db>, name: &str) -> bool {
         matches!(
             crate::type_decl(self.db, item),
-            Some(TypeDeclData::Struct { fields }) if fields.iter().any(|(f, _)| f == name)
+            Some(TypeDeclData::Struct { fields, .. }) if fields.iter().any(|(f, _)| f == name)
         )
     }
 

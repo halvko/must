@@ -709,6 +709,9 @@ pub enum TypeDeclData {
         /// Sorted by field name (same canonicalization as
         /// [`TypeRef::Record`]).
         fields: Vec<(String, TypeRef)>,
+        /// Per field of `fields`, whether it is declared `shared mut`
+        /// (#186).
+        shared_mut: Vec<bool>,
     },
     /// `type Shape = enum { ... };` — an enum with positional-payload
     /// variants.
@@ -736,9 +739,13 @@ pub fn type_decl<'db>(db: &'db dyn Db, item: crate::ItemId<'db>) -> Option<TypeD
         return None;
     };
     match decl.body()? {
-        ast::Expr::RecordExpr(record) => Some(TypeDeclData::Struct {
-            fields: record_expr_fields_as_types(&record),
-        }),
+        ast::Expr::RecordExpr(record) => {
+            let (fields, shared_mut) = record_expr_fields_as_types(&record)
+                .into_iter()
+                .map(|(name, ty, shared_mut)| ((name, ty), shared_mut))
+                .unzip();
+            Some(TypeDeclData::Struct { fields, shared_mut })
+        }
         ast::Expr::EnumExpr(en) => Some(TypeDeclData::Enum {
             variants: en
                 .variants()
@@ -762,18 +769,18 @@ pub fn type_decl<'db>(db: &'db dyn Db, item: crate::ItemId<'db>) -> Option<TypeD
 /// spelling's error recovery) keeps a [`TypeRef::Error`]; the diagnostics
 /// pass carries the story. Sorted + deduplicated like
 /// [`TypeRef::from_ast`] does for record *types*.
-fn record_expr_fields_as_types(record: &ast::RecordExpr) -> Vec<(String, TypeRef)> {
-    let mut fields: Vec<(String, TypeRef)> = record
+fn record_expr_fields_as_types(record: &ast::RecordExpr) -> Vec<(String, TypeRef, bool)> {
+    let mut fields: Vec<(String, TypeRef, bool)> = record
         .fields()
         .filter_map(|field| {
             // A field without a name is broken source (the parse error
             // covers it); nothing meaningful to keep.
             let name = field.name_ref()?.text();
             let ty = field.ty().map(TypeRef::from_ast).unwrap_or(TypeRef::Error);
-            Some((name, ty))
+            Some((name, ty, field.shared_mut().is_some()))
         })
         .collect();
-    fields.sort_by(|(a, _), (b, _)| a.cmp(b));
+    fields.sort_by(|(a, ..), (b, ..)| a.cmp(b));
     fields.dedup_by(|second, first| second.0 == first.0);
     fields
 }

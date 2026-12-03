@@ -2205,6 +2205,7 @@ impl LowerCtx<'_> {
                 place,
                 mutable,
                 origin,
+                owner,
             } => {
                 let held = match ty {
                     Ty::Borrow { referent, .. } => referent.as_ref().clone(),
@@ -2216,6 +2217,7 @@ impl LowerCtx<'_> {
                         place,
                         mutable,
                         origin,
+                        owner,
                     },
                     held,
                 )
@@ -2250,6 +2252,7 @@ impl LowerCtx<'_> {
                 },
                 mutable: *mutable && outer,
                 origin,
+                owner: None,
             };
             shape = referent.as_ref().clone();
         }
@@ -2332,6 +2335,12 @@ impl LowerCtx<'_> {
             Index(usize),
             Same,
         }
+        // The struct `shape` is the record of, if any; its fields'
+        // `shared mut` flags come from it.
+        let owner = match open {
+            OpenVal::Borrowed { owner, .. } => owner.as_ref(),
+            OpenVal::Owned(_) => None,
+        };
         let parts: Vec<(Step, Ty)> = match (shape, variant) {
             (Ty::Named(hir::NamedTy { decl, args, .. }), Some(index)) => {
                 hir::variant_payload_tys(self.db, decl, args, index)
@@ -2383,20 +2392,32 @@ impl LowerCtx<'_> {
                     place,
                     mutable,
                     origin,
+                    ..
                 } => {
                     let mut place = place.clone();
+                    let mut next_owner = None;
                     match step {
-                        Step::Field(index) => place.projection.push(crate::ProjElem::Field(index)),
+                        Step::Field(index) => place.projection.push(crate::ProjElem::Field {
+                            index,
+                            shared_mut: owner.is_some_and(|named| {
+                                hir::is_shared_mut_field(self.db, named, index)
+                            }),
+                        }),
                         Step::Index(index) => place
                             .projection
                             .push(crate::ProjElem::Index(Operand::Const(usize_const(index)))),
-                        Step::Same => {}
+                        Step::Same => {
+                            if let Ty::Named(named) = shape {
+                                next_owner = Some(named.clone());
+                            }
+                        }
                     }
                     MatchCol {
                         val: PatVal::Borrowed {
                             place,
                             mutable: *mutable,
                             origin: *origin,
+                            owner: next_owner,
                         },
                         ty: Ty::borrow(*mutable, hir::Region::Erased, ty),
                         origin: *origin,
@@ -3344,7 +3365,16 @@ impl LowerCtx<'_> {
             match &self.body.exprs[link] {
                 ExprData::Field { receiver, name, .. } => {
                     let index = self.field_index(*receiver, name)?;
-                    steps.push(PlaceStep::Proj(crate::ProjElem::Field(index)));
+                    // TODO: halvko/must#313: a struct unwrapped to its
+                    // record through a borrow loses its fields' flags.
+                    let shared_mut = match self.ty(*receiver) {
+                        Ty::Named(named) => hir::is_shared_mut_field(self.db, &named, index),
+                        _ => false,
+                    };
+                    steps.push(PlaceStep::Proj(crate::ProjElem::Field {
+                        index,
+                        shared_mut,
+                    }));
                 }
                 ExprData::Index { base: array, index } => {
                     let (array, index) = (*array, *index);
@@ -4337,6 +4367,10 @@ enum PatVal {
         place: Place,
         mutable: bool,
         origin: ExprId,
+        /// The struct whose underlying record this place holds, when the
+        /// place was reached by unwrapping one: its fields' `shared mut`
+        /// flags come from there.
+        owner: Option<hir::NamedTy>,
     },
 }
 
@@ -4348,6 +4382,8 @@ enum OpenVal {
         place: Place,
         mutable: bool,
         origin: ExprId,
+        /// As [`PatVal::Borrowed`]'s.
+        owner: Option<hir::NamedTy>,
     },
 }
 

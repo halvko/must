@@ -811,3 +811,20 @@ static a = fn(p: P) -> usize { D::<Self = usize>::m(1) + P::len(p) };
         "#]],
     );
 }
+
+#[test]
+fn shared_before_mut_is_a_keyword_and_a_field_named_shared_is_not() {
+    check_highlights(
+        "type Cell = struct { shared mut v: usize, shared: bool };",
+        expect_test::expect![[r#"
+            0..4 "type" Keyword
+            5..9 "Cell" Type.declaration
+            10..11 "=" Operator
+            12..18 "struct" Keyword
+            21..27 "shared" Keyword
+            28..31 "mut" Keyword
+            35..40 "usize" Type.defaultLibrary
+            50..54 "bool" Type.defaultLibrary
+        "#]],
+    );
+}

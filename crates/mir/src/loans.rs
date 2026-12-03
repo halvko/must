@@ -1793,7 +1793,7 @@ impl<'a> BodyCheck<'a> {
         let shown = place.projection.len() - usize::from(inserted_reborrow);
         for elem in &place.projection[..shown] {
             match elem {
-                ProjElem::Field(index) => {
+                ProjElem::Field { index, .. } => {
                     let record = ty.take().and_then(|ty| self.record_of(&ty));
                     let name = record
                         .as_ref()

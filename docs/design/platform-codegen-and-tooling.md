@@ -47,9 +47,11 @@
   refuse by name, pointing at the source; the backend must never miscompile silently.
   A safe borrow is the referent's byte address: a local whose place is borrowed lives in its
   function's frame on a shadow stack in linear memory (a `stack_pointer` global past the
-  read-only data, grown on demand), and every other local stays in wasm locals. A borrowed
-  `static` is its baked value placed once in the read-only data, so every borrow of it is one
-  address. A frame holds a value in its slot layout, 8 bytes per slot (not the
+  static data, grown on demand), and every other local stays in wasm locals. A borrowed
+  `static` is its baked value placed once in the static data, so every borrow of it is one
+  address. A `static` holding a `shared mut` field (M18) is placed there too and read from
+  that place, never baked into the code, since writes into the field change it. Wasm memory
+  has no read-only part, so this needs nothing else. A frame holds a value in its slot layout, 8 bytes per slot (not the
   natural-alignment, packed-field byte layout ruled in halvko/must#16); nothing can observe
   the difference. There is no runtime aliasing check: the backend compiles safe borrows only
   because every loan refusal plants a trap (`mir_checked`, M14), so a change that stops

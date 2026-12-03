@@ -206,8 +206,10 @@ pub struct Place {
 /// One step of a [`Place`] projection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProjElem {
-    /// A record field, by canonical sorted-field index.
-    Field(u32),
+    /// A record field, by canonical sorted-field index. `shared_mut` when
+    /// the field is declared `shared mut` (#186): a write into it, or into
+    /// anything inside it, is not a write to the struct a `.&` froze.
+    Field { index: u32, shared_mut: bool },
     /// An array element, by a computed `usize` index — bounds-checked when
     /// the place is read or written.
     Index(Operand),
@@ -227,7 +229,7 @@ pub enum ProjElem {
 /// the interpreter's own rule: nothing names less than one element.
 pub fn paths_overlap(a: &[ProjElem], b: &[ProjElem]) -> bool {
     a.iter().zip(b).all(|(x, y)| match (x, y) {
-        (ProjElem::Field(x), ProjElem::Field(y)) => x == y,
+        (ProjElem::Field { index: x, .. }, ProjElem::Field { index: y, .. }) => x == y,
         (ProjElem::Index(_), ProjElem::Index(_)) | (ProjElem::Deref, ProjElem::Deref) => true,
         _ => false,
     })
