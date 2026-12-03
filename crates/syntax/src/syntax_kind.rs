@@ -87,6 +87,7 @@ pub enum SyntaxKind {
     SOURCE_FILE,
     STATIC_ITEM,
     ITEM_HEAD,
+    EXTERN_PROVIDER,
     TYPE_ITEM,
     NAME,
     NAME_REF,

@@ -47,7 +47,7 @@ pub use inferred_signature::{
     InferredSignature, SignaturePart, inferred_signature, insert_inferred_signature,
 };
 pub use item_tree::{
-    Constness, ItemKind, ItemTree, MemberHome, TypeDeclData, TypeRef, item_source,
+    Constness, ExternLink, ItemKind, ItemTree, MemberHome, TypeDeclData, TypeRef, item_source,
     trait_requirements, type_decl,
 };
 pub use outlives::{OutlivesDiagnostic, outlives_check};
@@ -328,6 +328,54 @@ pub fn is_extern<'db>(db: &'db dyn Db, item: ItemId<'db>) -> bool {
         .is_some_and(|data| data.is_extern)
 }
 
+/// Where an `extern` item comes from: its provider and foreign name (E6).
+/// `None` for every other item, and for an `extern` item missing its
+/// provider (a syntax error).
+#[salsa::tracked(returns(ref))]
+pub fn extern_link<'db>(db: &'db dyn Db, item: ItemId<'db>) -> Option<item_tree::ExternLink> {
+    item_data(db, item)
+        .as_ref()
+        .and_then(|data| data.extern_link.clone())
+}
+
+/// The `extern` items of `library` that declare a link (E6) another of its
+/// `extern` items also declares with a different type, each paired with the
+/// first such other item. In item order.
+#[salsa::tracked(returns(ref))]
+pub fn extern_link_clashes<'db>(
+    db: &'db dyn Db,
+    library: library::LibraryId<'db>,
+) -> Vec<(ItemLoc, ItemLoc)> {
+    let mut by_link: Vec<(&item_tree::ExternLink, Vec<ItemId<'db>>)> = Vec::new();
+    for &item in library::library_item_ids(db, library) {
+        let Some(link) = extern_link(db, item) else {
+            continue;
+        };
+        match by_link.iter_mut().find(|(known, _)| *known == link) {
+            Some((_, items)) => items.push(item),
+            None => by_link.push((link, vec![item])),
+        }
+    }
+    let mut clashes = Vec::new();
+    for (_, items) in by_link.iter().filter(|(_, items)| items.len() > 1) {
+        for &item in items {
+            let ty = ty::signature(db, item);
+            // A broken type carries its own error.
+            if ty.contains_error() {
+                continue;
+            }
+            let other = items.iter().find(|&&other| {
+                let other_ty = ty::signature(db, other);
+                !other_ty.contains_error() && other_ty != ty
+            });
+            if let Some(&other) = other {
+                clashes.push((item_loc(db, item), item_loc(db, other)));
+            }
+        }
+    }
+    clashes
+}
+
 /// The item-tree entry for `item` (its contract, constness, name).
 /// Tracked so that consumers (`signature`, `infer`) depend on this item's
 /// *entry* rather than on the whole positional item list — inserting an
@@ -381,6 +429,7 @@ pub fn item_data<'db>(db: &'db dyn Db, item: ItemId<'db>) -> Option<item_tree::I
             // A member is DEFINED where it is declared; an `extern` item is the
             // one value in the language that is not.
             is_extern: false,
+            extern_link: None,
         });
     }
     if let Some(decl) = synthetic_decl(db, item) {
@@ -393,6 +442,7 @@ pub fn item_data<'db>(db: &'db dyn Db, item: ItemId<'db>) -> Option<item_tree::I
             // them can be dropped on the floor.
             only_move: false,
             is_extern: false,
+            extern_link: None,
         });
     }
     item_tree::item_tree(db, item.file(db))
@@ -2246,6 +2296,32 @@ pub fn range_diagnostics(db: &dyn Db, file: SourceFile) -> Vec<Diagnostic> {
                 related,
             });
         }
+    }
+
+    // One foreign function declared with two types (E6): each declaration
+    // carries the error and points at the other.
+    for (item, other) in extern_link_clashes(db, library::library_of(db, file)) {
+        if item.file != file {
+            continue;
+        }
+        let (Some(name), Some(link)) = (item_name(item), extern_link(db, item.to_id(db))) else {
+            continue;
+        };
+        let other_ty = ty::signature(db, other.to_id(db));
+        diagnostics.push(Diagnostic {
+            range: name.syntax().text_range(),
+            severity: Severity::Error,
+            message: diag::extern_link_clash(&link.to_string(), &other_ty.display()),
+            fix: None,
+            related: item_name(other)
+                .map(|n| RelatedInfo {
+                    file: other.file,
+                    range: n.syntax().text_range(),
+                    message: "also declared here".to_owned(),
+                })
+                .into_iter()
+                .collect(),
+        });
     }
 
     // Bad type names, in any annotation position: unknown, naming a value

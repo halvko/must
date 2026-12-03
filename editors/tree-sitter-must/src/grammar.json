@@ -183,11 +183,90 @@
             "value": "unsafe"
           },
           {
-            "type": "STRING",
-            "value": "extern"
+            "type": "SYMBOL",
+            "name": "_extern_marker"
           }
         ]
       }
+    },
+    "_extern_marker": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "extern"
+        },
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "SYMBOL",
+              "name": "extern_provider"
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        }
+      ]
+    },
+    "extern_provider": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "("
+        },
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "SEQ",
+              "members": [
+                {
+                  "type": "SYMBOL",
+                  "name": "string"
+                },
+                {
+                  "type": "REPEAT",
+                  "content": {
+                    "type": "SEQ",
+                    "members": [
+                      {
+                        "type": "STRING",
+                        "value": ","
+                      },
+                      {
+                        "type": "SYMBOL",
+                        "name": "string"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "type": "CHOICE",
+                  "members": [
+                    {
+                      "type": "STRING",
+                      "value": ","
+                    },
+                    {
+                      "type": "BLANK"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        },
+        {
+          "type": "STRING",
+          "value": ")"
+        }
+      ]
     },
     "static_item": {
       "type": "SEQ",
@@ -227,8 +306,8 @@
                 "value": "unsafe"
               },
               {
-                "type": "STRING",
-                "value": "extern"
+                "type": "SYMBOL",
+                "name": "_extern_marker"
               },
               {
                 "type": "STRING",
@@ -349,8 +428,8 @@
                 "value": "unsafe"
               },
               {
-                "type": "STRING",
-                "value": "extern"
+                "type": "SYMBOL",
+                "name": "_extern_marker"
               },
               {
                 "type": "STRING",
@@ -438,8 +517,8 @@
                 "value": "unsafe"
               },
               {
-                "type": "STRING",
-                "value": "extern"
+                "type": "SYMBOL",
+                "name": "_extern_marker"
               },
               {
                 "type": "STRING",

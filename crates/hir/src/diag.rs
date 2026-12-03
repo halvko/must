@@ -11,6 +11,10 @@
 use crate::body::BindingKind;
 use crate::capability::Affine;
 
+/// Every backstop that meets an `extern` item without a provider says the
+/// syntax error's own sentence.
+pub use syntax::EXTERN_NEEDS_PROVIDER;
+
 pub fn unresolved_name(name: &str) -> String {
     format!("unresolved name `{name}`")
 }
@@ -79,6 +83,16 @@ pub fn extern_call_in_const(name: &str) -> String {
     format!(
         "cannot call the `extern` item `{name}` in a const context; \
          there is no host at compile time"
+    )
+}
+
+/// Two `extern` items declaring one foreign function (E6) with different
+/// types: one of them is wrong about the other side, and nothing on this
+/// side can tell which.
+pub fn extern_link_clash(link: &str, other: &str) -> String {
+    format!(
+        "`{link}` is also declared with the type `{other}`: every declaration of \
+         one foreign function must have the same type"
     )
 }
 

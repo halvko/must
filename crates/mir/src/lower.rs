@@ -1628,8 +1628,8 @@ impl LowerCtx<'_> {
             // compile-time body of its own).
             ExprData::Unsafe { body: inner } => self.lower_expr(b, *inner),
             // An `extern` item is exactly a signature, so there is nothing to
-            // lower. The declaring item's name is what a backend imports
-            // under and what the interpreter asks its host for.
+            // lower. Its link is what a backend imports and what the
+            // interpreter asks its host for.
             ExprData::ExternItem => {
                 let sig = match self.ty(expr) {
                     Ty::Fn(f) => f.clone(),
@@ -1640,8 +1640,13 @@ impl LowerCtx<'_> {
                         safety: hir::Safety::Unsafe,
                     }),
                 };
+                // No provider is a syntax error, and the item traps with it.
+                let Some(link) = hir::extern_link(self.db, self.item).clone() else {
+                    return self.trap(b, expr, hir::diag::EXTERN_NEEDS_PROVIDER.to_owned());
+                };
                 Operand::Const(Const::ExternFn(ExternFn {
                     decl: self.loc.clone(),
+                    link,
                     sig,
                 }))
             }

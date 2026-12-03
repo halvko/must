@@ -154,7 +154,7 @@
   ```
   item        := ('static'|'const'|'type'|'trait') pattern (':' type)?
                  '=' rhs (with-group | only-clause)* ';'
-  extern-item := 'extern' 'static' pattern ':' type
+  extern-item := 'unsafe' 'extern' '(' string (',' string)? ')' 'static' pattern ':' type
                  (with-group | only-clause)* ';'
   only-clause := 'only' name-ref ('+' name-ref)*
   ```
@@ -191,15 +191,19 @@
   fn LITERAL: the value's type carries the fact, so that spelling could only sugar an
   annotation.
 - **G22** An `extern` item is a declaration:
-  `unsafe extern static read: unsafe fn(u8.&raw, usize) -> isize;`. A type in
+  `unsafe extern("must") static read: unsafe fn(u8.&raw, usize) -> isize;`. A type in
   annotation position, no `=`, no value, because nothing is being set to anything. TWO
   markers lead the item, one obligation each: `extern` says the name comes from outside,
   `unsafe` VOUCHES that the signature written here is what the host really provides — a
   claim nothing on this side can check, so a human makes it, always, on every `extern` item. Both
-  are required and in that order; `extern static ...` alone is an error with a fix that
-  inserts the vouch, and any other arrangement (`extern unsafe static ...`, `static unsafe
-  extern ...`) is superset-parsed into the same item and an error with a fix that rewrites it
-  as `unsafe extern static ...`. `unsafe` on anything but an `extern static` is refused the
+  are required and in that order; `extern("p") static ...` alone is an error with a fix that
+  inserts the vouch, and any other arrangement (`extern("p") unsafe static ...`, `static unsafe
+  extern("p") ...`) is superset-parsed into the same item and an error with a fix that rewrites
+  it as `unsafe extern("p") static ...`. `extern` takes the item's provider and, optionally, its
+  foreign name as string literals: `extern("wasi:cli/stdin@0.2.0", "get-stdin")`. Both are the
+  other side's spelling, so neither is a Must name; the foreign name defaults to the item's
+  name. The provider is required (no default host), parenthesised so the bare-string slot Rust
+  and C++ readers take for an ABI stays free, and literal (a const path can come later). `unsafe` on anything but an `extern` item is refused the
   same way `extern` on anything but a `static` is. Every other
   refusal restates that the declaration is the whole contract: an initializer, a non-fn type,
   a missing type, a type not written in full (`_` has no body to be inferred from). A written
@@ -273,7 +277,7 @@
   `extern`** — the conservative stopgap G22 shipped with: every `extern` item was declared
   `unsafe fn` regardless of its real call price, because the DECLARATION-side vouch had no
   spelling of its own and granting a safe-to-call `extern` item would have left that
-  obligation with no home at all. The vouch marker (`unsafe extern static ...`) is that home,
+  obligation with no home at all. The vouch marker (`unsafe extern("p") static ...`) is that home,
   so the stopgap is retired: the TYPE alone now decides the call price, and an `extern` item
   declared `fn(...)` is free to call, direct or through a binding — a boundary owes two
   obligations, and each one now has its own spelling, so neither has to borrow the other's.

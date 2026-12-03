@@ -102,6 +102,8 @@ pub(crate) enum Outcome {
     },
     Done(Value),
     Crashed(EvalError),
+    /// The program called `proc_exit` with this status.
+    Exited(u32),
 }
 
 pub(crate) struct StackFrame {
@@ -376,6 +378,11 @@ impl<W: Write + Clone> Debuggee<W> {
             match self.machine.step() {
                 Ok(StepEvent::Progress) => {}
                 Ok(StepEvent::Done(value)) => return Outcome::Done(value),
+                // `proc_exit` ends the run, it does not crash it.
+                Err(EvalError {
+                    kind: EvalErrorKind::Exit(status),
+                    ..
+                }) => return Outcome::Exited(status),
                 Err(err) => return Outcome::Crashed(err),
             }
         }
@@ -585,6 +592,8 @@ impl<W: Write + Clone> Debuggee<W> {
             // Unreachable in an instantiated execution; rendered
             // honestly if it ever escapes.
             EvalErrorKind::Uninstantiated => "error",
+            // Not an error; reached only if a caller renders it anyway.
+            EvalErrorKind::Exit(_) => "exited",
         };
         let mut rendered = format!("{prefix}: {}", err.message);
         if let Some(origin) = &err.origin {

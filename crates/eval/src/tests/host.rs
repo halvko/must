@@ -11,7 +11,7 @@ fn the_host_read_fills_a_byte_buffer_and_answers_the_count() {
     // back as bytes.
     check_run_with_input(
         r#"
-unsafe extern static read: unsafe fn(u8.&raw, usize) -> i64;
+unsafe extern("must") static read: unsafe fn(u8.&raw, usize) -> i64;
 static f = fn() -> i64 {
     match alloc_array::<u8>(8) {
         AllocResult::Ok(p) => {
@@ -36,7 +36,7 @@ static f = fn() -> i64 {
 fn the_host_read_reports_zero_at_end_of_input() {
     check_run(
         r#"
-unsafe extern static read: unsafe fn(u8.&raw, usize) -> i64;
+unsafe extern("must") static read: unsafe fn(u8.&raw, usize) -> i64;
 static f = fn() -> i64 {
     match alloc_array::<u8>(4) {
         AllocResult::Ok(p) => {
@@ -62,12 +62,12 @@ fn an_extern_item_this_host_does_not_provide_is_refused_by_name() {
     // whole difference between a refusal and a crash.
     check_run(
         r#"
-unsafe extern static launch_missiles: unsafe fn(i64) -> i64;
+unsafe extern("must") static launch_missiles: unsafe fn(i64) -> i64;
 static f = fn() -> i64 { unsafe { launch_missiles(1) } };
 "#,
         "f()",
         expect![[r#"
-            error[Runtime]: no host implementation for the `extern` item `launch_missiles` — the interpreter provides `read` and nothing else
+            error[Runtime]: no host implementation for `must.launch_missiles` (the `extern` item `launch_missiles`); the interpreter provides `must.read`, `wasi_snapshot_preview1.fd_read`, `wasi_snapshot_preview1.fd_write`, `wasi_snapshot_preview1.proc_exit`
         "#]],
     );
 }
@@ -76,13 +76,13 @@ static f = fn() -> i64 { unsafe { launch_missiles(1) } };
 fn an_extern_item_without_its_vouch_traps_with_the_declaration_error() {
     check_run(
         r#"
-extern static example: fn() -> ();
+extern("must") static example: fn() -> ();
 static f = fn() -> i64 { print("Hello"); example(); 0 };
 "#,
         "f()",
         expect![[r#"
             output: "Hello"
-            error[Trap]: declaring an `extern` item is a VOUCH: write `unsafe extern static`
+            error[Trap]: declaring an `extern` item is a VOUCH: write `unsafe` before `extern`
         "#]],
     );
 }
@@ -91,12 +91,12 @@ static f = fn() -> i64 { print("Hello"); example(); 0 };
 fn a_misplaced_vouch_traps_with_the_declaration_error() {
     check_run(
         r#"
-extern unsafe static example: fn() -> i64;
+extern("must") unsafe static example: fn() -> i64;
 static f = fn() -> i64 { example() };
 "#,
         "f()",
         expect![[r#"
-            error[Trap]: the markers come first, `unsafe` before `extern`: write `unsafe extern static`
+            error[Trap]: the markers come first, `unsafe` before `extern`: write `unsafe extern("must") static`
         "#]],
     );
 }
@@ -105,7 +105,7 @@ static f = fn() -> i64 { example() };
 fn a_doubled_marker_traps_with_the_declaration_error() {
     check_run(
         r#"
-unsafe unsafe extern static example: fn() -> i64;
+unsafe unsafe extern("must") static example: fn() -> i64;
 static f = fn() -> i64 { example() };
 "#,
         "f()",
@@ -124,7 +124,7 @@ static f = fn() -> i64 { x };
 "#,
         "f()",
         expect![[r#"
-            error[Trap]: only an `extern static` can be `unsafe`: the marker vouches for an `extern` item's declared signature, and nothing else declares one
+            error[Trap]: only an `extern` item can be `unsafe`: the marker vouches for its declared signature, and nothing else declares one
         "#]],
     );
 }
@@ -134,11 +134,12 @@ fn a_safe_typed_extern_item_is_called_with_no_marker_and_still_reaches_the_host(
     // A `fn`-typed extern item is callable without `unsafe` and still reaches the
     // host's name check.
     check_run(
-        "unsafe extern static now: fn() -> i64;\n\
-         static f = fn() -> i64 { now() };",
+        r#"
+unsafe extern("must") static now: fn() -> i64;
+static f = fn() -> i64 { now() };"#,
         "f()",
         expect![[r#"
-            error[Runtime]: no host implementation for the `extern` item `now` — the interpreter provides `read` and nothing else
+            error[Runtime]: no host implementation for `must.now` (the `extern` item `now`); the interpreter provides `must.read`, `wasi_snapshot_preview1.fd_read`, `wasi_snapshot_preview1.fd_write`, `wasi_snapshot_preview1.proc_exit`
         "#]],
     );
 }
@@ -149,7 +150,7 @@ fn the_host_read_refuses_a_buffer_shorter_than_the_request() {
     // trapped would have eaten bytes nobody can get back.
     check_run_with_input(
         r#"
-unsafe extern static read: unsafe fn(u8.&raw, usize) -> i64;
+unsafe extern("must") static read: unsafe fn(u8.&raw, usize) -> i64;
 static f = fn() -> i64 {
     match alloc_array::<u8>(2) {
         AllocResult::Ok(p) => unsafe { read(p, 8) },
@@ -173,7 +174,7 @@ fn a_zero_length_host_read_touches_nothing() {
     // the answer is none. `0` here is NOT end of input.
     check_run_with_input(
         r#"
-unsafe extern static read: unsafe fn(u8.&raw, usize) -> i64;
+unsafe extern("must") static read: unsafe fn(u8.&raw, usize) -> i64;
 static f = fn() -> i64 { unsafe { read(dangling::<u8>(), 0) } };
 "#,
         "f()",
@@ -192,7 +193,7 @@ fn the_host_read_invalidates_a_safe_borrow_of_the_bytes_it_writes() {
     // would be after `p.*[3] = v`.
     check_run_with_input(
         r#"
-unsafe extern static read: unsafe fn(u8.&raw, usize) -> i64;
+unsafe extern("must") static read: unsafe fn(u8.&raw, usize) -> i64;
 static f = fn() -> u8 {
     let mut a: [u8; 4] = [1, 2, 3, 4];
     let p = a[0].&raw;
@@ -216,7 +217,7 @@ fn the_host_read_is_fine_with_no_live_borrow_of_the_buffer() {
     // The twin: the same write, with nothing borrowing the range.
     check_run_with_input(
         r#"
-unsafe extern static read: unsafe fn(u8.&raw, usize) -> i64;
+unsafe extern("must") static read: unsafe fn(u8.&raw, usize) -> i64;
 static f = fn() -> u8 {
     let mut a: [u8; 4] = [1, 2, 3, 4];
     let p = a[0].&raw;
@@ -242,7 +243,7 @@ fn the_host_read_judges_aliasing_before_consuming_input() {
     // work.
     check_run_with_input(
         r#"
-unsafe extern static read: unsafe fn(u8.&raw, usize) -> i64;
+unsafe extern("must") static read: unsafe fn(u8.&raw, usize) -> i64;
 static f = fn () -> u8 {
     let mut a: [u8; 4] = [1, 2, 3, 4];
     let m = a[0].&mut;
@@ -274,13 +275,14 @@ static f = fn () -> u8 {
 fn an_extern_item_declared_with_the_wrong_signature_is_refused() {
     let program = |buf: &str, arg: &str, len: &str, ret: &str| {
         format!(
-            "unsafe extern static read: unsafe fn({buf}, usize) -> {ret};\n\
-             static f = fn() -> {ret} {{\n\
-                 match alloc_array::<u8>(8) {{\n\
-                     ::Ok(p) => {{ unsafe {{ p.* = 0; }}; unsafe {{ read({arg}, {len}) }} }}\n\
-                     ::Err => panic(\"oom\"),\n\
-                 }}\n\
-             }};"
+            r#"
+unsafe extern("must") static read: unsafe fn({buf}, usize) -> {ret};
+static f = fn() -> {ret} {{
+    match alloc_array::<u8>(8) {{
+        ::Ok(p) => {{ unsafe {{ p.* = 0; }}; unsafe {{ read({arg}, {len}) }} }}
+        ::Err => panic("oom"),
+    }}
+}};"#
         )
     };
     // A pointer to the wrong element type — the case that used to write
@@ -289,7 +291,7 @@ fn an_extern_item_declared_with_the_wrong_signature_is_refused() {
         &program("bool.&raw", "dangling::<bool>()", "8", "isize"),
         "f()",
         expect![[r#"
-            error[Runtime]: the `extern` item `read` was declared with a signature this host does not provide; it provides `unsafe fn(buf: u8.&raw, len: usize) -> isize`
+            error[Runtime]: the `extern` item `read` was declared with a signature this host does not provide for `must.read`; it provides `unsafe fn(u8.&raw, usize) -> isize`
         "#]],
     );
     // Not a pointer at all. These used to blame the compiler ("internal
@@ -298,14 +300,14 @@ fn an_extern_item_declared_with_the_wrong_signature_is_refused() {
         &program("i64", "1", "8", "isize"),
         "f()",
         expect![[r#"
-            error[Runtime]: the `extern` item `read` was declared with a signature this host does not provide; it provides `unsafe fn(buf: u8.&raw, len: usize) -> isize`
+            error[Runtime]: the `extern` item `read` was declared with a signature this host does not provide for `must.read`; it provides `unsafe fn(u8.&raw, usize) -> isize`
         "#]],
     );
     check_run(
         &program("str", "\"x\"", "8", "isize"),
         "f()",
         expect![[r#"
-            error[Runtime]: the `extern` item `read` was declared with a signature this host does not provide; it provides `unsafe fn(buf: u8.&raw, len: usize) -> isize`
+            error[Runtime]: the `extern` item `read` was declared with a signature this host does not provide for `must.read`; it provides `unsafe fn(u8.&raw, usize) -> isize`
         "#]],
     );
     // A zero-length request touches no buffer, and is judged all the same:
@@ -314,7 +316,7 @@ fn an_extern_item_declared_with_the_wrong_signature_is_refused() {
         &program("i64", "1", "0", "isize"),
         "f()",
         expect![[r#"
-            error[Runtime]: the `extern` item `read` was declared with a signature this host does not provide; it provides `unsafe fn(buf: u8.&raw, len: usize) -> isize`
+            error[Runtime]: the `extern` item `read` was declared with a signature this host does not provide for `must.read`; it provides `unsafe fn(u8.&raw, usize) -> isize`
         "#]],
     );
     // A return type that is not a signed machine word.
@@ -322,13 +324,13 @@ fn an_extern_item_declared_with_the_wrong_signature_is_refused() {
         &program("u8.&raw", "p", "8", "bool"),
         "f()",
         expect![[r#"
-            error[Runtime]: the `extern` item `read` was declared with a signature this host does not provide; it provides `unsafe fn(buf: u8.&raw, len: usize) -> isize`
+            error[Runtime]: the `extern` item `read` was declared with a signature this host does not provide for `must.read`; it provides `unsafe fn(u8.&raw, usize) -> isize`
         "#]],
     );
     // Declaring `read` as a safe `fn` is a signature error.
     check_run(
         r#"
-unsafe extern static read: fn(u8.&raw, usize) -> isize;
+unsafe extern("must") static read: fn(u8.&raw, usize) -> isize;
 static f = fn() -> isize {
     match alloc_array::<u8>(8) {
         ::Ok(p) => read(p, 8),
@@ -338,7 +340,7 @@ static f = fn() -> isize {
 "#,
         "f()",
         expect![[r#"
-            error[Runtime]: the `extern` item `read` was declared with a signature this host does not provide; it provides `unsafe fn(buf: u8.&raw, len: usize) -> isize`
+            error[Runtime]: the `extern` item `read` was declared with a signature this host does not provide for `must.read`; it provides `unsafe fn(u8.&raw, usize) -> isize`
         "#]],
     );
 }
@@ -353,7 +355,7 @@ fn the_host_read_answers_in_whichever_signed_word_the_declaration_asked_for() {
         check_run_with_input(
             &format!(
                 r#"
-unsafe extern static read: unsafe fn(u8.&raw, usize) -> {spelling};
+unsafe extern("must") static read: unsafe fn(u8.&raw, usize) -> {spelling};
 static f = fn() -> {spelling} {{
     match alloc_array::<u8>(8) {{
         ::Ok(p) => unsafe {{ read(p, 8) }},
@@ -380,7 +382,7 @@ fn calling_an_extern_item_through_a_binding_traps_with_the_squiggle_text() {
     // operation and `g`'s type is what still knows a marker is owed.
     check_run_with_input(
         r#"
-unsafe extern static read: unsafe fn(u8.&raw, usize) -> isize;
+unsafe extern("must") static read: unsafe fn(u8.&raw, usize) -> isize;
 static f = fn() -> isize {
     let g = read;
     match alloc_array::<u8>(8) { ::Ok(p) => g(p, 8), ::Err => 0 }
@@ -396,7 +398,7 @@ static f = fn() -> isize {
     // removed, and the binding itself never needed a marker.
     check_run_with_input(
         r#"
-unsafe extern static read: unsafe fn(u8.&raw, usize) -> isize;
+unsafe extern("must") static read: unsafe fn(u8.&raw, usize) -> isize;
 static f = fn() -> isize {
     let g = read;
     match alloc_array::<u8>(8) { ::Ok(p) => unsafe { g(p, 8) }, ::Err => 0 }
@@ -414,12 +416,12 @@ static f = fn() -> isize {
 fn an_extern_static_with_an_initializer_traps_with_the_declaration_error() {
     check_run(
         r#"
-unsafe extern static bad: unsafe fn(i64) -> i64 = fn(n: i64) -> i64 { n + 1 };
+unsafe extern("must") static bad: unsafe fn(i64) -> i64 = fn(n: i64) -> i64 { n + 1 };
 static f = fn() -> i64 { unsafe { bad(1) } };
 "#,
         "f()",
         expect![[r#"
-            error[Trap]: an `extern static` has no initializer: the declaration is the whole contract, and an `extern` item sets nothing to anything
+            error[Trap]: an `extern` item has no initializer: the declaration is the whole contract, and an `extern` item sets nothing to anything
         "#]],
     );
 }
@@ -433,12 +435,246 @@ fn extern_data_is_refused_where_it_is_mentioned() {
     // arithmetic that then blames the compiler for a program's mistake.
     check_run(
         r#"
-unsafe extern static x: usize;
+unsafe extern("must") static x: usize;
 static f = fn() -> usize { x + 1 };
 "#,
         "f()",
         expect![[r#"
             error[Trap]: cannot use `x`: its type annotation has errors
+        "#]],
+    );
+}
+
+// ---- the host registry: `(provider, foreign name)` pairs ----------------
+
+#[test]
+fn a_foreign_name_picks_the_host_function_whatever_the_item_is_called() {
+    // The link is the identity (E6), not the item's own name.
+    check_run_with_input(
+        r#"
+unsafe extern("must", "read") static host_read: unsafe fn(u8.&raw, usize) -> i64;
+static f = fn() -> i64 {
+    match alloc_array::<u8>(8) {
+        AllocResult::Ok(p) => {
+            let n = unsafe { host_read(p, 8) };
+            unsafe { dealloc_array(p, 8); };
+            n
+        }
+        AllocResult::Err => 0,
+    }
+};
+"#,
+        "f()",
+        "hey",
+        expect![[r#"
+            => 3
+        "#]],
+    );
+}
+
+#[test]
+fn the_same_name_from_another_provider_is_another_function() {
+    check_run(
+        r#"
+unsafe extern("c") static read: unsafe fn(u8.&raw, usize) -> i64;
+static f = fn() -> i64 {
+    match alloc_array::<u8>(8) {
+        AllocResult::Ok(p) => unsafe { read(p, 8) },
+        AllocResult::Err => 0,
+    }
+};
+"#,
+        "f()",
+        expect![[r#"
+            error[Runtime]: no host implementation for `c.read` (the `extern` item `read`); the interpreter provides `must.read`, `wasi_snapshot_preview1.fd_read`, `wasi_snapshot_preview1.fd_write`, `wasi_snapshot_preview1.proc_exit`
+        "#]],
+    );
+}
+
+/// WASI's iovec, and the three calls a WASI platform module needs first.
+const WASI_DECLS: &str = r#"
+type Iovec = struct { buf: u8.&raw, buf_len: u32 };
+unsafe extern("wasi_snapshot_preview1") static fd_read:
+    unsafe fn(u32, Iovec.&raw, u32, u32.&raw) -> u16;
+unsafe extern("wasi_snapshot_preview1") static fd_write:
+    unsafe fn(u32, Iovec.&raw, u32, u32.&raw) -> u16;
+unsafe extern("wasi_snapshot_preview1") static proc_exit: fn(u32) -> !;
+static alloc = fn::<T>(n: usize) -> T.&raw {
+    match alloc_array::<T>(n) { ::Ok(p) => p, ::Err => panic("oom") }
+};
+"#;
+
+#[test]
+fn wasi_fd_write_writes_each_buffer_to_standard_output() {
+    check_run(
+        &format!(
+            "{WASI_DECLS}{}",
+            r#"
+static f = fn() -> u32 {
+    let text = alloc::<u8>(3);
+    let iov = alloc::<Iovec>(2);
+    let count = alloc::<u32>(1);
+    unsafe {
+        text.* = 104;
+        offset(text, 1).* = 105;
+        offset(text, 2).* = 10;
+        iov.* = Iovec(struct { buf = text, buf_len = 2 });
+        offset(iov, 1).* = Iovec(struct { buf = offset(text, 2), buf_len = 1 });
+    };
+    let errno = unsafe { fd_write(1, iov, 2, count) };
+    let written = unsafe { count.* };
+    unsafe { dealloc_array(text, 3); dealloc_array(iov, 2); dealloc_array(count, 1); };
+    if errno == 0 { written } else { 1000 }
+};
+"#
+        ),
+        "f()",
+        expect![[r#"
+            output: "hi\n"
+            => 3
+        "#]],
+    );
+}
+
+#[test]
+fn wasi_fd_read_fills_buffers_in_turn_and_stores_the_total() {
+    check_run_with_input(
+        &format!(
+            "{WASI_DECLS}{}",
+            r#"
+static f = fn() -> u32 {
+    let buf = alloc::<u8>(4);
+    let iov = alloc::<Iovec>(2);
+    let count = alloc::<u32>(1);
+    unsafe {
+        iov.* = Iovec(struct { buf = buf, buf_len = 2 });
+        offset(iov, 1).* = Iovec(struct { buf = offset(buf, 2), buf_len = 2 });
+    };
+    let errno = unsafe { fd_read(0, iov, 2, count) };
+    let total = unsafe { count.* };
+    let third = unsafe { offset(buf, 2).* };
+    unsafe { dealloc_array(buf, 4); dealloc_array(iov, 2); dealloc_array(count, 1); };
+    if errno != 0 { 1000 } else if third != 99 { 2000 } else { total }
+};
+"#
+        ),
+        "f()",
+        "abc",
+        expect![[r#"
+            => 3
+        "#]],
+    );
+}
+
+#[test]
+fn wasi_fd_read_answers_badf_for_a_descriptor_it_does_not_have() {
+    check_run(
+        &format!(
+            "{WASI_DECLS}{}",
+            r#"
+static f = fn() -> u16 {
+    let iov = alloc::<Iovec>(1);
+    let count = alloc::<u32>(1);
+    let errno = unsafe { fd_read(7, iov, 0, count) };
+    unsafe { dealloc_array(iov, 1); dealloc_array(count, 1); };
+    errno
+};
+"#
+        ),
+        "f()",
+        expect![[r#"
+            => 8
+        "#]],
+    );
+}
+
+#[test]
+fn wasi_proc_exit_ends_the_run_with_its_status() {
+    check_run(
+        &format!(
+            "{WASI_DECLS}{}",
+            r#"
+static f = fn() -> () {
+    print("before");
+    proc_exit(3);
+    print("after");
+};
+"#
+        ),
+        "f()",
+        expect![[r#"
+            output: "before"
+            error[Exit(3)]: the program exited with status 3
+        "#]],
+    );
+}
+
+#[test]
+fn a_wasi_call_declared_with_the_wrong_iovec_is_refused() {
+    check_run(
+        r#"
+type Iovec = struct { buf: u8.&raw, buf_len: u32, extra: u32 };
+unsafe extern("wasi_snapshot_preview1") static fd_write:
+    unsafe fn(u32, Iovec.&raw, u32, u32.&raw) -> u16;
+static alloc = fn::<T>(n: usize) -> T.&raw {
+    match alloc_array::<T>(n) { ::Ok(p) => p, ::Err => panic("oom") }
+};
+static f = fn() -> u16 {
+    let iov = alloc::<Iovec>(1);
+    let count = alloc::<u32>(1);
+    unsafe { fd_write(1, iov, 0, count) }
+};
+"#,
+        "f()",
+        expect![[r#"
+            error[Runtime]: the `extern` item `fd_write` was declared with a signature this host does not provide for `wasi_snapshot_preview1.fd_write`; it provides `unsafe fn(u32, Ciovec.&raw, u32, u32.&raw) -> u16` where `Ciovec` is `struct { buf: u8.&raw, buf_len: u32 }`
+        "#]],
+    );
+}
+
+#[test]
+fn wasi_fd_write_takes_standard_error_and_refuses_other_descriptors() {
+    // fd 2 goes to the process's standard error, never into the program's
+    // output; any other descriptor is one the host does not have.
+    check_run(
+        &format!(
+            "{WASI_DECLS}{}",
+            r#"
+static f = fn() -> u32 {
+    let text = alloc::<u8>(1);
+    let iov = alloc::<Iovec>(1);
+    let count = alloc::<u32>(1);
+    unsafe {
+        text.* = 10;
+        iov.* = Iovec(struct { buf = text, buf_len = 1 });
+    };
+    let to_stderr = unsafe { fd_write(2, iov, 1, count) };
+    let wrote = unsafe { count.* };
+    let to_nowhere = unsafe { fd_write(7, iov, 1, count) };
+    unsafe { dealloc_array(text, 1); dealloc_array(iov, 1); dealloc_array(count, 1); };
+    if to_stderr != 0 { 1000 } else if to_nowhere == 8 { wrote * 100 + 8 } else { 2000 }
+};
+"#
+        ),
+        "f()",
+        expect![[r#"
+            => 108
+        "#]],
+    );
+}
+
+#[test]
+fn a_wasi_descriptor_must_be_a_32_bit_slot() {
+    // WASI's descriptor is an `i32` on the wire: a 64-bit Must type for it
+    // is a signature this host does not provide.
+    check_run(
+        r#"
+unsafe extern("wasi_snapshot_preview1") static proc_exit: fn(u64) -> !;
+static f = fn() -> () { proc_exit(3) };
+"#,
+        "f()",
+        expect![[r#"
+            error[Runtime]: the `extern` item `proc_exit` was declared with a signature this host does not provide for `wasi_snapshot_preview1.proc_exit`; it provides `fn(u32) -> !`
         "#]],
     );
 }

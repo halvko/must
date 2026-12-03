@@ -574,7 +574,10 @@ fn const_eval_message(err: &eval::EvalError) -> Option<String> {
         eval::EvalErrorKind::Panic => {
             format!("constant evaluation panicked: {}", err.message)
         }
-        eval::EvalErrorKind::Runtime | eval::EvalErrorKind::NotConst => {
+        // `Exit` is unreachable here: no host runs at compile time.
+        eval::EvalErrorKind::Runtime
+        | eval::EvalErrorKind::NotConst
+        | eval::EvalErrorKind::Exit(_) => {
             format!("constant evaluation failed: {}", err.message)
         }
         // UB has no squiggle of its own to re-fire (unlike a trap) — in

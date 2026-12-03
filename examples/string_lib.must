@@ -139,7 +139,7 @@ static to_owned = fn::<@a>(s: str.&::<@a>) -> String {
 // `Reader` is `only move` here too, same as it is there, and `drop`
 // takes it apart the same way: the two copies agree.
 
-unsafe extern static read: unsafe fn(u8.&raw, usize) -> isize;
+unsafe extern("must") static read: unsafe fn(u8.&raw, usize) -> isize;
 
 type Fill = enum {
     More(u8.&raw),

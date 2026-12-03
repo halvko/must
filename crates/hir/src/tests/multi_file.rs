@@ -610,7 +610,7 @@ static x = fn(f, ptr: u8.&raw, n: usize) -> () { let r: isize = f(ptr, n); };
 static y = fn(ptr: u8.&raw, n: usize) { p(ptr, n); read };
 static p = fn(ptr: u8.&raw, n: usize) -> () { x(y(ptr, n), ptr, n); };"#,
         expect![[r#"
-            314..323: type mismatch: expected `fn(u8.&raw, usize) -> isize`, found `unsafe fn(u8.&raw, usize) -> isize`
+            322..331: type mismatch: expected `fn(u8.&raw, usize) -> isize`, found `unsafe fn(u8.&raw, usize) -> isize`
         "#]],
     );
 }

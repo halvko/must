@@ -1135,8 +1135,11 @@ fn run_command(
     );
     message.push_str(&String::from_utf8_lossy(&output));
     match result {
-        Ok(Some(value)) => message.push_str(&format!("=> {value}")),
-        Ok(None) => message.push('✓'),
+        Ok(crate::runner::Ended::Value(value)) => message.push_str(&format!("=> {value}")),
+        Ok(crate::runner::Ended::Unit) => message.push('✓'),
+        Ok(crate::runner::Ended::Exit(status)) => {
+            message.push_str(&format!("exited with status {status}"))
+        }
         Err(rendered) => {
             message.push_str(&rendered);
             return Err(truncate(message));

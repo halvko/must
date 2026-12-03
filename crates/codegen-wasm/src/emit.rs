@@ -127,7 +127,7 @@ pub struct Emitter<'a, 'db> {
     /// under — the declaring `static`'s own name. Declared before any
     /// defined function (imports own the low index space), so this map is
     /// complete before the first body is written.
-    pub extern_imports: &'a FxHashMap<String, u32>,
+    pub extern_imports: &'a FxHashMap<hir::ExternLink, u32>,
 }
 
 /// Per-function emission state.
@@ -1824,11 +1824,12 @@ impl<'a, 'db> Emitter<'a, 'db> {
                     // lives in.
                     Some(CallTarget::Extern {
                         name,
+                        link,
                         params,
                         results,
                         ..
                     }) => {
-                        let Some(&index) = self.extern_imports.get(&name) else {
+                        let Some(&index) = self.extern_imports.get(&link) else {
                             return Err(Refusal::new(
                                 format!("the `extern` item `{name}` (it was never declared)"),
                                 &ctx.loc,

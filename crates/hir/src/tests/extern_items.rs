@@ -16,14 +16,14 @@ fn an_extern_items_declared_type_carries_its_price() {
     // read where a reader can see it: at a mention.
     check_infer(
         r#"
-unsafe extern static read: unsafe fn(u8.&raw, usize) -> i64;
+unsafe extern("must") static read: unsafe fn(u8.&raw, usize) -> i64;
 static held = fn() -> () { let f = read; };
 "#,
         expect![[r#"
-            76..104 'fn() -> () { let ...': fn()
-            87..104 '{ let f = read; }': ()
-            93..94 'f': unsafe fn(u8.&raw, usize) -> i64
-            97..101 'read': unsafe fn(u8.&raw, usize) -> i64
+            84..112 'fn() -> () { let ...': fn()
+            95..112 '{ let f = read; }': ()
+            101..102 'f': unsafe fn(u8.&raw, usize) -> i64
+            105..109 'read': unsafe fn(u8.&raw, usize) -> i64
         "#]],
     );
 }
@@ -35,13 +35,14 @@ fn an_extern_items_unwritten_return_type_is_unit() {
     // missing return can mean here is "nothing comes back". (Every other fn
     // type's elided return is still inference's business.)
     check_infer(
-        "unsafe extern static tick: unsafe fn(i64);\n\
-         static held = fn() -> () { let f = tick; };",
+        r#"
+unsafe extern("must") static tick: unsafe fn(i64);
+static held = fn() -> () { let f = tick; };"#,
         expect![[r#"
-            57..85 'fn() -> () { let ...': fn()
-            68..85 '{ let f = tick; }': ()
-            74..75 'f': unsafe fn(i64)
-            78..82 'tick': unsafe fn(i64)
+            66..94 'fn() -> () { let ...': fn()
+            77..94 '{ let f = tick; }': ()
+            83..84 'f': unsafe fn(i64)
+            87..91 'tick': unsafe fn(i64)
         "#]],
     );
 }
@@ -50,11 +51,11 @@ fn an_extern_items_unwritten_return_type_is_unit() {
 fn calling_an_extern_item_outside_unsafe_is_rejected() {
     check_diagnostics(
         r#"
-unsafe extern static read: unsafe fn(u8.&raw, usize) -> i64;
+unsafe extern("must") static read: unsafe fn(u8.&raw, usize) -> i64;
 static f = fn(p: u8.&raw) -> i64 { read(p, 1) };
 "#,
         expect![[r#"
-            97..107: calling the `extern` item `read` requires an `unsafe { ... }` block; nothing on this side of the boundary can check what it does
+            105..115: calling the `extern` item `read` requires an `unsafe { ... }` block; nothing on this side of the boundary can check what it does
         "#]],
     );
 }
@@ -67,14 +68,14 @@ fn calling_an_extern_item_in_a_const_context_is_rejected() {
     // the missing host. Even an extern item with a safe type has none.
     check_diagnostics(
         r#"
-unsafe extern static read: unsafe fn(u8.&raw, usize) -> i64;
-unsafe extern static now: fn() -> i64;
+unsafe extern("must") static read: unsafe fn(u8.&raw, usize) -> i64;
+unsafe extern("must") static now: fn() -> i64;
 static f = const fn(p: u8.&raw) -> i64 { unsafe { read(p, 1) } };
 static g = const fn() -> i64 { now() };
 "#,
         expect![[r#"
-            151..155: cannot call the `extern` item `read` in a const context; there is no host at compile time (this `const fn` is always a const context at 112..117)
-            198..201: cannot call the `extern` item `now` in a const context; there is no host at compile time (this `const fn` is always a const context at 178..183)
+            167..171: cannot call the `extern` item `read` in a const context; there is no host at compile time (this `const fn` is always a const context at 128..133)
+            214..217: cannot call the `extern` item `now` in a const context; there is no host at compile time (this `const fn` is always a const context at 194..199)
         "#]],
     );
 }
@@ -89,14 +90,14 @@ fn taking_an_extern_item_as_a_value_is_free_and_its_call_is_gated() {
     // an `extern` item are now ordinary things to do.
     check_diagnostics(
         r#"
-unsafe extern static read: unsafe fn(u8.&raw, usize) -> isize;
+unsafe extern("must") static read: unsafe fn(u8.&raw, usize) -> isize;
 static bound = fn() -> () { let f = read; };
 static loose = fn(p: u8.&raw) -> isize { let f = read; f(p, 1) };
 static vouched = fn(p: u8.&raw) -> isize { let f = read; unsafe { f(p, 1) } };
 static called = fn(p: u8.&raw) -> isize { unsafe { read(p, 1) } };
 "#,
         expect![[r#"
-            164..171: calling a value of `unsafe fn` type requires an `unsafe { ... }` block
+            172..179: calling a value of `unsafe fn` type requires an `unsafe { ... }` block
         "#]],
     );
 }
@@ -109,7 +110,7 @@ fn one_signature_two_spellings_is_one_type() {
     // otherwise a signature would depend on whether someone wrote `buf`.
     check_diagnostics(
         r#"
-unsafe extern static read: unsafe fn(u8.&raw, usize) -> isize;
+unsafe extern("must") static read: unsafe fn(u8.&raw, usize) -> isize;
 static held: unsafe fn(u8.&raw, usize) -> isize = read;
 "#,
         expect![[""]],
@@ -126,12 +127,13 @@ fn an_extern_static_with_an_initializer_is_an_ordinary_item() {
     // ORDINARY message (advice that can be taken — mark it `const fn`)
     // rather than the `extern` one (advice that cannot).
     check_diagnostics(
-        "unsafe extern static bad: unsafe fn(i64) -> i64 = fn(n: i64) -> i64 { n };\n\
-         static f = fn() -> i64 { unsafe { bad(1) } };\n\
-         static g = const fn() -> i64 { unsafe { bad(1) } };",
+        r#"
+unsafe extern("must") static bad: unsafe fn(i64) -> i64 = fn(n: i64) -> i64 { n };
+static f = fn() -> i64 { unsafe { bad(1) } };
+static g = const fn() -> i64 { unsafe { bad(1) } };"#,
         expect![[r#"
-            48..73: an `extern static` has no initializer: the declaration is the whole contract, and an `extern` item sets nothing to anything
-            161..164: cannot call `bad` in a const context; marking it `const fn` would allow this (`bad` is defined here at 21..24) (this `const fn` is always a const context at 132..137)
+            57..82: an `extern` item has no initializer: the declaration is the whole contract, and an `extern` item sets nothing to anything
+            170..173: cannot call `bad` in a const context; marking it `const fn` would allow this (`bad` is defined here at 30..33) (this `const fn` is always a const context at 141..146)
         "#]],
     );
 }
@@ -144,10 +146,11 @@ fn an_extern_items_contract_admits_no_holes() {
     // error here — otherwise the mention would read a free variable and the
     // use site would be told to annotate a definition that already is.
     check_diagnostics(
-        "unsafe extern static f: unsafe fn(_) -> i64;\n\
-         static g = fn() -> i64 { unsafe { f(1) } };",
+        r#"
+unsafe extern("must") static f: unsafe fn(_) -> i64;
+static g = fn() -> i64 { unsafe { f(1) } };"#,
         expect![[r#"
-            34..35: an `extern` item's type must be written in full: the declaration is the whole contract, and there is no body for `_` to be inferred from
+            43..44: an `extern` item's type must be written in full: the declaration is the whole contract, and there is no body for `_` to be inferred from
         "#]],
     );
 }
@@ -162,14 +165,15 @@ fn extern_data_publishes_no_type_at_all() {
     // backend a value it cannot produce — one diagnostic on the file, and a
     // program that runs to an internal error.
     check_infer(
-        "unsafe extern static x: usize;\n\
-         static g = fn() -> usize { let y = x; y };",
+        r#"
+unsafe extern("must") static x: usize;
+static g = fn() -> usize { let y = x; y };"#,
         expect![[r#"
-            42..72 'fn() -> usize { l...': fn() -> usize
-            56..72 '{ let y = x; y }': {error}
-            62..63 'y': {error}
-            66..67 'x': {error}
-            69..70 'y': {error}
+            51..81 'fn() -> usize { l...': fn() -> usize
+            65..81 '{ let y = x; y }': {error}
+            71..72 'y': {error}
+            75..76 'x': {error}
+            78..79 'y': {error}
         "#]],
     );
 }
@@ -180,10 +184,11 @@ fn a_use_of_extern_data_is_told_the_truth() {
     // what is wrong with the name it is using. "Add a type annotation" would
     // be advice that cannot be taken on an item that IS an annotation.
     check_diagnostics(
-        "unsafe extern static x: usize;\n\
-         static g = fn() -> usize { x };",
+        r#"
+unsafe extern("must") static x: usize;
+static g = fn() -> usize { x };"#,
         expect![[r#"
-            24..29: `extern` data is not supported yet — an `extern` item must have a function type
+            33..38: `extern` data is not supported yet — an `extern` item must have a function type
         "#]],
     );
 }
@@ -192,9 +197,50 @@ fn a_use_of_extern_data_is_told_the_truth() {
 fn a_safe_typed_extern_item_is_called_with_no_marker_at_all() {
     // A `fn`-typed extern item needs no `unsafe` at the call, direct or bound.
     check_diagnostics(
-        "unsafe extern static now: fn() -> i64;\n\
-         static direct = fn() -> i64 { now() };\n\
-         static bound = fn() -> i64 { let f = now; f() };",
+        r#"
+unsafe extern("must") static now: fn() -> i64;
+static direct = fn() -> i64 { now() };
+static bound = fn() -> i64 { let f = now; f() };"#,
         expect![[""]],
+    );
+}
+
+// ---- the link: `(provider, foreign name)` -------------------------------
+
+#[test]
+fn two_declarations_of_one_foreign_function_must_agree_on_its_type() {
+    // One of them is wrong about the other side, and nothing here can tell
+    // which, so both carry the error (E6).
+    check_diagnostics(
+        r#"
+unsafe extern("must") static read: unsafe fn(u8.&raw, usize) -> isize;
+unsafe extern("must", "read") static read_i64: unsafe fn(u8.&raw, usize) -> i64;
+"#,
+        expect![[r#"
+            30..34: `must.read` is also declared with the type `unsafe fn(u8.&raw, usize) -> i64`: every declaration of one foreign function must have the same type (also declared here at 109..117)
+            109..117: `must.read` is also declared with the type `unsafe fn(u8.&raw, usize) -> isize`: every declaration of one foreign function must have the same type (also declared here at 30..34)
+        "#]],
+    );
+}
+
+#[test]
+fn equal_declarations_of_one_foreign_function_are_fine() {
+    check_diagnostics(
+        r#"
+unsafe extern("must") static read: unsafe fn(u8.&raw, usize) -> isize;
+unsafe extern("must", "read") static also_read: unsafe fn(u8.&raw, usize) -> isize;
+"#,
+        expect![""],
+    );
+}
+
+#[test]
+fn one_name_from_two_providers_is_two_foreign_functions() {
+    check_diagnostics(
+        r#"
+unsafe extern("must") static read: unsafe fn(u8.&raw, usize) -> isize;
+unsafe extern("c", "read") static c_read: unsafe fn(i32, u8.&raw, usize) -> isize;
+"#,
+        expect![""],
     );
 }
