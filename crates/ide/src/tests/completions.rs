@@ -1088,9 +1088,9 @@ static main = fn (p: Point, n: usize) {
         5,
         expect_test::expect![[r#"
             p Variable (Point)
+            Point Struct (struct { x: usize })
             panic Function (fn(str) -> !)
             n Variable (usize)
-            Point Struct (struct { x: usize })
             main Function (fn(Point, usize))
         "#]],
     );
