@@ -264,6 +264,25 @@
   `type P = struct::<T> { v: P::<W::<T>> }` is another `P`, so a `P` holds no `T` and no
   argument makes one linear. Nothing here needs a depth limit or a termination guess, and
   nothing inhabited is refused for want of one.
+- **T25** A fixed layout is a type kind, opted into per declaration (G32): an `extern(ordered)`
+  type's bytes are a contract with foreign code, every other type's layout stays the
+  backend's own (halvko/must#16). The one rule, `ordered`, is declaration order, natural
+  alignment, size rounded up to the alignment, on the build target: the same declaration has
+  different bytes per target, and a target whose C compiler lays it out otherwise is
+  unsupported. A field is an integer, `bool` (one byte, 0 or 1), a raw pointer, an
+  `extern(ordered)` type or an array of these; a type parameter only behind a raw pointer, or
+  as an array length. A struct that holds itself by value has no size and is refused. An
+  `extern(ordered)` enum is fieldless, its tag type written, variants numbered from 0; a
+  foreign write of any other value is UB, and an `extern` item returning one vouches for it.
+  `size_of::<T>()`, `align_of::<T>()` and `offset_of::<T, "field">()` measure only
+  `extern(ordered)` types. They are forms the checker answers, not values, and measure only
+  where called: the field is a string literal, every array length in `T` is known (a type
+  parameter sits behind a raw pointer and changes no byte), and the answer is a constant of
+  the build target. Padding is poison and belongs to the value: a write of the whole value
+  may clobber it, so no enclosing type keeps anything there. By value an `extern` signature
+  carries integers, `bool`, pointers and `extern(ordered)` enums; a struct goes by pointer.
+  The build target fixes the width of pointers and `usize`; there are no `c_int` types, since
+  platform modules are per target and write the width they mean.
 
 ## Discarded
 
@@ -318,8 +337,13 @@
   the reasoning that a bound `extern` item cannot be named at the call. The reasoning survives; the
   mechanism priced the wrong event (taking a function runs nothing), named the wrong site, and
   could not reach a function handed to a body that never mentions it. **A distinguished
-  "extern type"** — one type constructor serves `extern` items, unsafe builtins and user code, which
+  `extern` fn type** — one type constructor serves `extern` items, unsafe builtins and user code, which
   makes the call gate a single rule. **T19**
+- **A `repr(C)`-style attribute, or a layout named `c` or `stable`** — layout belongs to the
+  type kind (Zig), not an annotation; we promise the `ordered` rule rather than whatever the C
+  compiler does, and it differs per target. **T25**
+- **Rust's byte-packed layout** — its unaligned fields made a field borrow UB. A bit-exact
+  layout, when one is needed, packs into a backing integer and lends no field. **T25**
 
 ## Re-evaluate when
 

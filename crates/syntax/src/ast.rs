@@ -153,6 +153,11 @@ ast_node!(
     EnumVariant: ENUM_VARIANT
 );
 ast_node!(
+    /// `extern(ordered)` or `extern(ordered, u16)`: the fixed layout heading
+    /// a `type` declaration's `struct` or `enum` literal.
+    ExternLayout: EXTERN_LAYOUT
+);
+ast_node!(
     /// `match scrutinee { arms }`.
     MatchExpr: MATCH_EXPR
 );
@@ -1497,6 +1502,10 @@ impl EnumExpr {
     pub fn variants(&self) -> impl Iterator<Item = EnumVariant> + use<> {
         children(&self.syntax)
     }
+    /// The `extern(ordered, u16)` clause fixing the enum's layout.
+    pub fn extern_layout(&self) -> Option<ExternLayout> {
+        child(&self.syntax)
+    }
     /// The leading `enum` keyword.
     pub fn enum_token(&self) -> Option<SyntaxToken> {
         token(&self.syntax, ENUM_KW)
@@ -1504,6 +1513,20 @@ impl EnumExpr {
     /// The `::<T, const N: usize>` binder list of a generic type
     /// declaration (`type Option = enum::<T> { ... }`), when present.
     pub fn generic_param_list(&self) -> Option<GenericParamList> {
+        child(&self.syntax)
+    }
+}
+
+impl ExternLayout {
+    pub fn extern_token(&self) -> Option<SyntaxToken> {
+        token(&self.syntax, EXTERN_KW)
+    }
+    /// The layout rule's name, `ordered`.
+    pub fn rule_token(&self) -> Option<SyntaxToken> {
+        token(&self.syntax, IDENT)
+    }
+    /// The tag type after the rule, `u16` in `extern(ordered, u16)`.
+    pub fn tag_type(&self) -> Option<Type> {
         child(&self.syntax)
     }
 }
@@ -1773,6 +1796,10 @@ impl RecordTypeField {
 impl RecordExpr {
     pub fn fields(&self) -> impl Iterator<Item = RecordExprField> + use<> {
         children(&self.syntax)
+    }
+    /// The `extern(ordered)` clause fixing the struct's layout.
+    pub fn extern_layout(&self) -> Option<ExternLayout> {
+        child(&self.syntax)
     }
     /// Whether this is a `type` declaration's shape, whose fields declare
     /// types, rather than a construction.

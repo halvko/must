@@ -393,6 +393,11 @@ impl LowerCtx<'_> {
                 InferenceDiagnostic::EmptyArrayNeedsAnnotation { expr } => {
                     push_trap(&mut self.value_traps, *expr, diag.message());
                 }
+                // A layout question with no answer: the mention has no
+                // value to call.
+                InferenceDiagnostic::LayoutQuery { expr, .. } => {
+                    push_trap(&mut self.value_traps, *expr, diag.message());
+                }
                 // A literal with no width (no defining use) or one that
                 // doesn't fit its resolved width: the value cannot be
                 // produced — a value trap right on the literal. A pattern
@@ -969,6 +974,33 @@ impl LowerCtx<'_> {
                 }
             }
             ExprData::Call { callee, args, .. } => {
+                // `size_of::<T>()` and its siblings: a constant of the
+                // build target.
+                if self.is_layout_builtin(*callee) {
+                    let value = self.infer.layout_of_call.get(expr).copied();
+                    // No answer: the mention or its field argument is in
+                    // error, and lowering them traps with that error.
+                    if value.is_none() {
+                        if self.value_traps.contains_key(callee) {
+                            self.lower_expr(b, *callee);
+                        } else {
+                            self.refused_mention_args(b, *callee);
+                        }
+                    }
+                    for &arg in args {
+                        self.lower_expr(b, arg);
+                    }
+                    // A wrong argument count still traps with its error.
+                    if let Some(messages) = self.call_refusal(b, expr) {
+                        return self.trap(b, expr, messages);
+                    }
+                    let Some(value) = value else {
+                        b.terminate(TerminatorKind::Unreachable, expr);
+                        b.current = b.new_block();
+                        return Operand::Const(Const::Int(hir::IntValue::Usize(0)));
+                    };
+                    return Operand::Const(Const::Int(hir::IntValue::Usize(value)));
+                }
                 let shape = call_operands(body, self.infer, expr);
                 // A construction call `Foo(arg)`. Erasure decision: nominal
                 // types exist only in the static type system — a `Foo` *is*
@@ -3534,6 +3566,21 @@ impl LowerCtx<'_> {
                 self.lower_expr(b, value);
             }
         }
+    }
+
+    /// Whether `callee` names `size_of`, `align_of` or `offset_of`, whose
+    /// calls the checker answers.
+    fn is_layout_builtin(&self, callee: ExprId) -> bool {
+        let base = match &self.body.exprs[callee] {
+            ExprData::GenericApp { base, .. } => *base,
+            _ => callee,
+        };
+        matches!(
+            self.resolutions.get(base),
+            Some(Resolution::Builtin(
+                hir::Builtin::SizeOf | hir::Builtin::AlignOf | hir::Builtin::OffsetOf
+            ))
+        )
     }
 
     /// Emit the pending value traps along a place chain whose operation is

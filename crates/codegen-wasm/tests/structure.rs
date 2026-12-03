@@ -413,9 +413,9 @@ static main = fn () -> i64 {
 
 #[test]
 fn an_extern_address_is_judged_by_its_pointee_wherever_it_sits() {
-    // A result and an address inside a by-value struct are refused like a
-    // raw parameter, and so is a record pointee (its slots are name-sorted)
-    // even of 64-bit fields; 64-bit integers and arrays of them cross.
+    // A result is refused like a raw parameter, and so is a record pointee
+    // (its slots are name-sorted) even of 64-bit fields; 64-bit integers and
+    // arrays of them cross. A struct never crosses by value (T25).
     // (Borrows: `layout.rs`'s unit tests.)
     let refused = [
         (
@@ -426,17 +426,6 @@ static main = fn () -> () {
 };
 "#,
             "`u8.&raw`",
-        ),
-        (
-            r#"
-type Buf = struct { at: bool.&raw, len: usize };
-unsafe extern static f: unsafe fn(Buf) -> ();
-static main = fn () -> () {
-    let mut b = false;
-    unsafe { f(Buf(struct { at = b.&raw, len = 1 })); }
-};
-"#,
-            "`bool.&raw`",
         ),
         (
             r#"

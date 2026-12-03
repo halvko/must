@@ -51,6 +51,42 @@ type Only = Opt::Some;
       (identifier))))
 
 ==================
+Fixed layouts
+==================
+
+type Iovec = extern(ordered) struct { buf: u8.&raw, len: usize };
+type Errno = extern(ordered, u16) enum { Success, TooBig };
+
+---
+
+(source_file
+  (type_item
+    (identifier)
+    (extern_layout
+      (identifier))
+    (record_type
+      (record_type_field
+        (identifier)
+        (raw_ptr_type
+          (path_type
+            (identifier))))
+      (record_type_field
+        (identifier)
+        (path_type
+          (identifier)))))
+  (type_item
+    (identifier)
+    (extern_layout
+      (identifier)
+      (path_type
+        (identifier)))
+    (enum_type
+      (enum_variant
+        (identifier))
+      (enum_variant
+        (identifier)))))
+
+==================
 Pointers, borrows and regions
 ==================
 

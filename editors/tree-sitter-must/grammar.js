@@ -137,9 +137,19 @@ module.exports = grammar({
       repeat(choice('unsafe', 'extern', 'type')),
       field('name', $._name),
       '=',
+      optional($.extern_layout),
       field('value', choice($.enum_type, $._type)),
       repeat($._trailing_clause),
       optional(';'),
+    ),
+
+    // `extern(ordered)` or `extern(ordered, u16)`: a fixed layout.
+    extern_layout: $ => seq(
+      'extern',
+      '(',
+      field('rule', $.identifier),
+      optional(seq(',', field('tag', $._type))),
+      ')',
     ),
 
     trait_item: $ => seq(

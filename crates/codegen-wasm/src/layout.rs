@@ -18,8 +18,9 @@
 //! right-sized in `emit.rs` regardless of how wide the slot holding them
 //! is. A `u8` lives zero-extended in an `i64` slot, an `i8`
 //! sign-extended. Nothing can observe the difference: no pointer turns
-//! into an integer, there is no `size_of`, `add`/`offset`/`copy` count
-//! elements rather than bytes, and an `extern` signature may carry an
+//! into an integer, `size_of` answers only an `extern(ordered)` type's
+//! layout (computed in hir, never read off this backend), `add`/`offset`/`copy`
+//! count elements rather than bytes, and an `extern` signature may carry an
 //! address only to 64-bit integers or arrays of them (see
 //! [`foreign_layout_mismatch`]).
 //!
@@ -493,7 +494,7 @@ fn pointer_mismatch_at(db: &dyn Db, ty: &Ty, depth: u32) -> Option<Ty> {
 
 /// Whether `ty`'s slots are byte for byte the layout a foreign callee
 /// expects: 64-bit integers and arrays of them.
-// TODO: halvko/must#304: a record or struct is refused because its fields
+// TODO: halvko/must#307: a record or struct is refused because its fields
 // are name-sorted, not in definition order.
 fn slot_exact(ty: &Ty) -> bool {
     match ty {

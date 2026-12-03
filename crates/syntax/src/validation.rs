@@ -111,6 +111,8 @@ pub(crate) fn validate(root: &SyntaxNode) -> Vec<SyntaxError> {
                 enum_expr.syntax(),
                 &mut errors,
             );
+        } else if let Some(layout) = ast::ExternLayout::cast(node.clone()) {
+            validate_extern_layout(&layout, &mut errors);
         } else if let Some(literal_pat) = ast::LiteralPat::cast(node.clone()) {
             reject_reserved_literal_pat(&literal_pat, &mut errors);
         } else if let Some(record_pat) = ast::RecordPat::cast(node.clone()) {
@@ -2262,4 +2264,76 @@ fn reject_mut_on_field_with_pattern(field: &ast::RecordPatField, errors: &mut Ve
             new_files: Vec::new(),
         }),
     });
+}
+
+/// The layout rules a fixed layout can name.
+pub const LAYOUT_RULES: &[&str] = &["ordered"];
+
+/// `extern(ordered)` on a `struct`, `extern(ordered, Tag)` on an `enum`
+/// whose variants carry no payload.
+fn validate_extern_layout(layout: &ast::ExternLayout, errors: &mut Vec<SyntaxError>) {
+    if let Some(rule) = layout.rule_token()
+        && !LAYOUT_RULES.contains(&rule.text())
+    {
+        errors.push(SyntaxError {
+            message: format!(
+                "`{}` is not a layout rule; the one rule is `ordered`",
+                rule.text()
+            ),
+            range: rule.text_range(),
+            fix: Some(Fix {
+                label: "Write `ordered`".to_owned(),
+                edits: vec![TextEdit {
+                    range: rule.text_range(),
+                    insert: "ordered".to_owned(),
+                }],
+                new_files: Vec::new(),
+            }),
+        });
+    }
+    let Some(owner) = layout.syntax().parent() else {
+        return;
+    };
+    if ast::RecordExpr::can_cast(owner.kind()) {
+        if let Some(tag) = layout.tag_type() {
+            // From the comma after the rule to the end of the tag.
+            let start = (tag.syntax().siblings_with_tokens(rowan::Direction::Prev))
+                .find(|it| it.kind() == SyntaxKind::COMMA)
+                .map_or(tag.syntax().text_range().start(), |comma| {
+                    comma.text_range().start()
+                });
+            let range = TextRange::new(start, tag.syntax().text_range().end());
+            errors.push(SyntaxError {
+                message: "a `struct` has no tag type; only an `extern(ordered)` enum names one"
+                    .to_owned(),
+                range: tag.syntax().text_range(),
+                fix: Some(Fix {
+                    label: "Remove the tag type".to_owned(),
+                    edits: vec![TextEdit {
+                        range,
+                        insert: String::new(),
+                    }],
+                    new_files: Vec::new(),
+                }),
+            });
+        }
+    } else if let Some(en) = ast::EnumExpr::cast(owner) {
+        if layout.tag_type().is_none() {
+            errors.push(SyntaxError {
+                message: "an `extern(ordered)` enum names its tag type: `extern(ordered, u8)`"
+                    .to_owned(),
+                range: layout.syntax().text_range(),
+                fix: None,
+            });
+        }
+        for variant in en.variants() {
+            if let Some(payload) = variant.payload_types().next() {
+                errors.push(SyntaxError {
+                    message: "a variant of an `extern(ordered)` enum carries no payload".to_owned(),
+                    range: payload.syntax().text_range(),
+                    fix: None,
+                });
+            }
+        }
+    }
 }

@@ -90,8 +90,10 @@
 - **An LIR is built** — that is where re-derived type arguments get fixed and guaranteed
   optimizations live. Rule the aliasing model first: removing UB later invalidates
   optimizations already shipped. **X06 X10 X12**
-- **Layout, tuples or FFI make field order observable** — MIR's order is name-sorted and
-  definition order does not exist at that boundary. Fix it then. **X14**
+- **Tuples make field order observable** — MIR's order is name-sorted and definition order
+  does not exist at that boundary. Fix it then. An `extern` type's order already is
+  observable: its byte offsets come from hir's fixed layout (T25), which a backend must use
+  in place of MIR's order (halvko/must#307). **X14**
 - **Diagnostic codes get a customer** — a way to suppress a lint, or a way to reword without
   breaking anyone matching output. Message text is load-bearing today. **X16**
 - **Someone will pay for lifetime-aware selection** — the four costs under Discarded are the

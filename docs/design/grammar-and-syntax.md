@@ -210,6 +210,11 @@
   declaring, answered by the fn type's own `unsafe` alone (T19): an `extern` item declared
   `fn(...)` is vouched for but free to call, direct or through a binding, exactly as any
   other safe function is — an `extern` item is not "unsafe to call because it is `extern`".
+- **G32** A fixed layout heads the type literal it fixes:
+  `type Iovec = extern(ordered) struct { buf: u8.&raw, len: usize };` and
+  `type Errno = extern(ordered, u16) enum { Success, TooBig };` (T25). The rule is named and
+  required, like the enum's tag type, so a later rule gets a name of its own. A tag on a
+  struct, an enum without one, and a payload on an `extern(ordered)` enum's variant are refused.
 - **G30** An import is an item: `use file::name;`, `use dir::file::name;`, or a braced list
   `use file::{a, b as c};` (trailing comma tolerated, G02). Everything before the imported
   names is a file path (directories, then the file), each segment ending in `::`; the imported
