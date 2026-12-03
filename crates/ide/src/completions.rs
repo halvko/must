@@ -1639,10 +1639,7 @@ fn file_value_and_type_items(
                 let provenance = match scrutinee_layer(db, &ty, scrutinee_slot) {
                     Some(ScrutineeLayer::Value) => SCRUTINEE_ITEM_TIER,
                     Some(ScrutineeLayer::Producer) => SCRUTINEE_PRODUCER_TIER,
-                    // The prelude's items rank with the builtins beside
-                    // them, below what the user wrote.
-                    None if loc.file == base_db::prelude_file(db) => Provenance::Builtin as u8,
-                    None => Provenance::Item as u8,
+                    None => item_provenance(db, &loc) as u8,
                 };
                 let mut candidate = completion_item_at_tier(
                     name,
@@ -1666,19 +1663,37 @@ fn file_value_and_type_items(
                     Some(variants) => {
                         enum_variant_path_items(name, &loc, variants, edit_range, expected)
                     }
-                    None => vec![completion_item(
-                        name,
-                        CompletionItemKind::Struct,
-                        Provenance::Item,
-                        TYPE_TIER_NONE,
-                        type_item_detail(db, item),
-                        edit_range,
-                    )],
+                    None => {
+                        // The construction has the struct's type, ranked
+                        // like any value.
+                        let struct_ty = hir::Ty::Named(hir::NamedTy {
+                            decl: loc.clone(),
+                            args: expected_named_args(&loc, expected),
+                        });
+                        vec![completion_item(
+                            name,
+                            CompletionItemKind::Struct,
+                            item_provenance(db, &loc),
+                            type_tier(Some(&struct_ty), expected),
+                            type_item_detail(db, item),
+                            edit_range,
+                        )]
+                    }
                 }
             }
             _ => Vec::new(),
         })
         .collect()
+}
+
+/// A file item's provenance: the prelude's items rank with the builtins
+/// beside them, below what the user wrote.
+fn item_provenance(db: &RootDatabase, loc: &hir::ItemLoc) -> Provenance {
+    if loc.file == base_db::prelude_file(db) {
+        Provenance::Builtin
+    } else {
+        Provenance::Item
+    }
 }
 
 /// An enum's variants as values, by their full paths: `Shape::Point`, and
@@ -1693,7 +1708,7 @@ fn enum_variant_path_items(
 ) -> Vec<CompletionItem> {
     let enum_ty = hir::Ty::Named(hir::NamedTy {
         decl: loc.clone(),
-        args: expected_enum_args(loc, expected),
+        args: expected_named_args(loc, expected),
     });
     // The inserted path is a whole construction (a payload gets its tab
     // stops), so every candidate has the enum's type.
@@ -1742,11 +1757,11 @@ fn variant_item(
     )
 }
 
-/// The arguments of the enum at `loc` as `expected` pins them: no mention
-/// writes them at a variant candidate, so an expectation naming this enum
-/// lends its own, as inference would. Otherwise none; a generic enum ranks
-/// and renders bare.
-fn expected_enum_args(loc: &hir::ItemLoc, expected: Option<&hir::Ty>) -> Vec<hir::GenericArg> {
+/// The arguments of the enum or struct at `loc` as `expected` pins them:
+/// no mention writes them at a variant or construction candidate, so an
+/// expectation naming this type lends its own, as inference would.
+/// Otherwise none; a generic type ranks and renders bare.
+fn expected_named_args(loc: &hir::ItemLoc, expected: Option<&hir::Ty>) -> Vec<hir::GenericArg> {
     match expected {
         Some(hir::Ty::Named(named)) if named.decl == *loc => named.args.clone(),
         _ => Vec::new(),
@@ -2215,7 +2230,7 @@ fn variant_segment_items(
     let Some(variants) = hir::enum_variants(db, loc.to_id(db)).as_ref() else {
         return Vec::new();
     };
-    let args = expected_enum_args(&loc, expected);
+    let args = expected_named_args(&loc, expected);
     variants
         .iter()
         .enumerate()
