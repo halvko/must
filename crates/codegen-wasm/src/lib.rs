@@ -325,7 +325,11 @@ fn collect_extern_imports(
     // Deterministic: instance registration order, then block order within
     // an instance — the same discipline `Mono::register` uses, so a module
     // is byte-identical across runs.
-    let mut seen: Vec<(hir::ExternLink, Vec<ValType>, Vec<ValType>)> = Vec::new();
+    let mut seen: Vec<(
+        hir::ExternLink,
+        Vec<layout::ForeignSlot>,
+        Vec<layout::ForeignSlot>,
+    )> = Vec::new();
     for key in &order {
         let analysis = mono.analyze(key);
         let mut sites: Vec<(usize, &mono::CallTarget)> = analysis
@@ -371,7 +375,10 @@ fn collect_extern_imports(
         }
     }
     for (link, params, results) in seen {
-        let ty = module.func_type(params, results);
+        let val_types = |slots: &[layout::ForeignSlot]| -> Vec<ValType> {
+            slots.iter().map(|slot| slot.val_type()).collect()
+        };
+        let ty = module.func_type(val_types(&params), val_types(&results));
         let index = module.import_func(&link.lib, &link.name, ty);
         indices.insert(link, index);
     }

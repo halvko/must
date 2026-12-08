@@ -75,7 +75,11 @@
   interpreter detects as UB is checked. An address in an `extern` signature, raw or borrow, is
   refused unless it points to 64-bit integers or arrays of them: the foreign side would read
   narrower values' slots as bytes, and record fields in definition order rather than this
-  backend's name-sorted order (X14).
+  backend's name-sorted order (X14). A scalar in an `extern` signature crosses at the
+  target's width: an integer of 32 bits or fewer, `bool`, `char` and an address as `i32`, and
+  any other integer as `i64` (`usize` and `isize` too, until they follow the target, #305), so
+  a stock WASI engine accepts the imports. A `str`, record, array, enum or function value
+  passed by value is refused: nothing foreign reads this backend's slots.
   Monomorphization's own limits are refusals too: a body that recurs at an ever-new
   instantiation of itself is named after a fixed number of re-entries counted across the whole
   cycle (polymorphic recursion), and a call chain too deep to walk safely — even one with

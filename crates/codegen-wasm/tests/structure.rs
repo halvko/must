@@ -401,6 +401,68 @@ static main = fn () -> i64 { tick(1) + tock(2) };
 }
 
 #[test]
+fn an_extern_item_takes_values_of_32_bits_or_fewer_as_i32() {
+    // A foreign callee takes the target's own widths, and WASI's 32-bit
+    // values are `i32`: an engine refuses an import declared with `i64`
+    // in their place (#312). Narrow values wrap on the way out and come
+    // back extended by their own signedness; 64-bit values stay `i64`.
+    let source = r#"
+unsafe extern(struct { lib = "env" }, "mix") static mix: fn(u32, i8, u64, bool) -> i32;
+unsafe extern(struct { lib = "env" }, "high") static high: fn() -> u32;
+unsafe extern(struct { lib = "env" }, "byte") static byte: fn() -> u8;
+unsafe extern(struct { lib = "env" }, "signed_byte") static signed_byte: fn() -> i8;
+static main = fn () -> i64 {
+    let a: i64 = mix(4000000000, -2, 5, true).into::<i64>();
+    let b: i64 = high().into::<i64>();
+    let c: i64 = byte().into::<i64>();
+    let d: i64 = signed_byte().into::<i64>();
+    a + b + c * 1000 + d * 1000000
+};
+"#;
+    let artifact = compile(source, "main()");
+    let engine = wasmi::Engine::default();
+    let module = wasmi::Module::new(&engine, &artifact.wasm[..]).expect("validates");
+    let mut store = wasmi::Store::new(&engine, ());
+    let mut linker = wasmi::Linker::new(&engine);
+    linker
+        .func_wrap("must", "print", |_: i32, _: i32| {})
+        .expect("print");
+    // A typed host function: instantiation fails unless the import's
+    // declared types are exactly these.
+    linker
+        .func_wrap("env", "mix", |a: i32, b: i32, c: i64, d: i32| -> i32 {
+            assert_eq!(a as u32, 4_000_000_000, "a `u32` crosses as its bits");
+            assert_eq!(b, -2, "an `i8` crosses sign-extended");
+            assert_eq!(c, 5);
+            assert_eq!(d, 1, "`true` crosses as 1");
+            -7
+        })
+        .expect("mix");
+    linker
+        .func_wrap("env", "high", || -> i32 { u32::MAX as i32 })
+        .expect("high");
+    // A C ABI returns a narrow integer in an `i32`, extended from its own
+    // width: `u8` 255 zero-extended, `i8` -1 sign-extended.
+    linker
+        .func_wrap("env", "byte", || -> i32 { 255 })
+        .expect("byte");
+    linker
+        .func_wrap("env", "signed_byte", || -> i32 { -1 })
+        .expect("signed_byte");
+    let instance = linker
+        .instantiate_and_start(&mut store, &module)
+        .expect("instantiates against i32 imports");
+    let entry = instance
+        .get_typed_func::<(), i64>(&store, "main")
+        .expect("entry");
+    assert_eq!(
+        entry.call(&mut store, ()).expect("runs"),
+        -7 + i64::from(u32::MAX) + 255_000 - 1_000_000,
+        "an `i32` and an `i8` result are sign-extended, a `u32` and a `u8` one zero-extended"
+    );
+}
+
+#[test]
 fn a_provider_const_names_the_import_module() {
     let source = r#"
 const env = struct { lib = "env" };
@@ -445,8 +507,8 @@ static main = fn () -> i64 {
     assert_eq!(
         compile_outcome(source),
         Err(
-            "an address of type `u8.&raw` (its pointee is not in the byte layout a foreign \
-             callee reads: values take 8-byte slots and record fields are ordered by name) in \
+            "an address of type `u8.&raw` (its pointee is not in the byte layout the foreign \
+             side reads: values take 8-byte slots and record fields are ordered by name) in \
              the `extern` item `read`'s signature is not supported by the wasm backend yet"
                 .to_owned()
         )
@@ -454,10 +516,78 @@ static main = fn () -> i64 {
 }
 
 #[test]
-fn an_extern_address_is_judged_by_its_pointee_wherever_it_sits() {
-    // A result and an address inside a by-value struct are refused like a
-    // raw parameter, and so is a record pointee (its slots are name-sorted)
-    // even of 64-bit fields; 64-bit integers and arrays of them cross.
+fn an_extern_record_passed_by_value_is_refused_by_name() {
+    // A one-field wrapper would otherwise cross as an `i64` slot where its
+    // bare field crosses as an `i32`: no foreign callee has that import.
+    let source = r#"
+type Fd = struct { fd: u32 };
+unsafe extern(struct { lib = "wasi_snapshot_preview1" }) static fd_close: unsafe fn(Fd) -> u16;
+static main = fn () -> () {
+    unsafe { fd_close(Fd(struct { fd = 3 })); }
+};
+"#;
+    assert_eq!(
+        compile_outcome(source),
+        Err(
+            "a value of type `Fd` passed by value (a foreign signature takes scalars and \
+             addresses: this backend lays `str`, records, arrays, enums and function values \
+             out in slots the foreign side does not read) in the `extern` item `fd_close`'s signature is not supported \
+             by the wasm backend yet"
+                .to_owned()
+        )
+    );
+}
+
+#[test]
+fn an_extern_value_with_no_foreign_shape_is_refused_whatever_its_slot_count() {
+    // `()` and `!` are the only values that cross as nothing: an empty
+    // record and a function value have no slots here either, but a foreign
+    // callee would expect an argument.
+    let refused = [
+        (
+            r#"
+unsafe extern(struct { lib = "env" }) static f: unsafe fn(fn(i64) -> i64) -> ();
+static twice = fn (x: i64) -> i64 { x * 2 };
+static main = fn () -> () {
+    unsafe { f(twice); }
+};
+"#,
+            "`fn(i64) -> i64`",
+        ),
+        (
+            r#"
+unsafe extern(struct { lib = "env" }) static f: unsafe fn(struct {}) -> ();
+static main = fn () -> () {
+    unsafe { f(struct {}); }
+};
+"#,
+            "`struct {}`",
+        ),
+        (
+            r#"
+unsafe extern(struct { lib = "env" }) static f: unsafe fn(str) -> ();
+static main = fn () -> () {
+    unsafe { f("hi"); }
+};
+"#,
+            "`str`",
+        ),
+    ];
+    for (source, ty) in refused {
+        let outcome = compile_outcome(source);
+        assert!(
+            matches!(&outcome, Err(message)
+                if message.starts_with(&format!("a value of type {ty} passed by value"))),
+            "{outcome:?} for {source}"
+        );
+    }
+}
+
+#[test]
+fn an_extern_address_is_judged_by_its_pointee() {
+    // A result is refused like a raw parameter, and so is a record pointee
+    // (its slots are name-sorted) even of 64-bit fields; 64-bit integers and
+    // arrays of them cross.
     // (Borrows: `layout.rs`'s unit tests.)
     let refused = [
         (
@@ -468,17 +598,6 @@ static main = fn () -> () {
 };
 "#,
             "`u8.&raw`",
-        ),
-        (
-            r#"
-type Buf = struct { at: bool.&raw, len: usize };
-unsafe extern(struct { lib = "must" }) static f: unsafe fn(Buf) -> ();
-static main = fn () -> () {
-    let mut b = false;
-    unsafe { f(Buf(struct { at = b.&raw, len = 1 })); }
-};
-"#,
-            "`bool.&raw`",
         ),
         (
             r#"

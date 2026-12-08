@@ -670,6 +670,10 @@ impl FuncBody {
         self.op(0xA7);
     }
 
+    pub fn i64_extend_i32_s(&mut self) {
+        self.op(0xAC);
+    }
+
     pub fn i64_extend_i32_u(&mut self) {
         self.op(0xAD);
     }
