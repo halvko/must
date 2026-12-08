@@ -35,7 +35,7 @@ use mir::{
 
 use rustc_hash::FxHashMap;
 
-use crate::layout::{self, EqSlot, SLOT_BYTES, Unsupported};
+use crate::layout::{self, EqSlot, ForeignSlot, SLOT_BYTES, Unsupported};
 use crate::mono::{CallTarget, InstanceKey, Mono, PointerOp, Refusal};
 use crate::wasm::{FuncBody, ValType};
 use crate::{StaticData, TrapKey, TrapKind, Traps};
@@ -101,6 +101,18 @@ const DANGLING: i64 = 1 << 32;
 
 /// Bytes per wasm memory page.
 const PAGE_BYTES: i64 = 65_536;
+
+/// The slots a direct call passes and gets back.
+#[derive(Clone, Copy)]
+enum CallSignature<'a> {
+    /// A function of this module: `i64` slots both ways.
+    Module { params: u32, results: u32 },
+    /// An `extern` import: each slot at the target's width.
+    Foreign {
+        params: &'a [ForeignSlot],
+        results: &'a [ForeignSlot],
+    },
+}
 
 pub struct Emitter<'a, 'db> {
     pub mono: &'a mut Mono<'db>,
@@ -1813,15 +1825,15 @@ impl<'a, 'db> Emitter<'a, 'db> {
                             *dest,
                             origin,
                             index,
-                            expected,
-                            results,
+                            CallSignature::Module {
+                                params: expected,
+                                results,
+                            },
                             format_args!("a function"),
                         )?;
                     }
-                    // An `extern` item: ordinary arguments, ordinary `call`,
-                    // ordinary results — the whole difference from a
-                    // defined function is which index space the callee
-                    // lives in.
+                    // An `extern` item: a `call` into the import index
+                    // space, each slot at the width the import takes.
                     Some(CallTarget::Extern {
                         name,
                         link,
@@ -1842,9 +1854,11 @@ impl<'a, 'db> Emitter<'a, 'db> {
                             *dest,
                             origin,
                             index,
-                            params.len() as u32,
-                            results.len() as u32,
-                            format_args!("the `extern` item `{name}`"),
+                            CallSignature::Foreign {
+                                params: &params,
+                                results: &results,
+                            },
+                            format_args!("an `extern` item"),
                         )?;
                     }
                     Some(CallTarget::Pointer(op)) => {
@@ -1910,8 +1924,8 @@ impl<'a, 'db> Emitter<'a, 'db> {
 
     /// Emit one direct `call`: push the arguments, guard the arity, call
     /// `index`, and reconcile the callee's result count with the
-    /// destination's width. A defined function and an `extern` item differ
-    /// only in which index space `index` came from, so they share this.
+    /// destination's width. A [`CallSignature::Foreign`] callee, an `extern`
+    /// import, takes each slot at its target width.
     ///
     /// The arity guard is defense in depth. Under the dispatch-loop shape
     /// stray operands are LEGALLY abandoned at every block exit, so a
@@ -1931,19 +1945,17 @@ impl<'a, 'db> Emitter<'a, 'db> {
         dest: LocalId,
         origin: ExprId,
         index: u32,
-        expected: u32,
-        results: u32,
+        signature: CallSignature<'_>,
         callee: std::fmt::Arguments<'_>,
     ) -> Result<(), Refusal> {
-        let mut pushed = 0;
-        for op in args {
-            let (src, ty) = self.operand(ctx, op, origin)?;
-            let width = self.slots(ctx, &ty, origin)?;
-            self.push_range(ctx, &src, 0, width, origin)?;
-            pushed += width;
-        }
-        if pushed != expected {
-            return Err(Refusal::new(
+        let (expected, results) = match signature {
+            CallSignature::Module { params, results } => (params, results),
+            CallSignature::Foreign { params, results } => {
+                (params.len() as u32, results.len() as u32)
+            }
+        };
+        let arity_bug = |ctx: &Ctx<'db>, pushed: u32| {
+            Refusal::new(
                 format!(
                     "this call (the backend built {pushed} argument slot(s) for {callee} \
                      taking {expected} — that is a bug in the wasm backend, not in your \
@@ -1951,9 +1963,37 @@ impl<'a, 'db> Emitter<'a, 'db> {
                 ),
                 &ctx.loc,
                 origin,
-            ));
+            )
+        };
+        let mut pushed = 0;
+        for op in args {
+            let (src, ty) = self.operand(ctx, op, origin)?;
+            let width = self.slots(ctx, &ty, origin)?;
+            if pushed + width > expected {
+                return Err(arity_bug(ctx, pushed + width));
+            }
+            match signature {
+                CallSignature::Module { .. } => self.push_range(ctx, &src, 0, width, origin)?,
+                CallSignature::Foreign { params, .. } => {
+                    for slot in 0..width {
+                        self.push_range(ctx, &src, slot, 1, origin)?;
+                        params[(pushed + slot) as usize].emit_to_foreign(&mut ctx.body);
+                    }
+                }
+            }
+            pushed += width;
+        }
+        if pushed != expected {
+            return Err(arity_bug(ctx, pushed));
         }
         ctx.body.call(index);
+        // A foreign result is at most one slot (`layout::foreign_slots`).
+        if let CallSignature::Foreign {
+            results: [slot], ..
+        } = signature
+        {
+            slot.emit_from_foreign(&mut ctx.body);
+        }
         self.store_results(ctx, dest, results);
         Ok(())
     }

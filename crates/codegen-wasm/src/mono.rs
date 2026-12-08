@@ -40,7 +40,6 @@ use mir::{BlockId, BodyId, Const, LocalId, MirBody, Operand, ProjElem, Terminato
 use rustc_hash::FxHashMap;
 
 use crate::layout::{self, Unsupported};
-use crate::wasm::ValType;
 
 /// A refusal, located: what we cannot compile and where it sits.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -165,8 +164,10 @@ pub enum CallTarget {
         name: String,
         /// What the module imports: `(lib, foreign name)`.
         link: std::sync::Arc<hir::ExternLink>,
-        params: Vec<ValType>,
-        results: Vec<ValType>,
+        /// The import's parameter and result slots, at the widths the
+        /// foreign callee takes ([`layout::ForeignSlot`]).
+        params: Vec<layout::ForeignSlot>,
+        results: Vec<layout::ForeignSlot>,
         /// Blamed when a refusal is raised while the import section is
         /// being built.
         site: ExternSite,
@@ -698,36 +699,15 @@ impl<'db> Mono<'db> {
                     call: origin,
                 };
                 let refuse = |err| extern_refusal(&name, &site.blame(self.db), err);
-                // TODO: halvko/must#16: a foreign callee reads bytes where this
-                // backend writes 8-byte slots.
-                // TODO: halvko/must#304: a foreign callee reads struct fields in
-                // definition order where this backend sorts them by name.
-                // TODO: halvko/must#312: every scalar slot below is `i64`, so a
-                // 32-bit foreign value (WASI's `u32`) is imported at the wrong width.
-                if let Some(ty) = sig
-                    .params
-                    .iter()
-                    .chain(std::iter::once(&sig.ret))
-                    .find_map(|ty| layout::foreign_layout_mismatch(self.db, ty))
-                {
-                    return refuse(Unsupported::new(format!(
-                        "an address of type `{}` (its pointee is not in the byte layout a \
-                         foreign callee reads: values take 8-byte slots and record fields are \
-                         ordered by name)",
-                        ty.display()
-                    )));
-                }
                 let mut params = Vec::new();
                 for ty in &sig.params {
-                    match layout::slots(self.db, ty) {
-                        Ok(count) => {
-                            params.extend(std::iter::repeat_n(ValType::I64, count as usize))
-                        }
+                    match layout::foreign_slots(ty) {
+                        Ok(slots) => params.extend(slots),
                         Err(err) => return refuse(err),
                     }
                 }
-                let results = match layout::slots(self.db, &sig.ret) {
-                    Ok(count) => vec![ValType::I64; count as usize],
+                let results = match layout::foreign_slots(&sig.ret) {
+                    Ok(slots) => slots,
                     Err(err) => return refuse(err),
                 };
                 return CallTarget::Extern {
