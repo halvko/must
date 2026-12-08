@@ -1,3 +1,4 @@
 // WASI's exit, declared by the program itself
+const wasi = struct { lib = "wasi_snapshot_preview1" };
 
 static main = fn { proc_exit(3) };
