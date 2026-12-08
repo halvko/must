@@ -1,0 +1,8 @@
+static main = fn () -> () {
+    let mut x: usize = 1;
+    let a = x.&raw.expose();
+    let p: usize.&raw = unsafe { from_addr(a) };
+    unsafe { p.* = 2; }
+    if x == 2 { print("x is 2: the address led back to x\n"); }
+    let q: usize.&raw = unsafe { from_addr(a + 8) };
+};
