@@ -1,0 +1,15 @@
+# Export WASI's entry point: first without a host name, then with one.
+pause 2
+goto 4:1
+type_text 'export static _ = fn () -> () { proc_exit(0) };'
+pause 3
+key F8
+pause 4
+key Escape
+goto 4:7
+type_text '("_start'
+pause 3
+key F8
+pause 4
+key Escape
+pause 1

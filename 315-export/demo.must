@@ -1,0 +1,2 @@
+const wasi = struct { lib = "wasi_snapshot_preview1" };
+unsafe extern(wasi) static proc_exit: fn(u32) -> !;
