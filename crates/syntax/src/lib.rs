@@ -75,7 +75,8 @@ impl Fix {
 /// What to delete to remove `element` from the comma-separated list it sits
 /// in, leaving the list well-formed: the element with the comma after it
 /// and the space after that, else with the comma before it.
-pub fn list_element_range(element: &SyntaxNode) -> TextRange {
+pub fn list_element_range(element: impl Into<SyntaxElement>) -> TextRange {
+    let element: SyntaxElement = element.into();
     let skip_space = |mut it: Option<SyntaxElement>, forward: bool| {
         while let Some(el) = &it {
             if el.kind() != SyntaxKind::WHITESPACE {

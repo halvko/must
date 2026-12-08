@@ -208,6 +208,7 @@ fn completions_top_level_offers_exactly_the_item_keywords() {
         "$0",
         expect_test::expect![[r#"
             const Keyword
+            export Keyword
             extern Keyword
             static Keyword
             trait Keyword
@@ -663,6 +664,7 @@ fn completions_after_a_braced_type_lead_with_its_clauses_on_the_same_line() {
             with Keyword
             only move Keyword
             const Keyword
+            export Keyword
             extern Keyword
             static Keyword
             trait Keyword
@@ -692,6 +694,7 @@ type Point = struct { x: usize }
 $0"#,
         expect_test::expect![[r#"
             const Keyword
+            export Keyword
             extern Keyword
             only move Keyword
             static Keyword
@@ -712,6 +715,7 @@ fn completions_after_a_with_group_offer_another() {
             with Keyword
             only move Keyword
             const Keyword
+            export Keyword
             extern Keyword
             static Keyword
             trait Keyword
@@ -729,6 +733,7 @@ fn completions_after_a_braced_trait_offer_with_but_not_only() {
         expect_test::expect![[r#"
             with Keyword
             const Keyword
+            export Keyword
             extern Keyword
             static Keyword
             trait Keyword
@@ -989,6 +994,7 @@ fn completions_after_a_ceiling_offer_with_but_no_second_ceiling() {
         expect_test::expect![[r#"
             with Keyword
             const Keyword
+            export Keyword
             extern Keyword
             static Keyword
             trait Keyword

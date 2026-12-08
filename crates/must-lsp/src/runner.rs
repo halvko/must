@@ -207,26 +207,36 @@ pub enum LoadError {
 /// Load the file at `path`, with its library when a `must.toml` sits at or
 /// above it, and inject `expr` as its entry item.
 pub fn load(path: &str, expr: &str) -> Result<Program, LoadError> {
-    let mut db = RootDatabase::default();
-    let mut sources = Sources::default();
-    let mut injection = None;
-    let file = sources
-        .load(&mut db, path, |text| {
-            let injected = Injection::new(text, expr);
-            let full = injected.full.clone();
-            injection = Some(injected);
-            full
-        })
-        .map_err(LoadError::Source)?;
-    let injection = injection.expect("the named file is edited once");
-    let prepared = injection
-        .validate(&db, file, path)
-        .map_err(LoadError::Prepare)?;
+    let (mut db, sources, file) = load_library(path).map_err(LoadError::Source)?;
+    let prepared = inject(&mut db, file, path, expr).map_err(LoadError::Prepare)?;
     Ok(Program {
         db,
         sources,
         prepared,
     })
+}
+
+/// Load the file at `path`, with its library when a `must.toml` sits at or
+/// above it, as read: no entry item yet. The error comes back rendered: a
+/// file that cannot be read, or a `must.toml` that is refused.
+pub fn load_library(path: &str) -> Result<(RootDatabase, Sources, SourceFile), String> {
+    let mut db = RootDatabase::default();
+    let mut sources = Sources::default();
+    let file = sources.load(&mut db, path)?;
+    Ok((db, sources, file))
+}
+
+/// Inject `expr` as the entry item of `file`, as [`load_library`] loaded
+/// it, and validate the injection.
+pub fn inject(
+    db: &mut RootDatabase,
+    file: SourceFile,
+    path: &str,
+    expr: &str,
+) -> Result<Prepared, PrepareError> {
+    let injection = Injection::new(file.text(db), expr);
+    base_db::set_file_text(db, file, injection.full.clone());
+    injection.validate(db, file, path)
 }
 
 /// Inject `expr` as the entry item of `text` and validate the injection.

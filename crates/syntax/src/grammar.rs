@@ -18,11 +18,7 @@ fn at_expr_recovery(p: &Parser<'_>) -> bool {
             | R_BRACKET
             | SEMICOLON
             | COMMA
-            | STATIC_KW
             | CONST_KW
-            | TYPE_KW
-            | TRAIT_KW
-            | EXTERN_KW
             | USE_KW
             | LET_KW
             | ELSE_KW
@@ -30,7 +26,7 @@ fn at_expr_recovery(p: &Parser<'_>) -> bool {
             | ONLY_KW
             | IMPL_KW
             | FOR_KW
-    )
+    ) || only_starts_item(p.current())
 }
 
 /// THE BRACE RULE, asked of the TOKEN: a value that already ended in `}`
@@ -59,10 +55,10 @@ pub(crate) fn source_file(p: &mut Parser<'_>) {
     let m = p.start();
     while !p.at(EOF) {
         match p.current() {
-            STATIC_KW | CONST_KW | TYPE_KW | TRAIT_KW | EXTERN_KW | UNSAFE_KW => item(p),
+            kind if only_starts_item(kind) || matches!(kind, CONST_KW | UNSAFE_KW) => item(p),
             USE_KW => use_item(p),
             _ => p.err_and_bump(
-                "expected an item (`static`, `const`, `type`, `trait`, `extern`, `unsafe` or `use`)",
+                "expected an item (`static`, `const`, `type`, `trait`, `extern`, `export`, `unsafe` or `use`)",
             ),
         }
     }
@@ -86,9 +82,11 @@ fn item(p: &mut Parser<'_>) {
         // `unsafe`): report once and take the rest of the item as `ERROR`.
         p.error(if head.is_extern {
             "expected `static` after `extern`: an `extern` item declares one name with one type"
+        } else if head.is_export {
+            "expected `static` after `export`: an `export` item gives one value a name the host calls"
         } else {
-            "expected `extern` after `unsafe`: the marker vouches for an `extern` \
-             item's declared signature, and only an `extern` item declares one"
+            "expected `extern` or `export` after `unsafe`: the marker vouches for an \
+             `extern` item's declared signature or an `export` item's name"
         });
         let e = p.start();
         while !p.at(EOF) && !p.at(SEMICOLON) && !at_item_recovery(p) {
@@ -426,6 +424,7 @@ struct ParsedHead {
     /// item's kind; `None` when only markers were written.
     kind: Option<SyntaxKind>,
     is_extern: bool,
+    is_export: bool,
 }
 
 /// `unsafe extern static`: the markers and the item keyword, as one
@@ -437,6 +436,7 @@ fn item_head(p: &mut Parser<'_>) -> ParsedHead {
     let mut head = ParsedHead {
         kind: None,
         is_extern: false,
+        is_export: false,
     };
     loop {
         match p.current() {
@@ -452,6 +452,14 @@ fn item_head(p: &mut Parser<'_>) -> ParsedHead {
                     let m = p.start();
                     p.bump_any();
                     m.complete(p, EXTERN_PROVIDER);
+                }
+                continue;
+            }
+            EXPORT_KW => {
+                head.is_export = true;
+                p.bump_any();
+                if p.at(L_PAREN) {
+                    export_name(p);
                 }
                 continue;
             }
@@ -472,6 +480,37 @@ fn item_head(p: &mut Parser<'_>) -> ParsedHead {
 /// expressions; validation judges how many and of what shape, hir what a
 /// name means.
 fn extern_provider(p: &mut Parser<'_>) {
+    marker_list(p, EXTERN_PROVIDER, EXPECTED_PROVIDER, at_expr_start, |p| {
+        expr(p);
+    });
+}
+
+/// `("_start")`: the name the host calls an `export` item by.
+/// Superset-parsed as a comma-separated list of string literals;
+/// validation judges how many.
+fn export_name(p: &mut Parser<'_>) {
+    marker_list(
+        p,
+        EXPORT_NAME,
+        EXPECTED_EXPORT_STRING,
+        |p| p.at(STRING),
+        |p| {
+            p.bump_any();
+        },
+    );
+}
+
+/// The parenthesized list a head marker carries, as a node of `kind`: a
+/// comma-separated list of what `at_element` recognizes and `element`
+/// parses. The list ends at `)`, or where an item or the `static` it
+/// marks begins.
+fn marker_list(
+    p: &mut Parser<'_>,
+    kind: SyntaxKind,
+    expected: &str,
+    at_element: fn(&Parser<'_>) -> bool,
+    element: fn(&mut Parser<'_>),
+) {
     let m = p.start();
     p.bump(L_PAREN);
     let mut first = true;
@@ -480,14 +519,14 @@ fn extern_provider(p: &mut Parser<'_>) {
             // A trailing comma.
             break;
         } else if p.at(R_PAREN) || p.at(COMMA) {
-            p.error(EXPECTED_PROVIDER);
+            p.error(expected);
         } else if p.at(EOF) || at_item_recovery(p) || p.at(STATIC_KW) || p.at(SEMICOLON) {
-            p.error(EXPECTED_PROVIDER);
+            p.error(expected);
             break;
-        } else if at_expr_start(p) {
-            expr(p);
+        } else if at_element(p) {
+            element(p);
         } else {
-            p.err_and_bump(EXPECTED_PROVIDER);
+            p.err_and_bump(expected);
         }
         first = false;
         if !p.eat(COMMA) {
@@ -495,11 +534,14 @@ fn extern_provider(p: &mut Parser<'_>) {
         }
     }
     p.expect_after_prev(R_PAREN);
-    m.complete(p, EXTERN_PROVIDER);
+    m.complete(p, kind);
 }
 
 const EXPECTED_PROVIDER: &str = "expected the provider (`struct { lib = \"c\" }`, or a const \
      naming one), then optionally the item's foreign name as a string literal";
+
+const EXPECTED_EXPORT_STRING: &str =
+    "expected a string literal: the name the host calls this item by";
 
 /// Whether the current token can only mean an enclosing item continues.
 /// The one item-keyword recovery set, asked wherever a nested construct
@@ -508,20 +550,34 @@ const EXPECTED_PROVIDER: &str = "expected the provider (`struct { lib = \"c\" }`
 /// keyword, so a copy of this list is only a chance for two copies to
 /// disagree.
 ///
-/// `unsafe` counts only as `unsafe extern`: a bare `unsafe` in a `with` group
-/// is the `unsafe impl`/`unsafe for` modifier ([`element`]).
+/// `unsafe` counts only before a vouched marker ([`at_vouched_item`]): a
+/// bare `unsafe` in a `with` group is the `unsafe impl`/`unsafe for`
+/// modifier ([`element`]).
 fn at_item_recovery(p: &Parser<'_>) -> bool {
-    matches!(
-        p.current(),
-        STATIC_KW | TYPE_KW | TRAIT_KW | LET_KW | CONST_KW | EXTERN_KW | USE_KW
-    ) || (p.at(UNSAFE_KW) && p.nth(1) == EXTERN_KW)
+    only_starts_item(p.current())
+        || matches!(p.current(), LET_KW | CONST_KW | USE_KW)
+        || at_vouched_item(p)
+}
+
+/// Whether the parser is at `unsafe extern` or `unsafe export`: the one
+/// place `unsafe` starts an item (G33) rather than an expression or a
+/// modifier.
+fn at_vouched_item(p: &Parser<'_>) -> bool {
+    p.at(UNSAFE_KW) && matches!(p.nth(1), EXTERN_KW | EXPORT_KW)
+}
+
+/// Whether `kind` is a keyword that can only start an item: `static`,
+/// `type`, `trait`, `extern` or `export`.
+fn only_starts_item(kind: SyntaxKind) -> bool {
+    matches!(kind, STATIC_KW | TYPE_KW | TRAIT_KW | EXTERN_KW | EXPORT_KW)
 }
 
 /// The member-loop recovery set: like [`at_item_recovery`] minus the
 /// member-shaped keyword openers — `type Item ...;` and `const N: usize;`
 /// are (reserved) members, so those prefixes stay inside the body.
 fn at_member_recovery(p: &Parser<'_>) -> bool {
-    matches!(p.current(), STATIC_KW | TRAIT_KW | LET_KW | EXTERN_KW)
+    (only_starts_item(p.current()) && !p.at(TYPE_KW))
+        || p.at(LET_KW)
         || (p.at(CONST_KW) && !(p.nth(1) == IDENT && p.nth(2) == COLON))
 }
 
@@ -1112,10 +1168,9 @@ fn match_expr(p: &mut Parser<'_>) -> CompletedMarker {
             // Recover at the enclosing item, same as block statements:
             // an item keyword inside an arm list means the `}` is missing.
             // `unsafe` too: no pattern starts with it.
-            if matches!(
-                p.current(),
-                STATIC_KW | TYPE_KW | TRAIT_KW | EXTERN_KW | UNSAFE_KW | USE_KW
-            ) || (p.at(CONST_KW) && !matches!(p.nth(1), FN_KW | L_BRACE))
+            if only_starts_item(p.current())
+                || matches!(p.current(), UNSAFE_KW | USE_KW)
+                || (p.at(CONST_KW) && !matches!(p.nth(1), FN_KW | L_BRACE))
             {
                 break;
             }
@@ -1916,12 +1971,8 @@ fn scan_bare_angle_group(p: &Parser<'_>) -> Option<BareAngleGroup> {
             // angle counters and every bail but the brace — reads `nest`.
             EQ2 | NEQ | LTEQ | GTEQ | FAT_ARROW if nest == 0 => return None,
             SEMICOLON if nest == 0 => return None,
-            STATIC_KW | TRAIT_KW | TYPE_KW | EXTERN_KW | LET_KW | WITH_KW | ONLY_KW | IMPL_KW
-            | FOR_KW
-                if nest == 0 =>
-            {
-                return None;
-            }
+            LET_KW | WITH_KW | ONLY_KW | IMPL_KW | FOR_KW if nest == 0 => return None,
+            kind if nest == 0 && only_starts_item(kind) => return None,
             _ => {}
         }
     }
@@ -2504,10 +2555,11 @@ fn block_expr(p: &mut Parser<'_>) -> CompletedMarker {
             // here when the lookahead rules those out. `type`,
             // `trait` and `use` never start an expression, so they always
             // mean an item.
-            STATIC_KW | TYPE_KW | TRAIT_KW | EXTERN_KW | USE_KW => break,
+            kind if only_starts_item(kind) || kind == USE_KW => break,
             CONST_KW if !at_fn_literal(p) && p.nth(1) != L_BRACE => break,
-            // `unsafe extern` starts an item; any other `unsafe` is an expression.
-            UNSAFE_KW if p.nth(1) == EXTERN_KW => break,
+            // `unsafe extern` and `unsafe export` start an item; any other
+            // `unsafe` is an expression.
+            UNSAFE_KW if at_vouched_item(p) => break,
             SEMICOLON => p.bump_any(),
             _ => {
                 let before = p.pos();

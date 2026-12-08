@@ -11,6 +11,7 @@ mod conversions;
 mod destructuring;
 mod enums;
 mod expectations;
+mod export_items;
 mod extern_items;
 mod generic_fns;
 mod generic_types;

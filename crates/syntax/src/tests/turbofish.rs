@@ -314,12 +314,12 @@ fn turbofish_const_paren_escape_no_longer_parses() {
             error 21..22: expected a name, literal, or `{ ... }` block after `const`; wrap a compound expression in `const { ... }`
             error 22..23: expected `)` (only the unit type `()` is supported here)
             error 24..25: expected `;`
-            error 26..27: expected an item (`static`, `const`, `type`, `trait`, `extern`, `unsafe` or `use`)
-            error 27..28: expected an item (`static`, `const`, `type`, `trait`, `extern`, `unsafe` or `use`)
-            error 28..29: expected an item (`static`, `const`, `type`, `trait`, `extern`, `unsafe` or `use`)
-            error 29..30: expected an item (`static`, `const`, `type`, `trait`, `extern`, `unsafe` or `use`)
-            error 30..31: expected an item (`static`, `const`, `type`, `trait`, `extern`, `unsafe` or `use`)
-            error 31..32: expected an item (`static`, `const`, `type`, `trait`, `extern`, `unsafe` or `use`)
+            error 26..27: expected an item (`static`, `const`, `type`, `trait`, `extern`, `export`, `unsafe` or `use`)
+            error 27..28: expected an item (`static`, `const`, `type`, `trait`, `extern`, `export`, `unsafe` or `use`)
+            error 28..29: expected an item (`static`, `const`, `type`, `trait`, `extern`, `export`, `unsafe` or `use`)
+            error 29..30: expected an item (`static`, `const`, `type`, `trait`, `extern`, `export`, `unsafe` or `use`)
+            error 30..31: expected an item (`static`, `const`, `type`, `trait`, `extern`, `export`, `unsafe` or `use`)
+            error 31..32: expected an item (`static`, `const`, `type`, `trait`, `extern`, `export`, `unsafe` or `use`)
         "#]],
     );
 }

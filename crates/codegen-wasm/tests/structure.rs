@@ -348,11 +348,9 @@ static main = fn () -> i64 { host_tick(7) };
             .collect();
         assert_eq!(
             imports,
-            vec![
-                ("must".to_owned(), "print".to_owned()),
-                ("must".to_owned(), "host_tick".to_owned()),
-            ],
-            "a declared `extern` item joins `print` in the import section, under its link\n{source}"
+            vec![("must".to_owned(), "host_tick".to_owned())],
+            "a declared `extern` item is in the import section, under its link, and \
+             `print` is not, since nothing prints: {source}"
         );
 
         // And it really is wired: a host that doubles gets 7 and the module
@@ -391,13 +389,7 @@ static main = fn () -> i64 { tick(1) + tock(2) };
         .imports()
         .map(|import| (import.module().to_owned(), import.name().to_owned()))
         .collect();
-    assert_eq!(
-        imports,
-        vec![
-            ("must".to_owned(), "print".to_owned()),
-            ("env".to_owned(), "tick-tock".to_owned()),
-        ],
-    );
+    assert_eq!(imports, vec![("env".to_owned(), "tick-tock".to_owned())],);
 }
 
 #[test]
@@ -674,12 +666,13 @@ fn an_extern_item_may_not_claim_a_name_the_compiler_already_imports() {
     // supported yet". The reserved set is the module's own import list at
     // this point, so a future sibling of `print` reserves itself with no
     // second place to write it down — provided it is declared above the
-    // call that collects the program's imports.
+    // call that collects the program's imports. The builtin is imported
+    // only by a program that prints, so this one prints.
     let (message, named) = harness::on_budget(|| {
         let db = RootDatabase::default();
         let source = r#"
-unsafe extern(struct { lib = "must" }) static print: unsafe fn(i64, i64) -> ();
-static main = fn () -> () { unsafe { print(0, 0) }; };"#;
+unsafe extern(struct { lib = "must" }, "print") static host_print: unsafe fn(i64, i64) -> ();
+static main = fn () -> () { print("hi"); unsafe { host_print(0, 0) }; };"#;
         let loc = harness::prepare(&db, source, "main()");
         let Err(err) = codegen_wasm::compile(&db, &loc) else {
             panic!("the backend must reject an `extern` item that collides with `must.print`");
@@ -689,11 +682,11 @@ static main = fn () -> () { unsafe { print(0, 0) }; };"#;
     });
     assert_eq!(
         message,
-        "the `extern` item `print` may not be `must.print`: this backend already \
+        "the `extern` item `host_print` may not be `must.print`: this backend already \
          imports `must.print` for the builtin of that name"
     );
     assert_eq!(
-        named, "print",
+        named, "host_print",
         "the rejection must point at the declaration it asks the user to rename, \
          not at the call that reached it"
     );
@@ -819,4 +812,249 @@ static deep = fn(n: u64) -> u64 {
     let info = &artifact.traps[usize::try_from(code).expect("the module recorded a trap")];
     assert_eq!(info.kind, codegen_wasm::TrapKind::StackOverflow);
     assert_eq!(info.message, "stack overflow");
+}
+
+/// `source` compiled from its `export` items alone, as `must compile` does
+/// without `-e`.
+fn compile_exports(source: &str) -> Result<codegen_wasm::Artifact, String> {
+    harness::on_budget(|| {
+        let db = RootDatabase::default();
+        let loc = harness::prepare(&db, source, "()");
+        codegen_wasm::compile_exports(&db, loc.file).map_err(|err| err.message())
+    })
+}
+
+fn exported_funcs(wasm: &[u8]) -> Vec<String> {
+    let engine = wasmi::Engine::default();
+    let module = wasmi::Module::new(&engine, wasm).expect("validates");
+    module
+        .exports()
+        .filter(|export| matches!(export.ty(), wasmi::ExternType::Func(_)))
+        .map(|export| export.name().to_owned())
+        .collect()
+}
+
+/// A WASI command: `_start` calls `proc_exit` with 42 and prints nothing.
+const WASI_COMMAND: &str = r#"
+unsafe extern(struct { lib = "wasi_snapshot_preview1" }) static proc_exit: fn(u32) -> !;
+unsafe export("_start") static start = fn () -> () { proc_exit(42) };
+"#;
+
+#[test]
+fn a_program_with_only_exports_exports_just_those() {
+    let artifact = compile_exports(WASI_COMMAND).expect("compiles");
+    assert_eq!(exported_funcs(&artifact.wasm), vec!["_start".to_owned()]);
+}
+
+#[test]
+fn a_wasi_command_imports_only_wasi() {
+    // `must.print` is imported only when something prints.
+    let artifact = compile_exports(WASI_COMMAND).expect("compiles");
+    let engine = wasmi::Engine::default();
+    let module = wasmi::Module::new(&engine, &artifact.wasm[..]).expect("validates");
+    let imports: Vec<(String, String)> = module
+        .imports()
+        .map(|import| (import.module().to_owned(), import.name().to_owned()))
+        .collect();
+    assert_eq!(
+        imports,
+        vec![("wasi_snapshot_preview1".to_owned(), "proc_exit".to_owned())]
+    );
+}
+
+#[test]
+fn a_wasi_command_runs_in_a_host_that_links_only_wasi() {
+    let artifact = compile_exports(WASI_COMMAND).expect("compiles");
+    let engine = wasmi::Engine::default();
+    let module = wasmi::Module::new(&engine, &artifact.wasm[..]).expect("validates");
+    let mut store = wasmi::Store::new(&engine, None::<i32>);
+    let mut linker = wasmi::Linker::new(&engine);
+    linker
+        .func_wrap(
+            "wasi_snapshot_preview1",
+            "proc_exit",
+            |mut caller: wasmi::Caller<'_, Option<i32>>, code: i32| {
+                *caller.data_mut() = Some(code);
+            },
+        )
+        .expect("proc_exit");
+    let instance = linker
+        .instantiate_and_start(&mut store, &module)
+        .expect("instantiates");
+    let start = instance
+        .get_typed_func::<(), ()>(&store, "_start")
+        .expect("`_start` takes and returns nothing");
+    // `proc_exit` never returns; this host does, so the module traps after.
+    let _ = start.call(&mut store, ());
+    assert_eq!(*store.data(), Some(42));
+}
+
+#[test]
+fn an_export_takes_and_returns_values_at_the_targets_widths() {
+    let source = r#"
+unsafe export("mix") static mix = fn (a: u32, b: i8, c: u64) -> i32 {
+    if a != 4000000000 { return 1; }
+    if b != -2 { return 2; }
+    if c != 5 { return 3; };
+    -7
+};
+"#;
+    let artifact = compile_exports(source).expect("compiles");
+    let engine = wasmi::Engine::default();
+    let module = wasmi::Module::new(&engine, &artifact.wasm[..]).expect("validates");
+    let mut store = wasmi::Store::new(&engine, ());
+    let instance = wasmi::Linker::new(&engine)
+        .instantiate_and_start(&mut store, &module)
+        .expect("instantiates");
+    let mix = instance
+        .get_typed_func::<(i32, i32, i64), i32>(&store, "mix")
+        .expect("narrow values cross as i32");
+    assert_eq!(
+        mix.call(&mut store, (4_000_000_000_u32 as i32, -2, 5))
+            .expect("runs"),
+        -7
+    );
+}
+
+#[test]
+fn an_exported_function_is_compiled_with_the_targets_widths_and_called_with_them() {
+    // No wrapper: the export is the function itself, so the module's own
+    // call to it passes and gets back the same `i32` slots the host does.
+    let source = r#"
+unsafe export("half") static half = fn (x: u8, s: i8) -> i16 {
+    (x / 2).into::<i16>() + s.into::<i16>()
+};
+static main = fn () -> i64 { half(200, -5).into::<i64>() };
+"#;
+    let artifact = compile(source, "main()");
+    let engine = wasmi::Engine::default();
+    let module = wasmi::Module::new(&engine, &artifact.wasm[..]).expect("validates");
+    let mut store = wasmi::Store::new(&engine, ());
+    let instance = wasmi::Linker::new(&engine)
+        .instantiate_and_start(&mut store, &module)
+        .expect("instantiates");
+    let half = instance
+        .get_typed_func::<(i32, i32), i32>(&store, "half")
+        .expect("narrow values cross as i32");
+    assert_eq!(half.call(&mut store, (200, -5)).expect("runs"), 95);
+    let main = instance
+        .get_typed_func::<(), i64>(&store, "main")
+        .expect("main");
+    assert_eq!(main.call(&mut store, ()).expect("runs"), 95);
+}
+
+#[test]
+fn an_entry_and_the_programs_exports_are_exported_together() {
+    let source = r#"
+unsafe export("double") static double = fn (x: i64) -> i64 { x * 2 };
+static main = fn () -> i64 { double(21) };
+"#;
+    let artifact = compile(source, "main()");
+    let mut names = exported_funcs(&artifact.wasm);
+    names.sort();
+    assert_eq!(names, vec!["double".to_owned(), "main".to_owned()]);
+}
+
+#[test]
+fn a_name_the_module_exports_itself_is_refused() {
+    let source = r#"
+unsafe export("memory") static memory = fn () -> () {};
+"#;
+    assert_eq!(
+        compile_exports(source).err(),
+        Some(
+            "`memory` may not be exported as `memory`: the compiled module exports \
+             `memory` itself"
+                .to_owned()
+        )
+    );
+}
+
+#[test]
+fn an_export_taking_an_address_the_host_would_read_in_another_layout_is_refused() {
+    let source = r#"
+unsafe export("sum") static sum = fn (buf: u8.&raw, n: u32) -> u32 { n };
+"#;
+    assert_eq!(
+        compile_exports(source).err(),
+        Some(
+            "an address of type `u8.&raw` (its pointee is not in the byte layout the foreign \
+             side reads: values take 8-byte slots and record fields are ordered by name) in the \
+             `export` item `sum`'s signature is not supported by the wasm backend yet"
+                .to_owned()
+        )
+    );
+}
+
+#[test]
+fn an_export_passing_a_value_with_no_foreign_shape_is_refused() {
+    for (source, ty) in [
+        (
+            r#"unsafe export("f") static f = fn (x: struct { b: bool }) -> () {};"#,
+            "struct { b: bool }",
+        ),
+        (
+            r#"unsafe export("f") static f = fn () -> str { "x" };"#,
+            "str",
+        ),
+    ] {
+        let message = compile_exports(source).err().unwrap_or_default();
+        assert!(
+            message.starts_with(&format!("a value of type `{ty}` passed by value")),
+            "{message:?} for {source}"
+        );
+        assert!(
+            message.ends_with(
+                "in the `export` item `f`'s signature is not supported by the wasm backend yet"
+            ),
+            "{message:?}"
+        );
+    }
+}
+
+#[test]
+fn an_export_of_an_extern_item_is_refused_by_name() {
+    let source = r#"
+const wasi = struct { lib = "wasi_snapshot_preview1" };
+unsafe extern(wasi) static proc_exit: fn(u32) -> !;
+unsafe export("exit") static exit = proc_exit;
+"#;
+    assert_eq!(
+        compile_exports(source).err(),
+        Some(
+            "the `export` item `exit`, whose value is an `extern` item (export a function \
+             that calls it) is not supported by the wasm backend yet"
+                .to_owned()
+        )
+    );
+}
+
+#[test]
+fn a_program_with_no_entry_may_export_main() {
+    let source = r#"
+unsafe export("main") static run = fn () -> i64 { 42 };
+"#;
+    let artifact = compile_exports(source).expect("nothing else takes `main`");
+    assert_eq!(exported_funcs(&artifact.wasm), vec!["main".to_owned()]);
+}
+
+#[test]
+fn an_export_may_not_take_the_entrys_name() {
+    let source = r#"
+unsafe export("main") static run = fn () -> i64 { 42 };
+static main = fn () -> i64 { 1 };
+"#;
+    assert_eq!(
+        harness::on_budget(|| {
+            let db = RootDatabase::default();
+            let loc = harness::prepare(&db, source, "main()");
+            codegen_wasm::compile(&db, &loc)
+                .err()
+                .map(|err| err.message())
+        }),
+        Some(
+            "`run` may not be exported as `main`: the compiled module exports `main` itself"
+                .to_owned()
+        )
+    );
 }

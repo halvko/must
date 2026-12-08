@@ -35,7 +35,7 @@ use mir::{
 
 use rustc_hash::FxHashMap;
 
-use crate::layout::{self, EqSlot, ForeignSlot, SLOT_BYTES, Unsupported};
+use crate::layout::{self, EqSlot, ForeignSignature, ForeignSlot, SLOT_BYTES, Unsupported};
 use crate::mono::{CallTarget, InstanceKey, Mono, PointerOp, Refusal};
 use crate::wasm::{FuncBody, ValType};
 use crate::{StaticData, TrapKey, TrapKind, Traps};
@@ -107,19 +107,18 @@ const PAGE_BYTES: i64 = 65_536;
 enum CallSignature<'a> {
     /// A function of this module: `i64` slots both ways.
     Module { params: u32, results: u32 },
-    /// An `extern` import: each slot at the target's width.
-    Foreign {
-        params: &'a [ForeignSlot],
-        results: &'a [ForeignSlot],
-    },
+    /// An `extern` import or an exported function: each slot at the
+    /// target's width.
+    Foreign(&'a ForeignSignature),
 }
 
 pub struct Emitter<'a, 'db> {
     pub mono: &'a mut Mono<'db>,
     pub data: &'a mut StaticData,
     pub traps: &'a mut Traps,
-    /// Function index of the imported `print`.
-    pub print: u32,
+    /// Function index of the imported `print`, declared iff a reachable
+    /// body prints.
+    pub print: Option<u32>,
     /// Function index of the generated `str_eq` helper.
     pub str_eq: u32,
     /// Global index of `trap_code`.
@@ -140,6 +139,10 @@ pub struct Emitter<'a, 'db> {
     /// defined function (imports own the low index space), so this map is
     /// complete before the first body is written.
     pub extern_imports: &'a FxHashMap<hir::ExternLink, u32>,
+    /// The boundary signature of each instance an `export` item names. It
+    /// is compiled at the target's widths, as the host calls it, and the
+    /// module's own calls to it use the same signature.
+    pub exported: &'a FxHashMap<InstanceKey, ForeignSignature>,
 }
 
 /// Per-function emission state.
@@ -170,6 +173,9 @@ struct Ctx<'db> {
     /// the statement being emitted.
     scratch: Vec<u32>,
     scratch_used: u32,
+    /// The result slot of an exported instance, which `Return` hands back
+    /// at its target width.
+    foreign_result: Option<ForeignSlot>,
 }
 
 impl<'db> Ctx<'db> {
@@ -213,17 +219,33 @@ impl<'a, 'db> Emitter<'a, 'db> {
         let mir = &mir::mir_checked(self.db(), key.func.value.item.to_id(self.db())).bodies
             [key.func.value.body];
         let entry_expr = mir.blocks[mir.entry].terminator.origin;
-        let mut params = Vec::new();
-        for param in &mir.params {
-            let count = layout::slots(self.db(), &analysis.locals[raw(param)])
-                .map_err(|err| Refusal::from_layout(err, &key.func.value.item, entry_expr))?;
-            for _ in 0..count {
-                params.push(ValType::I64);
-            }
+        let slots = |local| {
+            layout::slots(self.db(), &analysis.locals[raw(local)])
+                .map_err(|err| Refusal::from_layout(err, &key.func.value.item, entry_expr))
+        };
+        let widths = (mir.params.iter())
+            .map(|&param| slots(param))
+            .collect::<Result<Vec<_>, _>>()?;
+        let count = slots(mir.return_local())?;
+        let Some(foreign) = self.exported.get(key) else {
+            let params = vec![ValType::I64; widths.iter().sum::<u32>() as usize];
+            return Ok((params, vec![ValType::I64; count as usize]));
+        };
+        // Both views come from the one declared signature, so each value's
+        // slots agree unless this backend lays a type out two ways.
+        let one_slot = |slot: Option<ForeignSlot>| u32::from(slot.is_some());
+        let agree = widths.len() == foreign.params.len()
+            && (widths.iter().zip(&foreign.params)).all(|(&width, &slot)| width == one_slot(slot))
+            && count == one_slot(foreign.result);
+        if !agree {
+            return Err(Refusal::new(
+                "an `export` whose signature is laid out two ways (that is a bug in the wasm \
+                 backend, not in your program)",
+                &key.func.value.item,
+                entry_expr,
+            ));
         }
-        let count = layout::slots(self.db(), &analysis.locals[raw(mir.return_local())])
-            .map_err(|err| Refusal::from_layout(err, &key.func.value.item, entry_expr))?;
-        Ok((params, vec![ValType::I64; count as usize]))
+        Ok((foreign.param_types(), foreign.result_types()))
     }
 
     /// Emit the body of `key`, the instance registered `index`-th.
@@ -270,6 +292,21 @@ impl<'a, 'db> Emitter<'a, 'db> {
                 base[raw(id)] = first;
             }
         }
+        // An exported instance takes a narrow parameter at its target width:
+        // it is widened, on entry, into an `i64` local the body reads.
+        let foreign = self.exported.get(key);
+        let mut widened = Vec::new();
+        if let Some(foreign) = foreign {
+            for (param, slot) in mir.params.iter().zip(&foreign.params) {
+                // `signature` checked that a slot's parameter is one slot.
+                let Some(slot @ ForeignSlot::Narrow { .. }) = *slot else {
+                    continue;
+                };
+                let local = body.local(ValType::I64);
+                widened.push((base[raw(param)], local, slot));
+                base[raw(param)] = local;
+            }
+        }
         // Frame slots, in local order. A borrowed parameter arrives in wasm
         // locals like any other and is copied into its slot on entry.
         let fp = borrowed.contains(&true).then(|| body.local(ValType::I64));
@@ -309,8 +346,14 @@ impl<'a, 'db> Emitter<'a, 'db> {
             current: 0,
             scratch: Vec::new(),
             scratch_used: 0,
+            foreign_result: foreign.and_then(|foreign| foreign.result),
         };
 
+        for (param, local, slot) in widened {
+            ctx.body.local_get(param);
+            slot.emit_from_foreign(&mut ctx.body);
+            ctx.body.local_set(local);
+        }
         if let Some(fp) = fp {
             self.prologue(&mut ctx, fp, frame_bytes);
         }
@@ -1737,12 +1780,20 @@ impl<'a, 'db> Emitter<'a, 'db> {
                                 origin,
                             ));
                         };
+                        let Some(print) = self.print else {
+                            return Err(Refusal::new(
+                                "a `print` the module never imported (that is a bug in \
+                                 the wasm backend, not in your program)",
+                                &ctx.loc,
+                                origin,
+                            ));
+                        };
                         let (src, _) = self.operand(ctx, op, origin)?;
                         self.push_range(ctx, &src, 0, 1, origin)?;
                         ctx.body.i32_wrap_i64();
                         self.push_range(ctx, &src, 1, 1, origin)?;
                         ctx.body.i32_wrap_i64();
-                        ctx.body.call(self.print);
+                        ctx.body.call(print);
                     }
                     Some(CallTarget::Panic) => {
                         // A literal message can be baked into the trap
@@ -1819,16 +1870,22 @@ impl<'a, 'db> Emitter<'a, 'db> {
                             ));
                         };
                         let index = self.func_indices[slot as usize];
+                        // An exported callee takes the signature the host
+                        // calls it with.
+                        let signature = match self.exported.get(&callee) {
+                            Some(foreign) => CallSignature::Foreign(foreign),
+                            None => CallSignature::Module {
+                                params: expected,
+                                results,
+                            },
+                        };
                         self.direct_call(
                             ctx,
                             args,
                             *dest,
                             origin,
                             index,
-                            CallSignature::Module {
-                                params: expected,
-                                results,
-                            },
+                            signature,
                             format_args!("a function"),
                         )?;
                     }
@@ -1837,8 +1894,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
                     Some(CallTarget::Extern {
                         name,
                         link,
-                        params,
-                        results,
+                        signature,
                         ..
                     }) => {
                         let Some(&index) = self.extern_imports.get(&link) else {
@@ -1854,10 +1910,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
                             *dest,
                             origin,
                             index,
-                            CallSignature::Foreign {
-                                params: &params,
-                                results: &results,
-                            },
+                            CallSignature::Foreign(&signature),
                             format_args!("an `extern` item"),
                         )?;
                     }
@@ -1890,6 +1943,9 @@ impl<'a, 'db> Emitter<'a, 'db> {
                 }
                 for slot in 0..width {
                     ctx.body.local_get(base + slot);
+                }
+                if let Some(slot) = ctx.foreign_result {
+                    slot.emit_to_foreign(&mut ctx.body);
                 }
                 // Pop this call's frame.
                 if let (Some(fp), Some(sp)) = (ctx.fp, self.stack_pointer) {
@@ -1924,8 +1980,8 @@ impl<'a, 'db> Emitter<'a, 'db> {
 
     /// Emit one direct `call`: push the arguments, guard the arity, call
     /// `index`, and reconcile the callee's result count with the
-    /// destination's width. A [`CallSignature::Foreign`] callee, an `extern`
-    /// import, takes each slot at its target width.
+    /// destination's width. A [`CallSignature::Foreign`] callee (an `extern`
+    /// import or an exported function) takes each slot at its target width.
     ///
     /// The arity guard is defense in depth. Under the dispatch-loop shape
     /// stray operands are LEGALLY abandoned at every block exit, so a
@@ -1950,9 +2006,10 @@ impl<'a, 'db> Emitter<'a, 'db> {
     ) -> Result<(), Refusal> {
         let (expected, results) = match signature {
             CallSignature::Module { params, results } => (params, results),
-            CallSignature::Foreign { params, results } => {
-                (params.len() as u32, results.len() as u32)
-            }
+            CallSignature::Foreign(foreign) => (
+                foreign.params.iter().flatten().count() as u32,
+                u32::from(foreign.result.is_some()),
+            ),
         };
         let arity_bug = |ctx: &Ctx<'db>, pushed: u32| {
             Refusal::new(
@@ -1966,19 +2023,19 @@ impl<'a, 'db> Emitter<'a, 'db> {
             )
         };
         let mut pushed = 0;
-        for op in args {
+        for (i, op) in args.iter().enumerate() {
             let (src, ty) = self.operand(ctx, op, origin)?;
             let width = self.slots(ctx, &ty, origin)?;
             if pushed + width > expected {
                 return Err(arity_bug(ctx, pushed + width));
             }
-            match signature {
-                CallSignature::Module { .. } => self.push_range(ctx, &src, 0, width, origin)?,
-                CallSignature::Foreign { params, .. } => {
-                    for slot in 0..width {
-                        self.push_range(ctx, &src, slot, 1, origin)?;
-                        params[(pushed + slot) as usize].emit_to_foreign(&mut ctx.body);
-                    }
+            self.push_range(ctx, &src, 0, width, origin)?;
+            if let CallSignature::Foreign(foreign) = signature {
+                // A boundary value is one slot (`ForeignSignature`).
+                match foreign.params.get(i) {
+                    Some(Some(slot)) if width == 1 => slot.emit_to_foreign(&mut ctx.body),
+                    Some(None) if width == 0 => {}
+                    _ => return Err(arity_bug(ctx, pushed + width)),
                 }
             }
             pushed += width;
@@ -1987,10 +2044,9 @@ impl<'a, 'db> Emitter<'a, 'db> {
             return Err(arity_bug(ctx, pushed));
         }
         ctx.body.call(index);
-        // A foreign result is at most one slot (`layout::foreign_slots`).
-        if let CallSignature::Foreign {
-            results: [slot], ..
-        } = signature
+        if let CallSignature::Foreign(ForeignSignature {
+            result: Some(slot), ..
+        }) = signature
         {
             slot.emit_from_foreign(&mut ctx.body);
         }

@@ -20,7 +20,7 @@ pub fn check(paths: &[String]) -> i32 {
     let mut sources = Sources::default();
     let mut files = Vec::new();
     for path in paths {
-        match sources.load(&mut db, path, str::to_owned) {
+        match sources.load(&mut db, path) {
             Ok(file) => files.push(file),
             Err(message) => {
                 eprintln!("{message}");

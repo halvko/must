@@ -21,7 +21,7 @@
 //! into an integer, there is no `size_of`, `add`/`offset`/`copy` count
 //! elements rather than bytes, and an `extern` signature may carry an
 //! address only to 64-bit integers or arrays of them (see
-//! [`foreign_slots`]).
+//! [`foreign_slot`]).
 //!
 //! **Field order is MIR's canonical order — which for records means
 //! NAME-SORTED, not definition order (X14).** The definition-ordering
@@ -496,19 +496,19 @@ impl ForeignSlot {
     }
 }
 
-/// The import-boundary slots of one parameter or result of type `ty`.
+/// The boundary slot of one parameter or result of type `ty`.
 ///
-/// A scalar or an address is one slot; `()` and `!` cross as nothing.
+/// A scalar or an address is one slot; `()` and `!` cross as none.
 /// Anything else passed by value is refused: this backend's slots are not
 /// the layout a foreign side reads it in.
-pub fn foreign_slots(ty: &Ty) -> Layout<Vec<ForeignSlot>> {
-    let narrow = |signed| Ok(vec![ForeignSlot::Narrow { signed }]);
+pub fn foreign_slot(ty: &Ty) -> Layout<Option<ForeignSlot>> {
+    let narrow = |signed| Ok(Some(ForeignSlot::Narrow { signed }));
     match ty {
         Ty::Int(kind) => match kind.bits() {
             Some(bits) if bits <= 32 => narrow(kind.is_signed()),
             // TODO: halvko/must#305: `usize`/`isize` are 64 bits in this
             // backend, so they cross wide until they follow the target.
-            _ => Ok(vec![ForeignSlot::Wide]),
+            _ => Ok(Some(ForeignSlot::Wide)),
         },
         Ty::Bool | Ty::Char => narrow(false),
         // A wasm32 address: the slot holds it zero-extended.
@@ -530,13 +530,43 @@ pub fn foreign_slots(ty: &Ty) -> Layout<Vec<ForeignSlot>> {
         }
         // TODO: halvko/must#304: a fixed-layout record or enum crosses by
         // value once it has a foreign layout.
-        Ty::Unit | Ty::Never => Ok(Vec::new()),
+        Ty::Unit | Ty::Never => Ok(None),
         _ => Err(Unsupported::new(format!(
             "a value of type `{}` passed by value (a foreign signature takes scalars and \
              addresses: this backend lays `str`, records, arrays, enums and function values \
              out in slots the foreign side does not read)",
             ty.display()
         ))),
+    }
+}
+
+/// A signature as it crosses the module's boundary, as an `extern` import
+/// or an `export`: each value is at most one slot ([`foreign_slot`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForeignSignature {
+    /// One entry per parameter, in order.
+    pub params: Vec<Option<ForeignSlot>>,
+    pub result: Option<ForeignSlot>,
+}
+
+impl ForeignSignature {
+    pub fn new(params: &[Ty], ret: &Ty) -> Layout<Self> {
+        Ok(ForeignSignature {
+            params: params.iter().map(foreign_slot).collect::<Layout<_>>()?,
+            result: foreign_slot(ret)?,
+        })
+    }
+
+    pub fn param_types(&self) -> Vec<ValType> {
+        self.params
+            .iter()
+            .flatten()
+            .map(|slot| slot.val_type())
+            .collect()
+    }
+
+    pub fn result_types(&self) -> Vec<ValType> {
+        self.result.iter().map(|slot| slot.val_type()).collect()
     }
 }
 
@@ -623,11 +653,11 @@ mod tests {
             elem: Arc::new(Ty::Int(IntKind::U8)),
             len: ConstArgValue::Int(4),
         });
-        assert!(foreign_slots(&bytes).is_err());
+        assert!(foreign_slot(&bytes).is_err());
         let words = borrow(Ty::Int(IntKind::U64));
         assert_eq!(
-            foreign_slots(&words),
-            Ok(vec![ForeignSlot::Narrow { signed: false }])
+            foreign_slot(&words),
+            Ok(Some(ForeignSlot::Narrow { signed: false }))
         );
     }
 }

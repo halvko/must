@@ -1020,12 +1020,12 @@ fn retired_lifetime_in_return_type_desyncs_the_rest_of_the_item() {
         expect![[r#"
             25..26: borrow types are spelled postfix: `T.&` / `T.&mut`
             26..27: unterminated character literal: expected a closing `'`
-            27..28: expected an item (`static`, `const`, `type`, `trait`, `extern`, `unsafe` or `use`)
-            29..32: expected an item (`static`, `const`, `type`, `trait`, `extern`, `unsafe` or `use`)
-            33..34: expected an item (`static`, `const`, `type`, `trait`, `extern`, `unsafe` or `use`)
-            35..36: expected an item (`static`, `const`, `type`, `trait`, `extern`, `unsafe` or `use`)
-            37..38: expected an item (`static`, `const`, `type`, `trait`, `extern`, `unsafe` or `use`)
-            38..39: expected an item (`static`, `const`, `type`, `trait`, `extern`, `unsafe` or `use`)
+            27..28: expected an item (`static`, `const`, `type`, `trait`, `extern`, `export`, `unsafe` or `use`)
+            29..32: expected an item (`static`, `const`, `type`, `trait`, `extern`, `export`, `unsafe` or `use`)
+            33..34: expected an item (`static`, `const`, `type`, `trait`, `extern`, `export`, `unsafe` or `use`)
+            35..36: expected an item (`static`, `const`, `type`, `trait`, `extern`, `export`, `unsafe` or `use`)
+            37..38: expected an item (`static`, `const`, `type`, `trait`, `extern`, `export`, `unsafe` or `use`)
+            38..39: expected an item (`static`, `const`, `type`, `trait`, `extern`, `export`, `unsafe` or `use`)
         "#]],
     );
     // Not lifetime-specific: any type token `type_` refuses desyncs the
@@ -1041,11 +1041,11 @@ fn retired_lifetime_in_return_type_desyncs_the_rest_of_the_item() {
         expect![[r#"
             23..24: expected `;`
             25..26: expected a type
-            27..30: expected an item (`static`, `const`, `type`, `trait`, `extern`, `unsafe` or `use`)
-            31..32: expected an item (`static`, `const`, `type`, `trait`, `extern`, `unsafe` or `use`)
-            33..34: expected an item (`static`, `const`, `type`, `trait`, `extern`, `unsafe` or `use`)
-            35..36: expected an item (`static`, `const`, `type`, `trait`, `extern`, `unsafe` or `use`)
-            36..37: expected an item (`static`, `const`, `type`, `trait`, `extern`, `unsafe` or `use`)
+            27..30: expected an item (`static`, `const`, `type`, `trait`, `extern`, `export`, `unsafe` or `use`)
+            31..32: expected an item (`static`, `const`, `type`, `trait`, `extern`, `export`, `unsafe` or `use`)
+            33..34: expected an item (`static`, `const`, `type`, `trait`, `extern`, `export`, `unsafe` or `use`)
+            35..36: expected an item (`static`, `const`, `type`, `trait`, `extern`, `export`, `unsafe` or `use`)
+            36..37: expected an item (`static`, `const`, `type`, `trait`, `extern`, `export`, `unsafe` or `use`)
         "#]],
     );
 }
@@ -1077,12 +1077,12 @@ fn retired_lifetime_in_struct_field_desyncs_the_rest_of_the_item() {
         expect![[r#"
             22..23: borrow types are spelled postfix: `T.&` / `T.&mut`
             23..24: unterminated character literal: expected a closing `'`
-            24..25: expected an item (`static`, `const`, `type`, `trait`, `extern`, `unsafe` or `use`)
-            26..29: expected an item (`static`, `const`, `type`, `trait`, `extern`, `unsafe` or `use`)
-            30..31: expected an item (`static`, `const`, `type`, `trait`, `extern`, `unsafe` or `use`)
-            32..33: expected an item (`static`, `const`, `type`, `trait`, `extern`, `unsafe` or `use`)
-            34..35: expected an item (`static`, `const`, `type`, `trait`, `extern`, `unsafe` or `use`)
-            35..36: expected an item (`static`, `const`, `type`, `trait`, `extern`, `unsafe` or `use`)
+            24..25: expected an item (`static`, `const`, `type`, `trait`, `extern`, `export`, `unsafe` or `use`)
+            26..29: expected an item (`static`, `const`, `type`, `trait`, `extern`, `export`, `unsafe` or `use`)
+            30..31: expected an item (`static`, `const`, `type`, `trait`, `extern`, `export`, `unsafe` or `use`)
+            32..33: expected an item (`static`, `const`, `type`, `trait`, `extern`, `export`, `unsafe` or `use`)
+            34..35: expected an item (`static`, `const`, `type`, `trait`, `extern`, `export`, `unsafe` or `use`)
+            35..36: expected an item (`static`, `const`, `type`, `trait`, `extern`, `export`, `unsafe` or `use`)
         "#]],
     );
     // The tail cascade is identical, and both snippets actually run the
@@ -1104,11 +1104,11 @@ fn retired_lifetime_in_struct_field_desyncs_the_rest_of_the_item() {
         expect![[r#"
             20..21: expected `}`
             22..23: expected a type
-            24..27: expected an item (`static`, `const`, `type`, `trait`, `extern`, `unsafe` or `use`)
-            28..29: expected an item (`static`, `const`, `type`, `trait`, `extern`, `unsafe` or `use`)
-            30..31: expected an item (`static`, `const`, `type`, `trait`, `extern`, `unsafe` or `use`)
-            32..33: expected an item (`static`, `const`, `type`, `trait`, `extern`, `unsafe` or `use`)
-            33..34: expected an item (`static`, `const`, `type`, `trait`, `extern`, `unsafe` or `use`)
+            24..27: expected an item (`static`, `const`, `type`, `trait`, `extern`, `export`, `unsafe` or `use`)
+            28..29: expected an item (`static`, `const`, `type`, `trait`, `extern`, `export`, `unsafe` or `use`)
+            30..31: expected an item (`static`, `const`, `type`, `trait`, `extern`, `export`, `unsafe` or `use`)
+            32..33: expected an item (`static`, `const`, `type`, `trait`, `extern`, `export`, `unsafe` or `use`)
+            33..34: expected an item (`static`, `const`, `type`, `trait`, `extern`, `export`, `unsafe` or `use`)
         "#]],
     );
 }

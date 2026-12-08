@@ -205,7 +205,7 @@ fn read_record(record: &ast::RecordExpr) -> Result<String, RecordProblem> {
             "lib" => &mut lib,
             "abi" => {
                 return Err(RecordProblem {
-                    remove_abi: Some(syntax::list_element_range(field.syntax())),
+                    remove_abi: Some(syntax::list_element_range(field.syntax().clone())),
                     ..RecordProblem::at(range, diag::PROVIDER_ABI_UNSUPPORTED.to_owned())
                 });
             }

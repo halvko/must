@@ -276,6 +276,13 @@ unsafe extern(struct { lib = "wasi_snapshot_preview1" }) static fd_close: fn(u32
 "#,
     ),
     (
+        "export items",
+        r#"
+unsafe export("_start") static start = fn () -> () { tick(); };
+static tick = fn () -> () {};
+"#,
+    ),
+    (
         "newtype pattern in a match arm",
         r#"
 type Shape = enum { Circle(usize), Point };

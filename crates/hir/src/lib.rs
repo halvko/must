@@ -329,6 +329,63 @@ pub fn is_extern<'db>(db: &'db dyn Db, item: ItemId<'db>) -> bool {
         .is_some_and(|data| data.is_extern)
 }
 
+/// The name the host calls an `export` item by. `None` for every other item.
+#[salsa::tracked(returns(ref))]
+pub fn export_name<'db>(db: &'db dyn Db, item: ItemId<'db>) -> Option<String> {
+    item_data(db, item)
+        .as_ref()
+        .and_then(|data| data.export_name.clone())
+}
+
+/// The `export` items of `library`, in item order, each with its name.
+#[salsa::tracked(returns(ref))]
+pub fn library_exports<'db>(
+    db: &'db dyn Db,
+    library: library::LibraryId<'db>,
+) -> Vec<(String, ItemLoc)> {
+    library::library_item_ids(db, library)
+        .iter()
+        .filter_map(|&item| Some((export_name(db, item).clone()?, item_loc(db, item))))
+        .collect()
+}
+
+/// The `export` items of `library` whose name another of its `export` items
+/// also takes, each paired with the first such other item. In item order.
+#[salsa::tracked(returns(ref))]
+pub fn export_name_clashes<'db>(
+    db: &'db dyn Db,
+    library: library::LibraryId<'db>,
+) -> Vec<(ItemLoc, ItemLoc)> {
+    let exports = library_exports(db, library);
+    let mut by_name: rustc_hash::FxHashMap<&str, Vec<&ItemLoc>> = Default::default();
+    for (name, item) in exports {
+        by_name.entry(name).or_default().push(item);
+    }
+    let mut clashes = Vec::new();
+    for (name, item) in exports {
+        let namesakes = &by_name[name.as_str()];
+        if let Some(&other) = namesakes.iter().find(|&&other| other != item) {
+            clashes.push((item.clone(), other.clone()));
+        }
+    }
+    clashes
+}
+
+/// What is wrong with `item` as an `export`, on any host: the host calls
+/// one function, so the value must be a function and not generic. Which
+/// types its signature may hold is the backend's call, as for an `extern`
+/// (P05).
+fn export_problem(db: &dyn Db, item: ItemId<'_>) -> Option<String> {
+    if is_generic_body(db, item) {
+        return Some(diag::EXPORT_NOT_GENERIC.to_owned());
+    }
+    match ty::signature(db, item) {
+        Ty::Fn(_) => None,
+        ty if ty.contains_error() => None,
+        _ => Some(diag::EXPORT_IS_A_FN.to_owned()),
+    }
+}
+
 /// The `extern` items of `library` that declare a link (E6) another of its
 /// `extern` items also declares with a different type, each paired with
 /// the first such other item. In item order.
@@ -420,6 +477,7 @@ pub fn item_data<'db>(db: &'db dyn Db, item: ItemId<'db>) -> Option<item_tree::I
             // A member is DEFINED where it is declared; an `extern` item is the
             // one value in the language that is not.
             is_extern: false,
+            export_name: None,
         });
     }
     if let Some(decl) = synthetic_decl(db, item) {
@@ -432,6 +490,7 @@ pub fn item_data<'db>(db: &'db dyn Db, item: ItemId<'db>) -> Option<item_tree::I
             // them can be dropped on the floor.
             only_move: false,
             is_extern: false,
+            export_name: None,
         });
     }
     item_tree::item_tree(db, item.file(db))
@@ -1931,7 +1990,10 @@ pub fn file_diagnostics(db: &dyn Db, file: SourceFile) -> Vec<Diagnostic> {
         let Some(name) = item_source(db, item).and_then(|it| it.name()) else {
             continue;
         };
-        if !name.is_hole() {
+        // An `export` item is used by the host, under its export name, so
+        // `export("_start") static _` is the natural spelling of one this
+        // side never calls.
+        if !name.is_hole() || export_name(db, item).is_some() {
             continue;
         }
         diagnostics.push(Diagnostic {
@@ -2336,6 +2398,51 @@ pub fn range_diagnostics(db: &dyn Db, file: SourceFile) -> Vec<Diagnostic> {
                     file: other.file,
                     range: n.syntax().text_range(),
                     message: "also declared here".to_owned(),
+                })
+                .into_iter()
+                .collect(),
+        });
+    }
+
+    for &item in file_item_ids(db, file) {
+        if export_name(db, item).is_none() {
+            continue;
+        }
+        let (Some(message), Some(name)) =
+            (export_problem(db, item), item_name(&item_loc(db, item)))
+        else {
+            continue;
+        };
+        diagnostics.push(Diagnostic {
+            range: name.syntax().text_range(),
+            severity: Severity::Error,
+            message,
+            fix: None,
+            related: Vec::new(),
+        });
+    }
+
+    // One host name exported twice: the host would have two answers to one
+    // name, so each export carries the error and points at the other.
+    for (item, other) in export_name_clashes(db, library::library_of(db, file)) {
+        if item.file != file {
+            continue;
+        }
+        let (Some(name), Some(item_name_node)) =
+            (export_name(db, item.to_id(db)).as_deref(), item_name(item))
+        else {
+            continue;
+        };
+        diagnostics.push(Diagnostic {
+            range: item_name_node.syntax().text_range(),
+            severity: Severity::Error,
+            message: diag::export_name_clash(name, other.display_name()),
+            fix: None,
+            related: item_name(other)
+                .map(|n| RelatedInfo {
+                    file: other.file,
+                    range: n.syntax().text_range(),
+                    message: "also exported here".to_owned(),
                 })
                 .into_iter()
                 .collect(),

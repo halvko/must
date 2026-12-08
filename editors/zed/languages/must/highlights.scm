@@ -15,7 +15,7 @@
 "return" @keyword
 "fn" @keyword
 ["static" "const" "type" "struct" "enum" "trait" "let"] @keyword
-["mut" "pub" "raw" "unsafe" "extern" "shared"] @keyword
+["mut" "pub" "raw" "unsafe" "extern" "export" "shared"] @keyword
 ["as" "use" "with" "only" "impl" "for" "requires"] @keyword
 ["+" "-" "*" "/" "%" "==" "!=" "<" ">" "<=" ">=" "=" "&" "->" "=>"] @operator
 ["(" ")" "{" "}" "[" "]"] @punctuation.bracket
