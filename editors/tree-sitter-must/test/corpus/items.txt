@@ -90,6 +90,26 @@ unsafe extern(libc, "write") static write: fn() -> ();
         (unit_type)))))
 
 ==================
+Export item
+==================
+
+unsafe export("_start") static start = fn () -> () {};
+
+---
+
+(source_file
+  (static_item
+    (export_name
+      (string
+        (string_content)))
+    (identifier)
+    (fn_literal
+      (param_list)
+      (ret_type
+        (unit_type))
+      (block_expr))))
+
+==================
 Trait with requires and impl
 ==================
 

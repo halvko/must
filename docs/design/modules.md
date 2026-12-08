@@ -28,7 +28,9 @@
   resolved names across files, so a fully typed caller in one file fills a hole in another,
   and trait impls and coherence are library-wide, so a dot-call needs no import of the trait
   that answers it. A trait is imported only to name it, as a bound or an impl head, or to tell
-  two traits apart. Items exported across the library boundary need written signatures.
+  two traits apart. `export` names (G33) are library-wide too: a library compiles to one
+  module, so every file's exports are its exports. Items exported across the library boundary
+  need written signatures.
 - **M06** A broken `use` (a missing module or name, a name declared twice there, a syntax error)
   stops the program only where its file names what it imports: the name traps with the `use`'s
   error. Code that never names it runs. A name the file declares or imports more than once traps the

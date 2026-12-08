@@ -78,6 +78,12 @@ pub fn new_library(db: &mut dyn Db, root: &str, files: Vec<(String, String)>) ->
     files
 }
 
+/// Replaces `file`'s text.
+pub fn set_file_text(db: &mut dyn Db, file: SourceFile, text: String) {
+    use salsa::Setter as _;
+    file.set_text(db).to(text);
+}
+
 /// Creates a standalone file: one with no `must.toml` above it.
 pub fn new_standalone(db: &mut dyn Db, path: String, text: String) -> SourceFile {
     use salsa::Setter as _;

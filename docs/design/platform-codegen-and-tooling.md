@@ -45,9 +45,9 @@
   declared `unsafe fn`); an
   unknown pair is refused at the call, naming the pair and what the interpreter provides, so a
   program may declare what it never reaches.
-- **P06** The wasm backend. A compiled module's entire host dependency is one builtin import,
-  plus one per `extern` pair the program itself calls (P05): no allocator, no GC, no unwinder, no
-  scheduler, no support library, no start function, no runtime initialization; statics are
+- **P06** The wasm backend. A compiled module's entire host dependency is the `print` builtin's
+  import when something prints, plus one per `extern` pair the program itself calls (P05): no allocator, no GC, no unwinder, no
+  scheduler, no support library, no wasm start section, no runtime initialization; statics are
   const-evaluated at compile time and baked in. The encoder is hand-rolled with no runtime
   dependencies. Monomorphization happens at codegen, licensed by X11, and a differential
   harness makes the law executable: every supported example and targeted programs run under
@@ -72,14 +72,23 @@
   a local live in its frame exactly as a borrow does; `add`/`offset` step by the pointee's size
   in bytes (8 per slot), `copy` is `memory.copy` (skipped at length 0), `dangling()` is an
   address past 4GiB, and `==` compares addresses (M03 leaves the rest unspecified). Nothing the
-  interpreter detects as UB is checked. An address in an `extern` signature, raw or borrow, is
-  refused unless it points to 64-bit integers or arrays of them: the foreign side would read
+  interpreter detects as UB is checked. An address in a signature that crosses the boundary,
+  an `extern`'s or an `export`'s, raw or borrow, is refused unless it points to 64-bit integers
+  or arrays of them: the foreign side would read
   narrower values' slots as bytes, and record fields in definition order rather than this
-  backend's name-sorted order (X14). A scalar in an `extern` signature crosses at the
-  target's width: an integer of 32 bits or fewer, `bool`, `char` and an address as `i32`, and
-  any other integer as `i64` (`usize` and `isize` too, until they follow the target, #305), so
-  a stock WASI engine accepts the imports. A `str`, record, array, enum or function value
-  passed by value is refused: nothing foreign reads this backend's slots.
+  backend's name-sorted order (X14). A scalar in an `extern` or `export` signature crosses at
+  the target's width: an integer of 32 bits or fewer, `bool`, `char` and an address as `i32`,
+  and any other integer as `i64` (`usize` and `isize` too, until they follow the target,
+  #305), so a stock WASI engine accepts the imports. A `str`, record, array, enum or function
+  value passed by value is refused: nothing foreign reads this backend's slots. An `export`
+  whose value is an `extern` item is refused too, for now (#327). Each `export` item (G33)
+  is compiled with its signature at those widths and exported under its name; the module's
+  own calls to it use the same signature. Without `-e`, a project with `export` items is
+  compiled from them alone (a WASI command's `_start`), and one with none takes `main()`
+  when `main` names a value in the file's scope. `-e` adds an entry, exported as `main`,
+  beside the exports. The entry is found in the named file but the exports in the whole
+  library, which compiles to one module (M05). No item can export a name the module exports
+  itself (`memory`, the trap globals, the entry's `main`).
   Monomorphization's own limits are refusals too: a body that recurs at an ever-new
   instantiation of itself is named after a fixed number of re-entries counted across the whole
   cycle (polymorphic recursion), and a call chain too deep to walk safely — even one with

@@ -6,6 +6,7 @@ mod block_statements;
 mod capabilities;
 mod const_items;
 mod destructuring;
+mod export_items;
 mod expressions;
 mod extern_items;
 mod generics;

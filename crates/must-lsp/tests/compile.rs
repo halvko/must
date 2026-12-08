@@ -264,33 +264,44 @@ fn missing_arguments_are_usage_errors() {
 
 #[test]
 fn a_file_syntax_error_that_swallows_the_entry_exits_like_check() {
-    // An unterminated string eats everything after it, including the
-    // injected entry item — the honest report is the file's own syntax
-    // error, and `compile` must fail the same way `check` does on this
-    // same file: it is the file's fault, not a bad `-e` usage.
+    // An unterminated string eats everything after it: the `main` a
+    // default entry would find, or the item `-e` injects. Either way the
+    // honest report is the file's own syntax error, and `compile` must
+    // fail the same way `check` does: it is the file's fault, not a bad
+    // entry.
     let source = fixture(
         "unterminated",
         "static s = \"oops;\nstatic main = fn { print(s); };",
     );
     let wasm = out_path("unterminated");
-    let _ = std::fs::remove_file(&wasm);
-    let (message, code) = run(&[
-        "compile",
-        source.to_str().unwrap(),
-        "-o",
-        wasm.to_str().unwrap(),
-    ]);
     let (check_message, check_code) = run(&["check", source.to_str().unwrap()]);
-    assert_eq!(
-        code, check_code,
-        "compile must fail the same way check does on this file:\n{message}\ncheck said:\n{check_message}"
-    );
-    assert_eq!(code, 1, "{message}");
-    assert!(
-        message.contains("syntax error that swallows the end of the file"),
-        "{message}"
-    );
-    assert!(!wasm.exists());
+    for entry in [&[][..], &["-e", "main()"][..]] {
+        let _ = std::fs::remove_file(&wasm);
+        let mut args = vec![
+            "compile",
+            source.to_str().unwrap(),
+            "-o",
+            wasm.to_str().unwrap(),
+        ];
+        args.extend_from_slice(entry);
+        let (message, code) = run(&args);
+        assert_eq!(
+            code, check_code,
+            "compile {entry:?} must fail the same way check does on this file:\n{message}\ncheck said:\n{check_message}"
+        );
+        assert_eq!(code, 1, "{entry:?}: {message}");
+        assert!(
+            message.contains("unterminated string"),
+            "{entry:?}: {message}"
+        );
+        // Only an injected entry needs saying where it went.
+        assert_eq!(
+            message.contains("syntax error that swallows the end of the file"),
+            !entry.is_empty(),
+            "{entry:?}: {message}"
+        );
+        assert!(!wasm.exists(), "{entry:?}");
+    }
     let _ = std::fs::remove_file(&source);
 }
 
@@ -429,4 +440,189 @@ type Counter = struct { n: usize };
     assert!(message.contains("util.must:2:45"), "{message}");
     assert!(message.contains("nothing was compiled"), "{message}");
     assert!(!refused.exists());
+}
+
+#[test]
+fn without_an_entry_expression_a_program_with_exports_compiles_from_them() {
+    // A WASI command: no `main`, no `-e`, and the module's way in is the
+    // program's own `export("_start")`.
+    let src = fixture(
+        "wasi-start",
+        r#"
+unsafe extern(struct { lib = "wasi_snapshot_preview1" }) static proc_exit: fn(u32) -> !;
+unsafe export("_start") static start = fn () -> () { proc_exit(7) };
+"#,
+    );
+    let out = out_path("wasi-start");
+    let (output, code) = run(&[
+        "compile",
+        src.to_str().unwrap(),
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!((output.as_str(), code), ("", 0));
+    let bytes = std::fs::read(&out).expect("read the compiled module");
+    let engine = wasmi::Engine::default();
+    let module = wasmi::Module::new(&engine, &bytes[..]).expect("the module validates");
+    let imports: Vec<String> = module
+        .imports()
+        .map(|import| format!("{}.{}", import.module(), import.name()))
+        .collect();
+    assert_eq!(imports, vec!["wasi_snapshot_preview1.proc_exit".to_owned()]);
+    assert!(
+        module.get_export("_start").is_some(),
+        "`_start` is exported"
+    );
+    let _ = std::fs::remove_file(&src);
+    let _ = std::fs::remove_file(&out);
+}
+
+/// Compile `text` with `extra` arguments, answering the output, the exit
+/// code and the module's exported functions, sorted.
+fn compile_exports_of(name: &str, text: &str, extra: &[&str]) -> (String, i32, Vec<String>) {
+    let src = fixture(name, text);
+    let out = out_path(name);
+    let mut args = vec![
+        "compile",
+        src.to_str().unwrap(),
+        "-o",
+        out.to_str().unwrap(),
+    ];
+    args.extend_from_slice(extra);
+    let (output, code) = run(&args);
+    let mut funcs = Vec::new();
+    if let Ok(bytes) = std::fs::read(&out) {
+        let engine = wasmi::Engine::default();
+        let module = wasmi::Module::new(&engine, &bytes[..]).expect("the module validates");
+        funcs = module
+            .exports()
+            .filter(|export| matches!(export.ty(), wasmi::ExternType::Func(_)))
+            .map(|export| export.name().to_owned())
+            .collect();
+        funcs.sort();
+    }
+    let _ = std::fs::remove_file(&src);
+    let _ = std::fs::remove_file(&out);
+    (output, code, funcs)
+}
+
+#[test]
+fn without_an_entry_expression_a_program_with_exports_ignores_a_helper_main() {
+    // A WASI command's `_start` often calls a helper named `main`, which
+    // need not be callable with no arguments.
+    let (output, code, funcs) = compile_exports_of(
+        "helper-main-and-export",
+        r#"
+static main = fn (code: i64) -> i64 { code };
+unsafe export("_start") static start = fn () -> () { main(0); };
+"#,
+        &[],
+    );
+    assert_eq!((output.as_str(), code), ("", 0));
+    assert_eq!(funcs, vec!["_start".to_owned()]);
+}
+
+#[test]
+fn without_an_entry_expression_an_exported_main_gets_no_note() {
+    let (output, code, funcs) = compile_exports_of(
+        "exported-main",
+        r#"
+unsafe export("main") static main = fn () -> () {};
+"#,
+        &[],
+    );
+    assert_eq!((output.as_str(), code), ("", 0));
+    assert_eq!(funcs, vec!["main".to_owned()]);
+}
+
+#[test]
+fn without_an_entry_expression_a_skipped_entry_main_gets_a_note() {
+    let (output, code, funcs) = compile_exports_of(
+        "entry-main-and-export",
+        r#"
+unsafe export("on_tick") static on_tick = fn (n: u32) -> u32 { n + 1 };
+static main = fn () -> () { print("ready") };
+"#,
+        &[],
+    );
+    assert_eq!(
+        (output.as_str(), code),
+        (
+            r#"note: `main` is not the entry: the project has `export` items; pass `-e main()` to add it
+"#,
+            0
+        )
+    );
+    assert_eq!(funcs, vec!["on_tick".to_owned()]);
+}
+
+#[test]
+fn an_entry_expression_is_exported_as_main_beside_the_exports() {
+    let (output, code, funcs) = compile_exports_of(
+        "entry-and-export",
+        r#"
+unsafe export("double") static double = fn (x: i64) -> i64 { x * 2 };
+"#,
+        &["-e", "double(4)"],
+    );
+    assert_eq!((output.as_str(), code), ("", 0));
+    assert_eq!(funcs, vec!["double".to_owned(), "main".to_owned()]);
+}
+
+#[test]
+fn a_program_with_no_main_no_entry_and_no_exports_has_nothing_to_compile() {
+    let (output, code, funcs) = compile_exports_of(
+        "nothing",
+        r#"
+static helper = fn () -> i64 { 1 };
+"#,
+        &[],
+    );
+    assert_eq!(
+        (output.as_str(), code),
+        (
+            r"error: nothing to compile: the program has no entry point and no `export` items
+",
+            1
+        )
+    );
+    assert!(funcs.is_empty());
+}
+
+#[test]
+fn without_an_entry_expression_an_imported_main_is_the_entry() {
+    let dir =
+        std::env::temp_dir().join(format!("must-compile-{}-imported-main", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create project");
+    std::fs::write(dir.join("must.toml"), "").expect("write must.toml");
+    std::fs::write(
+        dir.join("app.must"),
+        r"static main = fn () -> i64 { 42 };
+",
+    )
+    .expect("write app");
+    std::fs::write(
+        dir.join("prog.must"),
+        r"use app::main;
+",
+    )
+    .expect("write prog");
+    let out = dir.join("prog.wasm");
+    let (output, code) = run(&[
+        "compile",
+        dir.join("prog.must").to_str().unwrap(),
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    let bytes = std::fs::read(&out);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!((output.as_str(), code), ("", 0));
+    let bytes = bytes.expect("read the compiled module");
+    let engine = wasmi::Engine::default();
+    let module = wasmi::Module::new(&engine, &bytes[..]).expect("the module validates");
+    assert!(
+        module.get_export("main").is_some(),
+        "the imported `main` is the entry"
+    );
 }

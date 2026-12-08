@@ -307,7 +307,7 @@ static b = fn {};
               WHITESPACE@45..46 "\n"
             error 19..20: expected a region name after `@` (`@a`, or `@_` to infer one)
             error 21..22: unexpected character `$`
-            error 23..27: expected an item (`static`, `const`, `type`, `trait`, `extern`, `unsafe` or `use`)
+            error 23..27: expected an item (`static`, `const`, `type`, `trait`, `extern`, `export`, `unsafe` or `use`)
         "#]],
     );
 }

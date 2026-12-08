@@ -50,6 +50,10 @@ pub struct ItemData {
     /// Declared `extern` (`unsafe extern(libc) static name: T;`). False when
     /// the item writes a value.
     pub is_extern: bool,
+    /// The name the host calls an `export` item by (`export("_start")`).
+    /// `None` on every other item, and on an `export` item whose name is
+    /// missing (a syntax error says so).
+    pub export_name: Option<String>,
 }
 
 /// An `extern` item's identity on the other side (E6): the library that
@@ -68,6 +72,12 @@ impl std::fmt::Display for ExternLink {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}.{}", self.lib, self.name)
     }
+}
+
+/// The name an `export` item gives its value on the other side.
+fn export_name(item: &ast::StaticItem) -> Option<String> {
+    let name = crate::body::unescape(item.export_name()?.name()?.text());
+    (!name.is_empty()).then_some(name)
 }
 
 /// One generic parameter of an item's binder, in declaration order — the
@@ -670,6 +680,9 @@ pub fn item_tree(db: &dyn Db, file: SourceFile) -> ItemTree {
                     // Never where a value is written (see
                     // `ast::StaticItem::declares_extern`).
                     is_extern,
+                    // An `extern` item has no value to export; validation
+                    // refuses the pair.
+                    export_name: if is_extern { None } else { export_name(it) },
                 }
             }
             ast::Item::TypeItem(it) => ItemData {
@@ -691,6 +704,7 @@ pub fn item_tree(db: &dyn Db, file: SourceFile) -> ItemTree {
                 // Only a `static` can be `extern` (validation says so); a
                 // marker written here is superset-parsed and inert.
                 is_extern: false,
+                export_name: None,
             },
             ast::Item::TraitItem(it) => ItemData {
                 name: item.name().map(|n| n.text()).unwrap_or_default(),
@@ -704,6 +718,7 @@ pub fn item_tree(db: &dyn Db, file: SourceFile) -> ItemTree {
                     it.requires_def().and_then(|def| def.generic_param_list()),
                 ),
                 is_extern: false,
+                export_name: None,
                 // Superset-parsed here too: a trait classifies types, so
                 // it has no ceiling of its own.
                 only_move: false,

@@ -303,33 +303,38 @@ fn push(entries: &mut Vec<TrapInfo>, entry: TrapInfo) -> u32 {
     (entries.len() - 1) as u32
 }
 
-/// Declare one wasm import per `extern` LINK the program actually calls, and
-/// answer the link -> function-index map the emitter calls through.
+/// The imports the reachable program calls.
 ///
 /// Reachability is monomorphization's answer, not a scan of the file: an
 /// `extern` item nothing calls costs the module nothing, which is the same
-/// dead-code rule every other item follows. The import is the declaration's
-/// own `(provider, foreign name)` pair (E6): every declaration of one pair is
-/// one import, and two that disagree on its wasm type are refused, because
-/// one of them is wrong about the other side.
-///
-/// CALL THIS AFTER every builtin import and before the first defined
-/// function: the module's existing imports are the pairs it reserves, and
-/// imports own the low function-index space.
-fn collect_extern_imports(
-    mono: &mut mono::Mono<'_>,
-    module: &mut Module,
-) -> Result<FxHashMap<hir::ExternLink, u32>, CompileError> {
+/// dead-code rule every other item follows.
+struct Imports {
+    /// Whether any reachable body calls the `print` builtin.
+    print: bool,
+    /// Each `extern` link called, with its boundary view and its first
+    /// call site. Every declaration of one `(provider, foreign name)` pair
+    /// is one import (E6); the front end has already refused two
+    /// declarations of one pair with different types, so the first speaks
+    /// for all.
+    externs: Vec<ExternImport>,
+}
+
+struct ExternImport {
+    link: hir::ExternLink,
+    signature: layout::ForeignSignature,
+    name: String,
+    site: mono::ExternSite,
+}
+
+fn reachable_imports(mono: &mut mono::Mono<'_>) -> Imports {
     let order = mono.order.clone();
-    let mut indices: FxHashMap<hir::ExternLink, u32> = FxHashMap::default();
+    let mut imports = Imports {
+        print: false,
+        externs: Vec::new(),
+    };
     // Deterministic: instance registration order, then block order within
     // an instance — the same discipline `Mono::register` uses, so a module
     // is byte-identical across runs.
-    let mut seen: Vec<(
-        hir::ExternLink,
-        Vec<layout::ForeignSlot>,
-        Vec<layout::ForeignSlot>,
-    )> = Vec::new();
     for key in &order {
         let analysis = mono.analyze(key);
         let mut sites: Vec<(usize, &mono::CallTarget)> = analysis
@@ -339,46 +344,64 @@ fn collect_extern_imports(
             .collect();
         sites.sort_by_key(|(block, _)| *block);
         for (_, target) in sites {
-            if let mono::CallTarget::Extern {
-                name,
-                link,
-                params,
-                results,
-                site,
-            } = target
-            {
-                // A pair the compiler already imports for a builtin is
-                // RESERVED. Two imports of one `(module, field)` is a module
-                // with two answers to the same question, and an engine
-                // resolves both — so this is a silent-wrong-answer class,
-                // not a missing feature. The reserved set is whatever the
-                // module imports ALREADY, so a future sibling of `print`
-                // reserves itself by being declared above this function's
-                // one call site — which it must be anyway, since imports own
-                // the low index space.
-                if module.imports_func(&link.lib, &link.name) {
-                    return Err(CompileError::Rejected {
-                        message: format!(
-                            "the `extern` item `{name}` may not be `{link}`: this backend \
-                             already imports `{link}` for the builtin of that name"
-                        ),
-                        origin: Some(site.blame(mono.db)),
+            match target {
+                mono::CallTarget::Print => imports.print = true,
+                mono::CallTarget::Extern {
+                    name,
+                    link,
+                    signature,
+                    site,
+                } if !imports.externs.iter().any(|known| known.link == **link) => {
+                    imports.externs.push(ExternImport {
+                        link: (**link).clone(),
+                        signature: signature.clone(),
+                        name: name.clone(),
+                        site: site.clone(),
                     });
                 }
-                // One import per pair. The front end has already refused two
-                // declarations of one pair with different types (E6, over
-                // the whole program), so the first one speaks for all.
-                if !seen.iter().any(|(known, _, _)| known == &**link) {
-                    seen.push(((**link).clone(), params.clone(), results.clone()));
-                }
+                _ => {}
             }
         }
     }
-    for (link, params, results) in seen {
-        let val_types = |slots: &[layout::ForeignSlot]| -> Vec<ValType> {
-            slots.iter().map(|slot| slot.val_type()).collect()
-        };
-        let ty = module.func_type(val_types(&params), val_types(&results));
+    imports
+}
+
+/// Declare one wasm import per `extern` link, and answer the link ->
+/// function-index map the emitter calls through.
+///
+/// CALL THIS AFTER every builtin import and before the first defined
+/// function: the module's existing imports are the pairs it reserves, and
+/// imports own the low function-index space.
+fn declare_extern_imports(
+    db: &dyn Db,
+    module: &mut Module,
+    externs: Vec<ExternImport>,
+) -> Result<FxHashMap<hir::ExternLink, u32>, CompileError> {
+    let mut indices = FxHashMap::default();
+    for import in externs {
+        let ExternImport {
+            link,
+            signature,
+            name,
+            site,
+        } = import;
+        // A pair the compiler already imports for a builtin is RESERVED.
+        // Two imports of one `(module, field)` is a module with two answers
+        // to the same question, and an engine resolves both — so this is a
+        // silent-wrong-answer class, not a missing feature. The reserved
+        // set is whatever the module imports ALREADY, so a future sibling
+        // of `print` reserves itself by being declared before this runs —
+        // which it must be anyway, since imports own the low index space.
+        if module.imports_func(&link.lib, &link.name) {
+            return Err(CompileError::Rejected {
+                message: format!(
+                    "the `extern` item `{name}` may not be `{link}`: this backend \
+                     already imports `{link}` for the builtin of that name"
+                ),
+                origin: Some(site.blame(db)),
+            });
+        }
+        let ty = module.func_type(signature.param_types(), signature.result_types());
         let index = module.import_func(&link.lib, &link.name, ty);
         indices.insert(link, index);
     }
@@ -425,43 +448,174 @@ pub const STACK_BUDGET: usize = 8 * 1024 * 1024;
 /// (whose const-args-only key omits the type-argument widths a backend
 /// needs; see that type's doc).
 pub fn compile(db: &dyn Db, entry: &ItemLoc) -> Result<Artifact, CompileError> {
-    let lowered = mir::mir_checked(db, entry.to_id(db));
-    let Some(root) = lowered.root else {
-        return Err(CompileError::NoEntry(format!(
-            "`{}` has no value to run",
-            entry.display_name()
-        )));
-    };
+    let exports = hir::library_exports(db, hir::library::library_of(db, entry.file));
+    compile_program(db, Some(entry), exports)
+}
 
-    let mut mono = mono::Mono::new(db);
-    let key = mono::InstanceKey {
-        func: mono::FnRef {
-            value: eval::FnValue {
-                item: entry.clone(),
-                body: root,
-                const_args: Vec::new(),
-            },
-            type_args: Vec::new(),
-        },
-        arg_statics: Vec::new(),
+/// Compile the library of `file` with no injected entry point: the
+/// module's way in is its `export` items (`export("_start")`), each
+/// exported under its name.
+pub fn compile_exports(db: &dyn Db, file: base_db::SourceFile) -> Result<Artifact, CompileError> {
+    let exports = hir::library_exports(db, hir::library::library_of(db, file));
+    if exports.is_empty() {
+        return Err(CompileError::NoEntry(
+            "nothing to compile: the program has no entry point and no `export` items".to_owned(),
+        ));
+    }
+    compile_program(db, None, exports)
+}
+
+/// An `export` item: the instance the host calls by `name`, and the
+/// boundary view of its signature.
+struct Export {
+    key: mono::InstanceKey,
+    name: String,
+    signature: layout::ForeignSignature,
+}
+
+/// The instance an `export` item's value is, with its boundary view.
+///
+/// The front end has already refused an `export` that is not a function
+/// or is generic, and `must compile` refuses a program with errors, so a
+/// value of any other shape here is a bug in this backend.
+fn export_root(
+    db: &dyn Db,
+    mono: &mut mono::Mono<'_>,
+    name: &str,
+    item: &ItemLoc,
+) -> Result<Export, CompileError> {
+    let value = match mono.force_item(item) {
+        Ok(eval::Value::Fn(value)) => value,
+        // TODO: halvko/must#327: export the import itself.
+        Ok(eval::Value::ExternFn(_)) => {
+            return Err(CompileError::Unsupported(Refusal {
+                what: format!(
+                    "the `export` item `{}`, whose value is an `extern` item (export a \
+                     function that calls it)",
+                    item.display_name()
+                ),
+                origin: blame(db, item),
+            }));
+        }
+        Ok(_) => return Err(export_bug(db, item, "a value that is not a function")),
+        Err(message) => {
+            return Err(CompileError::Rejected {
+                message,
+                origin: None,
+            });
+        }
     };
-    mono.register(&key).map_err(CompileError::Unsupported)?;
+    let hir::Ty::Fn(sig) = hir::ty::signature(db, item.to_id(db)) else {
+        return Err(export_bug(db, item, "a type that is not a function's"));
+    };
+    let signature = layout::ForeignSignature::new(&sig.params, &sig.ret).map_err(|err| {
+        CompileError::Unsupported(Refusal {
+            what: format!(
+                "{} in the `export` item `{}`'s signature",
+                err.0,
+                item.display_name()
+            ),
+            origin: blame(db, item),
+        })
+    })?;
+    Ok(Export {
+        key: mono::InstanceKey {
+            func: mono::FnRef {
+                value,
+                type_args: Vec::new(),
+            },
+            arg_statics: Vec::new(),
+        },
+        name: name.to_owned(),
+        signature,
+    })
+}
+
+fn export_bug(db: &dyn Db, item: &ItemLoc, what: &str) -> CompileError {
+    CompileError::Rejected {
+        message: format!(
+            "the `export` item `{}` has {what} (that is a bug in the wasm backend, not in \
+             your program)",
+            item.display_name()
+        ),
+        origin: blame(db, item),
+    }
+}
+
+/// Where a diagnostic about an `export` item points: its value, where the
+/// signature is written.
+fn blame(db: &dyn Db, item: &ItemLoc) -> Option<(ItemLoc, hir::ExprId)> {
+    hir::body::body(db, item.to_id(db))
+        .root
+        .map(|root| (item.clone(), root))
+}
+
+fn compile_program(
+    db: &dyn Db,
+    entry: Option<&ItemLoc>,
+    exports: &[(String, ItemLoc)],
+) -> Result<Artifact, CompileError> {
+    let mut mono = mono::Mono::new(db);
+    let entry = match entry {
+        Some(entry) => {
+            let lowered = mir::mir_checked(db, entry.to_id(db));
+            let Some(root) = lowered.root else {
+                return Err(CompileError::NoEntry(format!(
+                    "`{}` has no value to run",
+                    entry.display_name()
+                )));
+            };
+            Some(mono::InstanceKey {
+                func: mono::FnRef {
+                    value: eval::FnValue {
+                        item: entry.clone(),
+                        body: root,
+                        const_args: Vec::new(),
+                    },
+                    type_args: Vec::new(),
+                },
+                arg_statics: Vec::new(),
+            })
+        }
+        None => None,
+    };
+    let mut roots = Vec::with_capacity(exports.len());
+    for (name, item) in exports {
+        roots.push(export_root(db, &mut mono, name, item)?);
+    }
+    let entry_index = match &entry {
+        Some(key) => Some(mono.register(key).map_err(CompileError::Unsupported)?),
+        None => None,
+    };
+    let mut export_indices = Vec::with_capacity(roots.len());
+    for root in &roots {
+        export_indices.push(
+            mono.register(&root.key)
+                .map_err(CompileError::Unsupported)?,
+        );
+    }
 
     let mut module = Module::new();
-    let print_ty = module.func_type(vec![ValType::I32, ValType::I32], Vec::new());
-    let print = module.import_func(IMPORT_MODULE, "print", print_ty);
-    // The `extern` items' imports, declared BEFORE any defined function:
-    // imports own the low function-index space, so the whole set has to be
-    // known here. It is — monomorphization has already walked every reachable body and
-    // resolved each call site, signature included.
+    let imports = reachable_imports(&mut mono);
+    // `print` is imported only when something prints: an engine refuses an
+    // import it has no answer for, and a WASI engine has none for
+    // `must.print`.
     //
-    // `print` stays hand-written above — where `collect_extern_imports`
-    // sees it, and so reserves its name — rather than becoming an `extern`
+    // `print` stays hand-written here — where `declare_extern_imports` sees it,
+    // and so reserves its name — rather than becoming an `extern`
     // declaration in every program: it is a builtin, and `str`'s (offset,
     // length) pair is a platform ABI this backend decided by accident (see
     // `platform-codegen-and-tooling.md`) — not something a user-written
     // signature can spell today.
-    let extern_imports = collect_extern_imports(&mut mono, &mut module)?;
+    let print = imports.print.then(|| {
+        let print_ty = module.func_type(vec![ValType::I32, ValType::I32], Vec::new());
+        module.import_func(IMPORT_MODULE, "print", print_ty)
+    });
+    // The `extern` items' imports, declared BEFORE any defined function:
+    // imports own the low function-index space, so the whole set has to be
+    // known here. It is — monomorphization has already walked every
+    // reachable body and resolved each call site, signature included.
+    let extern_imports = declare_extern_imports(db, &mut module, imports.externs)?;
     let order = mono.order.clone();
     let str_eq_ty = module.func_type(
         vec![ValType::I64, ValType::I64, ValType::I64, ValType::I64],
@@ -484,9 +638,16 @@ pub fn compile(db: &dyn Db, entry: &ItemLoc) -> Result<Artifact, CompileError> {
     let needs_stack = borrowed.iter().flatten().any(|&b| b);
     let stack_pointer = needs_stack.then(|| module.global(ValType::I64, true, 0));
 
+    let exported: FxHashMap<_, _> = roots
+        .iter()
+        .map(|root| (root.key.clone(), root.signature.clone()))
+        .collect();
+
     let mut data = StaticData::default();
     let mut traps = Traps::default();
     let mut func_indices = Vec::with_capacity(mono.order.len());
+    // Each instance's result slot count, by registration order.
+    let mut result_counts = Vec::with_capacity(order.len());
 
     // Two passes: every function index must exist before any body that
     // calls it is written.
@@ -504,18 +665,20 @@ pub fn compile(db: &dyn Db, entry: &ItemLoc) -> Result<Artifact, CompileError> {
             stack_pointer,
             borrowed: &borrowed,
             extern_imports: &extern_imports,
+            exported: &exported,
         };
         let mut signatures = Vec::with_capacity(order.len());
         for key in &order {
             signatures.push(emitter.signature(key).map_err(CompileError::Unsupported)?);
         }
         for (key, (params, results)) in order.iter().zip(signatures) {
+            result_counts.push(results.len());
             let ty = module.func_type(params, results);
             let name = emitter.mono.mangle(key);
             func_indices.push(module.declare_func(ty, name));
         }
     }
-    let entry_results = {
+    {
         let mut emitter = emit::Emitter {
             mono: &mut mono,
             data: &mut data,
@@ -529,6 +692,7 @@ pub fn compile(db: &dyn Db, entry: &ItemLoc) -> Result<Artifact, CompileError> {
             stack_pointer,
             borrowed: &borrowed,
             extern_imports: &extern_imports,
+            exported: &exported,
         };
         let mut bodies = Vec::with_capacity(order.len());
         for (index, key) in order.iter().enumerate() {
@@ -541,12 +705,8 @@ pub fn compile(db: &dyn Db, entry: &ItemLoc) -> Result<Artifact, CompileError> {
         for (index, body) in func_indices.iter().zip(bodies) {
             module.set_body(*index, body);
         }
-        emitter
-            .signature(&key)
-            .map_err(CompileError::Unsupported)?
-            .1
-            .len()
-    };
+    }
+    let entry_results = entry_index.map_or(0, |index| result_counts[index as usize]);
 
     module.set_body(str_eq, emit::str_eq_body());
 
@@ -565,7 +725,26 @@ pub fn compile(db: &dyn Db, entry: &ItemLoc) -> Result<Artifact, CompileError> {
     module.export("trap_code", ExportKind::Global, trap_global);
     module.export("panic_message_offset", ExportKind::Global, panic_offset);
     module.export("panic_message_len", ExportKind::Global, panic_len);
-    module.export(ENTRY_EXPORT, ExportKind::Func, func_indices[0]);
+    if let Some(index) = entry_index {
+        module.export(ENTRY_EXPORT, ExportKind::Func, func_indices[index as usize]);
+    }
+    for (root, index) in roots.iter().zip(export_indices) {
+        let item = &root.key.func.value.item;
+        // A name the module already exports for its host is not the
+        // program's to take.
+        if module.exports_name(&root.name) {
+            return Err(CompileError::Rejected {
+                message: format!(
+                    "`{}` may not be exported as `{}`: the compiled module exports `{}` itself",
+                    item.display_name(),
+                    root.name,
+                    root.name
+                ),
+                origin: blame(db, item),
+            });
+        }
+        module.export(&root.name, ExportKind::Func, func_indices[index as usize]);
+    }
     module.custom_section("must.traps", encode_traps(&traps.entries));
 
     Ok(Artifact {

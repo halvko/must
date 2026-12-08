@@ -253,8 +253,8 @@ fn const_item_inside_block_still_recovers() {
               ERROR@30..31
                 SEMICOLON@30..31 ";"
             error 14..15: expected `}`
-            error 29..30: expected an item (`static`, `const`, `type`, `trait`, `extern`, `unsafe` or `use`)
-            error 30..31: expected an item (`static`, `const`, `type`, `trait`, `extern`, `unsafe` or `use`)
+            error 29..30: expected an item (`static`, `const`, `type`, `trait`, `extern`, `export`, `unsafe` or `use`)
+            error 30..31: expected an item (`static`, `const`, `type`, `trait`, `extern`, `export`, `unsafe` or `use`)
         "#]],
     );
 }
@@ -290,7 +290,7 @@ fn dangling_const_at_block_end_recovers() {
                 SEMICOLON@23..24 ";"
             error 14..15: expected `}`
             error 22..23: expected a name for the item
-            error 23..24: expected an item (`static`, `const`, `type`, `trait`, `extern`, `unsafe` or `use`)
+            error 23..24: expected an item (`static`, `const`, `type`, `trait`, `extern`, `export`, `unsafe` or `use`)
         "#]],
     );
 }

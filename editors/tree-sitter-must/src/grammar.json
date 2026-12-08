@@ -185,6 +185,10 @@
           {
             "type": "SYMBOL",
             "name": "_extern_marker"
+          },
+          {
+            "type": "SYMBOL",
+            "name": "_export_marker"
           }
         ]
       }
@@ -207,6 +211,85 @@
               "type": "BLANK"
             }
           ]
+        }
+      ]
+    },
+    "_export_marker": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "export"
+        },
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "SYMBOL",
+              "name": "export_name"
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        }
+      ]
+    },
+    "export_name": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "("
+        },
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "SEQ",
+              "members": [
+                {
+                  "type": "SYMBOL",
+                  "name": "string"
+                },
+                {
+                  "type": "REPEAT",
+                  "content": {
+                    "type": "SEQ",
+                    "members": [
+                      {
+                        "type": "STRING",
+                        "value": ","
+                      },
+                      {
+                        "type": "SYMBOL",
+                        "name": "string"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "type": "CHOICE",
+                  "members": [
+                    {
+                      "type": "STRING",
+                      "value": ","
+                    },
+                    {
+                      "type": "BLANK"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        },
+        {
+          "type": "STRING",
+          "value": ")"
         }
       ]
     },
@@ -308,6 +391,10 @@
               {
                 "type": "SYMBOL",
                 "name": "_extern_marker"
+              },
+              {
+                "type": "SYMBOL",
+                "name": "_export_marker"
               },
               {
                 "type": "STRING",
@@ -432,6 +519,10 @@
                 "name": "_extern_marker"
               },
               {
+                "type": "SYMBOL",
+                "name": "_export_marker"
+              },
+              {
                 "type": "STRING",
                 "value": "type"
               }
@@ -519,6 +610,10 @@
               {
                 "type": "SYMBOL",
                 "name": "_extern_marker"
+              },
+              {
+                "type": "SYMBOL",
+                "name": "_export_marker"
               },
               {
                 "type": "STRING",

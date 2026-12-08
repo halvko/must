@@ -164,10 +164,8 @@ pub enum CallTarget {
         name: String,
         /// What the module imports: `(lib, foreign name)`.
         link: std::sync::Arc<hir::ExternLink>,
-        /// The import's parameter and result slots, at the widths the
-        /// foreign callee takes ([`layout::ForeignSlot`]).
-        params: Vec<layout::ForeignSlot>,
-        results: Vec<layout::ForeignSlot>,
+        /// The import's signature, at the widths the foreign callee takes.
+        signature: layout::ForeignSignature,
         /// Blamed when a refusal is raised while the import section is
         /// being built.
         site: ExternSite,
@@ -699,22 +697,14 @@ impl<'db> Mono<'db> {
                     call: origin,
                 };
                 let refuse = |err| extern_refusal(&name, &site.blame(self.db), err);
-                let mut params = Vec::new();
-                for ty in &sig.params {
-                    match layout::foreign_slots(ty) {
-                        Ok(slots) => params.extend(slots),
-                        Err(err) => return refuse(err),
-                    }
-                }
-                let results = match layout::foreign_slots(&sig.ret) {
-                    Ok(slots) => slots,
+                let signature = match layout::ForeignSignature::new(&sig.params, &sig.ret) {
+                    Ok(signature) => signature,
                     Err(err) => return refuse(err),
                 };
                 return CallTarget::Extern {
                     name,
                     link,
-                    params,
-                    results,
+                    signature,
                     site,
                 };
             }

@@ -173,7 +173,7 @@ static h: usize;
             126..131: `extern` data is not supported yet — an `extern` item must have a function type
             179..180: an `extern` item must declare its type: `unsafe extern(provider) static name: fn(...) -> T;`
             189..195: only a `static` can be `extern`: an `extern` item declares one name with one type
-            224..230: only an `extern` item can be `unsafe`: the marker vouches for its declared signature, and nothing else declares one
+            231..237: only a `static` can be `extern`: an `extern` item declares one name with one type
             312..317: an `extern` item cannot be generic: it has exactly one machine signature, and there is nothing to monomorphize it into
             388..389: an `extern` item's type must be written in full: the declaration is the whole contract, and there is no body for `_` to be inferred from
             394..395: an `extern` item's type must be written in full: the declaration is the whole contract, and there is no body for `_` to be inferred from
@@ -409,8 +409,8 @@ fn every_marker_and_keyword_arrangement_parses_into_the_head() {
 }
 
 #[test]
-fn only_an_extern_item_can_be_vouched_for() {
-    // `unsafe` is only allowed on `extern static`.
+fn only_an_extern_or_export_item_can_be_vouched_for() {
+    // `unsafe` is only allowed on an `extern` or `export` static.
     check_errors(
         r#"
 unsafe static a = 1;
@@ -420,11 +420,11 @@ static unsafe b = 1;
 type unsafe G = usize;
 "#,
         expect![[r#"
-            1..7: only an `extern` item can be `unsafe`: the marker vouches for its declared signature, and nothing else declares one
-            22..28: only an `extern` item can be `unsafe`: the marker vouches for its declared signature, and nothing else declares one
-            45..51: only an `extern` item can be `unsafe`: the marker vouches for its declared signature, and nothing else declares one
-            83..89: only an `extern` item can be `unsafe`: the marker vouches for its declared signature, and nothing else declares one
-            102..108: only an `extern` item can be `unsafe`: the marker vouches for its declared signature, and nothing else declares one
+            1..7: only an `extern` or `export` item can be `unsafe`: the marker vouches for its declared signature or its exported name
+            22..28: only an `extern` or `export` item can be `unsafe`: the marker vouches for its declared signature or its exported name
+            45..51: only an `extern` or `export` item can be `unsafe`: the marker vouches for its declared signature or its exported name
+            83..89: only an `extern` or `export` item can be `unsafe`: the marker vouches for its declared signature or its exported name
+            102..108: only an `extern` or `export` item can be `unsafe`: the marker vouches for its declared signature or its exported name
         "#]],
     );
 }
@@ -435,7 +435,7 @@ fn a_lone_vouch_marker_says_what_may_follow_it() {
     check_errors(
         "unsafe fn g(n: i64) -> i64;\n",
         expect![[r#"
-            7..9: expected `extern` after `unsafe`: the marker vouches for an `extern` item's declared signature, and only an `extern` item declares one
+            7..9: expected `extern` or `export` after `unsafe`: the marker vouches for an `extern` item's declared signature or an `export` item's name
         "#]],
     );
 }

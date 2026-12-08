@@ -91,7 +91,9 @@ pub(crate) fn validate(root: &SyntaxNode) -> Vec<SyntaxError> {
         } else if let Some(head) = ast::ItemHead::cast(node.clone()) {
             validate_item_head(&head, &mut errors);
         } else if let Some(static_item) = ast::StaticItem::cast(node.clone()) {
+            reject_unmarked_vouch(&static_item, &mut errors);
             validate_extern_static(&static_item, &mut errors);
+            validate_export_static(&static_item, &mut errors);
         } else if let Some(type_item) = ast::TypeItem::cast(node.clone()) {
             reject_markers(type_item.head(), &mut errors);
             reject_type_item_annotation(&type_item, &mut errors);
@@ -1819,57 +1821,51 @@ fn reject_stray_type_binder(
     });
 }
 
-/// `unsafe extern static read: unsafe fn(u8.&raw, usize) -> isize;`
-fn validate_extern_static(item: &ast::StaticItem, errors: &mut Vec<SyntaxError>) {
+/// `unsafe static x = 1;`: `unsafe` on a `static` with neither `extern`
+/// nor `export` has nothing to vouch for.
+fn reject_unmarked_vouch(item: &ast::StaticItem, errors: &mut Vec<SyntaxError>) {
     let Some(head) = item.head() else {
         return;
     };
-    let vouch = head.unsafe_token();
-    if vouch.is_none() && head.extern_token().is_none() {
-        return;
-    }
-    // The parser has already reported an unreadable item; don't pile on.
-    if item
-        .syntax()
-        .children()
-        .any(|child| child.kind() == SyntaxKind::ERROR)
-    {
-        return;
-    }
-    let Some(marker) = head.extern_token() else {
-        // `unsafe static x = 1;`: there is no extern signature to vouch for.
-        errors.push(SyntaxError {
-            message: UNSAFE_ONLY_ON_EXTERN.to_owned(),
-            range: vouch
-                .expect("no `extern` and no `unsafe` returned above")
-                .text_range(),
-            fix: None,
-        });
+    let Some(vouch) = head.unsafe_token() else {
         return;
     };
-    if item.is_const() {
-        let fix = head.kind().map(|keyword| Fix {
-            label: "Change `const` to `static`".to_owned(),
-            edits: vec![TextEdit {
-                range: keyword.text_range(),
-                insert: "static".to_owned(),
-            }],
-            new_files: Vec::new(),
-        });
-        errors.push(SyntaxError {
-            message: EXTERN_ONLY_ON_STATIC.to_owned(),
-            range: marker.text_range(),
-            fix,
-        });
+    if head.extern_token().is_some() || head.export_token().is_some() || parser_reported(item) {
         return;
     }
+    errors.push(SyntaxError {
+        message: UNSAFE_WITHOUT_MARKER.to_owned(),
+        range: vouch.text_range(),
+        fix: None,
+    });
+}
+
+/// Whether the parser has already reported an unreadable item, so the
+/// validator should not pile on.
+fn parser_reported(item: &ast::StaticItem) -> bool {
+    item.syntax()
+        .children()
+        .any(|child| child.kind() == SyntaxKind::ERROR)
+}
+
+/// The `unsafe` before an `extern` or `export` marker (G33), reporting
+/// its absence with the fix that writes it.
+fn require_vouch(
+    head: &ast::ItemHead,
+    marker: &SyntaxToken,
+    errors: &mut Vec<SyntaxError>,
+) -> Option<SyntaxToken> {
+    let vouch = head.unsafe_token();
     if vouch.is_none() {
+        let marker_text = marker.text();
         errors.push(SyntaxError {
-            message: "declaring an `extern` item is a VOUCH: write `unsafe` before `extern`"
-                .to_owned(),
+            message: format!(
+                "declaring an `{marker_text}` item is a VOUCH: write `unsafe` before \
+                 `{marker_text}`"
+            ),
             range: marker.text_range(),
             fix: Some(Fix {
-                label: "Write `unsafe extern`".to_owned(),
+                label: format!("Write `unsafe {marker_text}`"),
                 edits: vec![TextEdit {
                     range: TextRange::empty(marker.text_range().start()),
                     insert: "unsafe ".to_owned(),
@@ -1878,6 +1874,25 @@ fn validate_extern_static(item: &ast::StaticItem, errors: &mut Vec<SyntaxError>)
             }),
         });
     }
+    vouch
+}
+
+/// `unsafe extern static read: unsafe fn(u8.&raw, usize) -> isize;`
+fn validate_extern_static(item: &ast::StaticItem, errors: &mut Vec<SyntaxError>) {
+    let Some(head) = item.head() else {
+        return;
+    };
+    let Some(marker) = head.extern_token() else {
+        return;
+    };
+    if parser_reported(item) {
+        return;
+    }
+    if item.is_const() {
+        errors.push(const_marked(&head, &marker));
+        return;
+    }
+    let vouch = require_vouch(&head, &marker, errors);
     validate_extern_provider(&head, &marker, errors);
     reject_misordered_head(&head, &marker, vouch.as_ref(), errors);
     if let Some(eq) = item.eq_token() {
@@ -1934,6 +1949,80 @@ fn validate_extern_static(item: &ast::StaticItem, errors: &mut Vec<SyntaxError>)
         }),
     }
 }
+
+/// `unsafe export("_start") static start = fn () -> () { ... };`: the
+/// item's value is defined here and the host calls it by the written name.
+/// The name is required (G33): renaming the item must not change what the
+/// host finds.
+fn validate_export_static(item: &ast::StaticItem, errors: &mut Vec<SyntaxError>) {
+    let Some(head) = item.head() else {
+        return;
+    };
+    let Some(marker) = head.export_token() else {
+        return;
+    };
+    if parser_reported(item) {
+        return;
+    }
+    if head.extern_token().is_some() {
+        errors.push(SyntaxError {
+            message: "an item is `extern` (the other side defines it) or `export` (this side \
+                      defines it and the other side calls it), not both"
+                .to_owned(),
+            range: marker.text_range(),
+            fix: None,
+        });
+        return;
+    }
+    if item.is_const() {
+        errors.push(const_marked(&head, &marker));
+        return;
+    }
+    let vouch = require_vouch(&head, &marker, errors);
+    reject_misordered_head(&head, &marker, vouch.as_ref(), errors);
+    let Some(list) = head.export_name() else {
+        // The item's own name is the likely intent, and the one edit; an
+        // unnamed item has none to offer.
+        let fix = item.name().filter(|name| !name.is_hole()).map(|name| {
+            let name = name.syntax().text().to_string();
+            Fix {
+                label: format!("Write `export(\"{name}\")`"),
+                edits: vec![TextEdit {
+                    range: TextRange::empty(marker.text_range().end()),
+                    insert: format!("(\"{name}\")"),
+                }],
+                new_files: Vec::new(),
+            }
+        });
+        errors.push(SyntaxError {
+            message: EXPORT_NEEDS_NAME.to_owned(),
+            range: marker.text_range(),
+            fix,
+        });
+        return;
+    };
+    for (i, string) in list.strings().enumerate() {
+        if i >= 1 {
+            errors.push(SyntaxError {
+                message: "an `export` item has one name: `export(\"name\")`".to_owned(),
+                range: string.text_range(),
+                fix: Some(Fix::removal(
+                    format!("Remove {}", string.text()),
+                    crate::list_element_range(string.clone()),
+                )),
+            });
+        } else if string.text() == "\"\"" {
+            errors.push(SyntaxError {
+                message: "an `export` item's name cannot be empty".to_owned(),
+                range: string.text_range(),
+                fix: None,
+            });
+        }
+    }
+}
+
+pub const EXPORT_NEEDS_NAME: &str =
+    "an `export` item must name what the host calls it: `unsafe export(\"name\") static ...`";
 
 /// `extern(provider[, "foreign name"])`: every `extern` item names who
 /// provides it, with no default (E4), and at most one foreign name (E3).
@@ -2002,7 +2091,7 @@ fn validate_extern_provider(
                     range,
                     fix: Some(Fix::removal(
                         format!("Remove `{}`", arg.syntax().text()),
-                        crate::list_element_range(arg.syntax()),
+                        crate::list_element_range(arg.syntax().clone()),
                     )),
                 });
             }
@@ -2126,8 +2215,11 @@ fn validate_extern_annotation(ty: &ast::Type, errors: &mut Vec<SyntaxError>) {
 const EXTERN_ONLY_ON_STATIC: &str =
     "only a `static` can be `extern`: an `extern` item declares one name with one type";
 
-const UNSAFE_ONLY_ON_EXTERN: &str = "only an `extern` item can be `unsafe`: the marker vouches for its \
-     declared signature, and nothing else declares one";
+const EXPORT_ONLY_ON_STATIC: &str =
+    "only a `static` can be `export`: an `export` item gives one value a name the host calls";
+
+const UNSAFE_WITHOUT_MARKER: &str = "only an `extern` or `export` item can be `unsafe`: the marker \
+     vouches for its declared signature or its exported name";
 
 /// Rules that hold of EVERY fn type, wherever it is written — an `extern` item's
 /// annotation is one fn type among many and gets no parameter grammar of
@@ -2222,8 +2314,7 @@ const FN_TYPE_PARAM_IS_BARE: &str =
 /// is written once, and an item has one keyword. One error per extra token,
 /// its fix removing it.
 fn validate_item_head(head: &ast::ItemHead, errors: &mut Vec<SyntaxError>) {
-    let is_keyword =
-        |t: &SyntaxToken| !matches!(t.kind(), SyntaxKind::UNSAFE_KW | SyntaxKind::EXTERN_KW);
+    let is_keyword = |t: &SyntaxToken| !ast::is_item_marker(t.kind());
     for (i, token) in head.tokens().enumerate() {
         let earlier = || head.tokens().take(i);
         let message = if earlier().any(|t| t.kind() == token.kind()) {
@@ -2237,9 +2328,16 @@ fn validate_item_head(head: &ast::ItemHead, errors: &mut Vec<SyntaxError>) {
         } else {
             continue;
         };
-        // A repeated `extern` takes its provider list with it.
+        // A repeated `extern` or `export` takes its string list with it.
         let last: SyntaxElement = match token.next_sibling_or_token() {
-            Some(next) if next.kind() == SyntaxKind::EXTERN_PROVIDER => next,
+            Some(next)
+                if matches!(
+                    next.kind(),
+                    SyntaxKind::EXTERN_PROVIDER | SyntaxKind::EXPORT_NAME
+                ) =>
+            {
+                next
+            }
             _ => token.clone().into(),
         };
         // Remove a space next to it too, or the fix leaves two. The last
@@ -2271,9 +2369,31 @@ fn validate_item_head(head: &ast::ItemHead, errors: &mut Vec<SyntaxError>) {
     }
 }
 
-/// `extern unsafe static`, `static unsafe extern`: the head reads in one
-/// order, the markers before the keyword and `unsafe` first. One error for
-/// the whole head, its fix rewriting the head in that order.
+/// `extern` or `export` on a `const`: the marked item is a `static`.
+fn const_marked(head: &ast::ItemHead, marker: &SyntaxToken) -> SyntaxError {
+    let fix = head.kind().map(|keyword| Fix {
+        label: "Change `const` to `static`".to_owned(),
+        edits: vec![TextEdit {
+            range: keyword.text_range(),
+            insert: "static".to_owned(),
+        }],
+        new_files: Vec::new(),
+    });
+    SyntaxError {
+        message: match marker.kind() {
+            SyntaxKind::EXPORT_KW => EXPORT_ONLY_ON_STATIC,
+            _ => EXTERN_ONLY_ON_STATIC,
+        }
+        .to_owned(),
+        range: marker.text_range(),
+        fix,
+    }
+}
+
+/// `extern unsafe static`, `static unsafe extern`, `static export(..)`: the
+/// head reads in one order, the markers before the keyword and `unsafe`
+/// first. One error for the whole head, its fix rewriting the head in that
+/// order.
 fn reject_misordered_head(
     head: &ast::ItemHead,
     marker: &SyntaxToken,
@@ -2289,17 +2409,26 @@ fn reject_misordered_head(
     if in_order {
         return;
     }
-    // The provider list rides with its marker.
-    let provider = head
-        .extern_provider()
-        .map(|it| it.syntax().text().to_string())
-        .unwrap_or_default();
-    let ordered = match vouch {
-        Some(_) => format!("unsafe extern{provider} {}", keyword.text()),
-        None => format!("extern{provider} {}", keyword.text()),
+    // The marker's list rides with it.
+    let list = match marker.kind() {
+        SyntaxKind::EXPORT_KW => head.export_name().map(|it| it.syntax().clone()),
+        _ => head.extern_provider().map(|it| it.syntax().clone()),
     };
+    let marked = format!(
+        "{}{}",
+        marker.text(),
+        list.map(|list| list.text().to_string()).unwrap_or_default()
+    );
+    let ordered = match vouch {
+        Some(_) => format!("unsafe {marked} {}", keyword.text()),
+        None => format!("{marked} {}", keyword.text()),
+    };
+    let message = format!(
+        "the markers come first, `unsafe` before `{}`: write `{ordered}`",
+        marker.text()
+    );
     errors.push(SyntaxError {
-        message: format!("the markers come first, `unsafe` before `extern`: write `{ordered}`"),
+        message,
         range: head.syntax().text_range(),
         fix: Some(Fix {
             label: format!("Write `{ordered}`"),
@@ -2312,15 +2441,21 @@ fn reject_misordered_head(
     });
 }
 
-/// Rejects `unsafe` or `extern` on a `type` or `trait` item, reporting only the
-/// first marker. A trait's `unsafe requires` is inside `REQUIRES_DEF`, not here.
+/// Rejects `unsafe`, `extern` or `export` on a `type` or `trait` item, reporting one
+/// marker: `extern` or `export` if written, which says more than the vouch.
+/// A trait's `unsafe requires` is inside `REQUIRES_DEF`, not here.
 fn reject_markers(head: Option<ast::ItemHead>, errors: &mut Vec<SyntaxError>) {
-    let Some(token) = head.and_then(|head| head.markers().next()) else {
+    let Some(token) = head.and_then(|head| {
+        (head.markers())
+            .find(|t| t.kind() != SyntaxKind::UNSAFE_KW)
+            .or_else(|| head.unsafe_token())
+    }) else {
         return;
     };
     let message = match token.kind() {
         SyntaxKind::EXTERN_KW => EXTERN_ONLY_ON_STATIC,
-        _ => UNSAFE_ONLY_ON_EXTERN,
+        SyntaxKind::EXPORT_KW => EXPORT_ONLY_ON_STATIC,
+        _ => UNSAFE_WITHOUT_MARKER,
     };
     errors.push(SyntaxError {
         message: message.to_owned(),

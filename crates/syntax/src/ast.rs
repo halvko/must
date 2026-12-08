@@ -92,6 +92,11 @@ ast_node!(
     /// item's provider and, optionally, its foreign name.
     ExternProvider: EXTERN_PROVIDER
 );
+ast_node!(
+    /// `("_start")` after an `export` marker: the name the host calls the
+    /// item by.
+    ExportName: EXPORT_NAME
+);
 ast_node!(UseItem: USE_ITEM);
 ast_node!(UseName: USE_NAME);
 ast_node!(Name: NAME);
@@ -553,12 +558,25 @@ impl OnlyClause {
     }
 }
 
+/// Whether `kind` is a marker an item head carries before its keyword:
+/// `unsafe`, `extern` or `export`.
+pub fn is_item_marker(kind: SyntaxKind) -> bool {
+    matches!(kind, EXTERN_KW | EXPORT_KW | UNSAFE_KW)
+}
+
 impl ItemHead {
     /// The first of `static`, `const`, `type` or `trait`, which picks the
     /// item's kind; `None` while only the markers are written.
     pub fn kind(&self) -> Option<SyntaxToken> {
-        self.tokens()
-            .find(|it| !matches!(it.kind(), EXTERN_KW | UNSAFE_KW))
+        self.tokens().find(|it| !is_item_marker(it.kind()))
+    }
+    /// The first `export` marker.
+    pub fn export_token(&self) -> Option<SyntaxToken> {
+        token(&self.syntax, EXPORT_KW)
+    }
+    /// The first `export` marker's name list, `("_start")`.
+    pub fn export_name(&self) -> Option<ExportName> {
+        child(&self.syntax)
     }
     /// The first `extern` marker.
     pub fn extern_token(&self) -> Option<SyntaxToken> {
@@ -575,8 +593,7 @@ impl ItemHead {
     }
     /// Every marker, in source order, duplicates included.
     pub fn markers(&self) -> impl Iterator<Item = SyntaxToken> + use<> {
-        self.tokens()
-            .filter(|it| matches!(it.kind(), EXTERN_KW | UNSAFE_KW))
+        self.tokens().filter(|it| is_item_marker(it.kind()))
     }
     /// Every marker and keyword, in source order.
     pub fn tokens(&self) -> impl Iterator<Item = SyntaxToken> + use<> {
@@ -626,6 +643,21 @@ impl ExternProvider {
     }
 }
 
+impl ExportName {
+    /// The written string literals, in source order. More than one is an
+    /// error validation reports.
+    pub fn strings(&self) -> impl Iterator<Item = SyntaxToken> + use<> {
+        self.syntax
+            .children_with_tokens()
+            .filter_map(|it| it.into_token())
+            .filter(|it| it.kind() == STRING)
+    }
+    /// The name's string literal.
+    pub fn name(&self) -> Option<SyntaxToken> {
+        self.strings().next()
+    }
+}
+
 impl StaticItem {
     pub fn head(&self) -> Option<ItemHead> {
         child(&self.syntax)
@@ -660,6 +692,14 @@ impl StaticItem {
     }
     pub fn is_extern(&self) -> bool {
         self.extern_token().is_some()
+    }
+    /// The item's `export` marker.
+    pub fn export_token(&self) -> Option<SyntaxToken> {
+        self.head()?.export_token()
+    }
+    /// The item's export name list (see [`ItemHead::export_name`]).
+    pub fn export_name(&self) -> Option<ExportName> {
+        self.head()?.export_name()
     }
     /// The item's provider list (see [`ItemHead::extern_provider`]).
     pub fn extern_provider(&self) -> Option<ExternProvider> {

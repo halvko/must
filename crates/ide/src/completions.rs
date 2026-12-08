@@ -1351,6 +1351,7 @@ const ITEM_KEYWORDS: &[SyntaxKind] = &[
     SyntaxKind::TYPE_KW,
     SyntaxKind::TRAIT_KW,
     SyntaxKind::EXTERN_KW,
+    SyntaxKind::EXPORT_KW,
     SyntaxKind::UNSAFE_KW,
     SyntaxKind::USE_KW,
 ];
@@ -1382,12 +1383,13 @@ fn keyword_item(word: SyntaxKind, edit_range: TextRange) -> CompletionItem {
     )
 }
 
-/// The item keywords, `extern` writing its provider list.
+/// The item keywords, `extern` and `export` writing their string lists.
 fn item_keyword_items(edit_range: TextRange) -> Vec<CompletionItem> {
     ITEM_KEYWORDS
         .iter()
         .map(|&kind| match kind {
             SyntaxKind::EXTERN_KW => extern_item(edit_range),
+            SyntaxKind::EXPORT_KW => export_item(edit_range),
             _ => keyword_item(kind, edit_range),
         })
         .collect()
@@ -1401,6 +1403,16 @@ fn extern_item(edit_range: TextRange) -> CompletionItem {
         "extern",
         "extern(struct { lib = \"$1\" }) static $0".to_owned(),
         "extern".to_owned(),
+        edit_range,
+    )
+}
+
+/// `export("$1") static $0`: an `export` item names what the host calls it.
+fn export_item(edit_range: TextRange) -> CompletionItem {
+    keyword_snippet_item(
+        "export",
+        "export(\"$1\") static $0".to_owned(),
+        "export".to_owned(),
         edit_range,
     )
 }

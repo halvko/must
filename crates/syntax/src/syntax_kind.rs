@@ -80,6 +80,7 @@ pub enum SyntaxKind {
     TRAIT_KW,
     REQUIRES_KW,
     EXTERN_KW,
+    EXPORT_KW,
     USE_KW,
     ERROR_TOKEN,
 
@@ -88,6 +89,7 @@ pub enum SyntaxKind {
     STATIC_ITEM,
     ITEM_HEAD,
     EXTERN_PROVIDER,
+    EXPORT_NAME,
     TYPE_ITEM,
     NAME,
     NAME_REF,
@@ -314,6 +316,7 @@ keywords! {
     "trait" => TRAIT_KW,
     "requires" => REQUIRES_KW,
     "extern" => EXTERN_KW,
+    "export" => EXPORT_KW,
     "use" => USE_KW,
 }
 

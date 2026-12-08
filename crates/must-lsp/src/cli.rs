@@ -45,17 +45,21 @@ RUN OPTIONS:
 
 COMPILE OPTIONS:
     -o, --output <file.wasm>              Where to write the module (required)
-    -e, --entry <expr>                    Entry expression; defaults to `main()`. It
-                                          becomes the module's exported `main`.
+    -e, --entry <expr>                    Entry expression, exported as `main`. Without
+                                          `-e`, a project with `export(\"name\")` items (a
+                                          WASI `_start`, say) is compiled from them alone,
+                                          else the entry is `main()`. The module exports
+                                          each `export` item under its name.
 
                                           The module imports `must.print` (offset, length
-                                          into its exported memory) and exports `main`,
-                                          `memory` and its reporting globals: `trap_code`
-                                          (the index of the reason a trap fired) and
-                                          `panic_message_offset`/`panic_message_len` (a
-                                          panic's message, into the same memory). Nothing
-                                          else is needed to run it: there is no runtime
-                                          library.
+                                          into its exported memory) when something prints,
+                                          one import per `extern` item it calls, and
+                                          exports `memory` and its reporting globals:
+                                          `trap_code` (the index of the reason a trap
+                                          fired) and `panic_message_offset`/
+                                          `panic_message_len` (a panic's message, into the
+                                          same memory). Nothing else is needed to run it:
+                                          there is no runtime library.
 
 ENVIRONMENT:
     MUST_LSP_LOG                          Log filter for the server's stderr log; unset

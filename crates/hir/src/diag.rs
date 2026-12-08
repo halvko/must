@@ -135,6 +135,18 @@ pub fn provider_field_empty(field: &str) -> String {
 pub const PROVIDER_NEEDS_LIB: &str =
     "a provider names the library it comes from: `struct { lib = \"c\" }`";
 
+pub fn export_name_clash(name: &str, other: &str) -> String {
+    format!(
+        "`{name}` is also exported by `{other}`: the host finds one item under each export name"
+    )
+}
+
+pub const EXPORT_IS_A_FN: &str =
+    "an `export` item's value is a function the host calls: `fn (...) -> ... { ... }`";
+
+pub const EXPORT_NOT_GENERIC: &str =
+    "an `export` item cannot be generic: the host calls one function, not a family of them";
+
 /// The eager const fence (C04): `alloc_array` / `dealloc_array` refuse in
 /// const contexts until interning (C06) delivers — refusing eagerly keeps
 /// the later relaxation a grant instead of a retraction. Rendered per verb

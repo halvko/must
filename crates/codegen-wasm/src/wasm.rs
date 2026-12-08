@@ -132,6 +132,11 @@ impl Module {
         self.bodies[slot] = body.finish();
     }
 
+    /// Whether the module already exports something under `name`.
+    pub fn exports_name(&self, name: &str) -> bool {
+        self.exports.iter().any(|(known, _, _)| known == name)
+    }
+
     pub fn export(&mut self, name: &str, kind: ExportKind, index: u32) {
         self.exports.push((name.to_owned(), kind, index));
     }

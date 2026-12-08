@@ -115,13 +115,19 @@ module.exports = grammar({
       optional(seq('as', field('rename', $.identifier))),
     ),
 
-    // `unsafe extern(libc) static` declares an `extern` item. Markers
+    // `unsafe extern(libc) static` declares an `extern` item, and
+    // `export("name") static` gives a value a name the host calls. Markers
     // go on either side of the first keyword, which fixes the item's kind;
     // markers and that kind's keywords repeat freely (validation judges
     // them).
-    _item_markers: $ => repeat1(choice('unsafe', $._extern_marker)),
+    _item_markers: $ => repeat1(choice('unsafe', $._extern_marker, $._export_marker)),
 
     _extern_marker: $ => seq('extern', optional($.extern_provider)),
+
+    _export_marker: $ => seq('export', optional($.export_name)),
+
+    // `("_start")`: the name the host calls an `export` item by.
+    export_name: $ => seq('(', commaSep($.string), ')'),
 
     // `(wasi, "fd_read")`: the provider (a record, or a const holding one),
     // and optionally the item's foreign name.
@@ -130,7 +136,7 @@ module.exports = grammar({
     static_item: $ => seq(
       optional($._item_markers),
       choice('static', 'const'),
-      repeat(choice('unsafe', $._extern_marker, 'static', 'const')),
+      repeat(choice('unsafe', $._extern_marker, $._export_marker, 'static', 'const')),
       field('name', $._name),
       optional(seq(':', field('type', $._type))),
       optional(seq('=', field('value', $._expr))),
@@ -141,7 +147,7 @@ module.exports = grammar({
     type_item: $ => seq(
       optional($._item_markers),
       'type',
-      repeat(choice('unsafe', $._extern_marker, 'type')),
+      repeat(choice('unsafe', $._extern_marker, $._export_marker, 'type')),
       field('name', $._name),
       '=',
       field('value', choice($.enum_type, $._type)),
@@ -152,7 +158,7 @@ module.exports = grammar({
     trait_item: $ => seq(
       optional($._item_markers),
       'trait',
-      repeat(choice('unsafe', $._extern_marker, 'trait')),
+      repeat(choice('unsafe', $._extern_marker, $._export_marker, 'trait')),
       field('name', $._name),
       '=',
       field('value', choice($.requires_def, $.trait_alias)),

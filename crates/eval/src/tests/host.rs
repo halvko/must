@@ -124,7 +124,7 @@ static f = fn() -> i64 { x };
 "#,
         "f()",
         expect![[r#"
-            error[Trap]: only an `extern` item can be `unsafe`: the marker vouches for its declared signature, and nothing else declares one
+            error[Trap]: only an `extern` or `export` item can be `unsafe`: the marker vouches for its declared signature or its exported name
         "#]],
     );
 }

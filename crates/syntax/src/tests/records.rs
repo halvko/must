@@ -520,9 +520,9 @@ fn record_literal_where_block_required_in_if() {
                 SEMICOLON@27..28 ";"
             error 18..19: expected `;`
             error 19..20: expected an expression
-            error 25..26: expected an item (`static`, `const`, `type`, `trait`, `extern`, `unsafe` or `use`)
-            error 26..27: expected an item (`static`, `const`, `type`, `trait`, `extern`, `unsafe` or `use`)
-            error 27..28: expected an item (`static`, `const`, `type`, `trait`, `extern`, `unsafe` or `use`)
+            error 25..26: expected an item (`static`, `const`, `type`, `trait`, `extern`, `export`, `unsafe` or `use`)
+            error 26..27: expected an item (`static`, `const`, `type`, `trait`, `extern`, `export`, `unsafe` or `use`)
+            error 27..28: expected an item (`static`, `const`, `type`, `trait`, `extern`, `export`, `unsafe` or `use`)
         "#]],
     );
 }

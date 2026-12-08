@@ -99,11 +99,12 @@
   escape. `\u{...}` and `\xNN` are answered "not supported yet" rather than "unknown", in
   both literal forms from that one table: the design holds room for them, so calling either
   unknown would send the reader hunting for a spelling that is already spoken for.
-- **G16** Full keywords: `raw unsafe with impl for trait requires extern only` (`const`,
-  `struct`, `enum` are contextual expression-starters). `extern` also OPENS an item, the
-  fifth after `static`/`const`/`type`/`trait`, and `unsafe` leads `extern` there as the
-  vouch marker of an `extern` item (G22) — the one item-position spelling of a keyword that
-  elsewhere only opens expressions (`unsafe { ... }`) or a type (`unsafe fn(...)`, G23).
+- **G16** Full keywords: `raw unsafe with impl for trait requires extern export only`
+  (`const`, `struct`, `enum` are contextual expression-starters). `extern` and `export` also
+  OPEN an item, after `static`/`const`/`type`/`trait`, and `unsafe` leads `extern` or `export`
+  there as the vouch marker of an `extern` item (G22) or an `export` item (G33) — the one
+  item-position spelling of a keyword that elsewhere only opens expressions (`unsafe { ... }`)
+  or a type (`unsafe fn(...)`, G23).
   One `keywords!` table generates the set — `from_keyword`, `is_keyword`, and the table
   itself — so the highlighter (P10) and completions classify a keyword by asking, never by
   enumerating kinds.
@@ -201,6 +202,22 @@
   whole contract, so the type is written in full and nothing else is: no initializer (a
   written one makes it an ordinary item), a fn type only, no `_`, an unwritten return type
   is `()`. Calling it costs what its fn type says (T19), not more because it is `extern`.
+- **G33** An `export` item is a value this side defines and the host calls by name:
+  `unsafe export("_start") static start = fn () -> () { ... };`. The name is a required
+  string literal, the other side's spelling, so it need not be a Must name. Unlike an
+  `extern`'s, it has no default: it is the module's interface, and renaming the item must not
+  change what the host finds (a renamed import fails when the module loads; a renamed export
+  only when the host calls it). Only a `static` takes the marker, it comes before the keyword
+  and after `unsafe`, and an item is `extern` or `export`, never both. The value is one
+  function: not data, not generic. Export names are library-wide (M05): two items exporting
+  one name are both an error. Which types the signature may hold is the backend's call, as
+  for an `extern` (P05). The signature is the host's contract: an argument its type does not
+  hold is the host's error, and nothing checks it. Declaring an export is a vouch, written
+  `unsafe` as for an `extern` (G22), but for the name, not the signature: an exported name
+  is global to the host, and on a native target to the linker, where it can replace a symbol
+  other code relies on (`alloc`). The author vouches that nothing relying on the name breaks.
+  A wasm export cannot replace anything, but the rule is the same on every target. The names
+  a backend exports for its own host are that backend's, refused when it compiles (P06).
 - **G30** An import is an item: `use file::name;`, `use dir::file::name;`, or a braced list
   `use file::{a, b as c};` (trailing comma tolerated, G02). Everything before the imported
   names is a file path (directories, then the file), each segment ending in `::`; the imported
@@ -255,7 +272,8 @@
 - **`with`, `impl`, `for`, `trait` and `requires` as contextual keywords** — the attachment
   and trait-declaration grammars need them at positions where an identifier is also legal, so
   they are full keywords like `raw` and `unsafe`; an identifier with one of those names now
-  dies in a parse cascade with no reserved-word hint. **G16**
+  dies in a parse cascade with no reserved-word hint. `export` (G33) is a full keyword for the
+  same reason: `export(..)` begins an item where an expression could stand. **G16**
 - **Silent reinterpretation of a bare pattern name as a variant** — footgun. **G25**
 - **`static read = extern fn(...)`** — `=` followed by something that is not a value, so the
   reader had to un-learn what `=` means. Removed: `extern` marks items only, so `extern fn`

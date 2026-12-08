@@ -2559,9 +2559,33 @@ runtime error: no host implementation for `must.launch_missiles` (the `extern`
   item `launch_missiles`); the interpreter provides `must.read`, ...
 ```
 
-A compiled module has its own reservation: `must.print` is already imported
-for the builtin `print`, so an `extern` item may not claim that pair — a module
-cannot import one name twice.
+A compiled module has its own reservation: a program that prints imports
+`must.print` for the builtin `print`, so an `extern` item may not claim that
+pair — a module cannot import one name twice.
+
+The other direction is an `export` item: a function this side defines and the
+host calls by name.
+
+```must
+unsafe extern(struct { lib = "wasi_snapshot_preview1" }) static proc_exit: fn(u32) -> !;
+
+unsafe export("_start") static start = fn () -> () { proc_exit(0) };
+```
+
+The name is the other side's spelling, so `_start` needs no Must name of its
+own; the item is called `start` here and `_start` there. `unsafe` is the
+author's vouch that the name collides with nothing that relies on it: on a
+native target an exported name can replace a linked symbol. As for an
+`extern`, the backend decides which types the signature may hold: the wasm
+backend takes integers, `bool`, `char` and addresses. The signature is the
+host's promise: an argument its type does not hold is the host's error, and
+nothing checks it. Export names are library-wide, and `must compile` without
+`-e` builds a project that has exports from them alone, so the module
+exports `_start` and imports only what the program calls: a WASI engine runs
+it with nothing else. With `-e`, the exports sit beside the entry's `main`.
+Two items cannot export one name, and no item can export a name the module
+exports itself (`memory`, the trap globals, and `main` when there is an
+entry).
 
 Turning `read`'s bare count into something a Must program can match on is
 library code, and `examples/stdin_lib.must` — the next section — is that

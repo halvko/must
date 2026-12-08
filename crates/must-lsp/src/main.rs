@@ -106,5 +106,5 @@ fn compile_command(args: &[String]) -> i32 {
         eprintln!("usage: must compile <file.must> -o <out.wasm> [-e <expression>]");
         return 2;
     };
-    must_lsp::compile::compile(&file, &output, expr.as_deref().unwrap_or("main()"))
+    must_lsp::compile::compile(&file, &output, expr.as_deref())
 }

@@ -76,18 +76,12 @@ pub struct Sources {
 
 impl Sources {
     /// Loads the file at `path` into `db` with its library, if it has one,
-    /// and returns it. `edit` turns the file's text into what is analyzed
-    /// (`must run` appends its entry item); the other files are analyzed as
-    /// read. A file whose library is already loaded is returned as loaded.
+    /// and returns it. A file whose library is already loaded is returned
+    /// as loaded.
     ///
     /// Errors come back rendered: a file that cannot be read, or a
     /// `must.toml` that is refused.
-    pub fn load(
-        &mut self,
-        db: &mut RootDatabase,
-        path: &str,
-        edit: impl FnOnce(&str) -> String,
-    ) -> Result<SourceFile, String> {
+    pub fn load(&mut self, db: &mut RootDatabase, path: &str) -> Result<SourceFile, String> {
         let read = |path: &Path| {
             std::fs::read_to_string(path)
                 .map_err(|err| format!("error: cannot read `{}`: {err}", path.display()))
@@ -96,7 +90,7 @@ impl Sources {
             .map_err(|err| format!("error: cannot read `{path}`: {err}"))?;
         let Some(root) = find_root(&absolute) else {
             let text = read(Path::new(path))?;
-            let file = base_db::new_standalone(db, path.to_owned(), edit(&text));
+            let file = base_db::new_standalone(db, path.to_owned(), text.clone());
             self.files.insert(file, (path.to_owned(), text));
             return Ok(file);
         };
@@ -116,10 +110,9 @@ impl Sources {
             ));
         };
         let texts = (paths.iter().map(|p| read(p))).collect::<Result<Vec<_>, _>>()?;
-        let mut inputs: Vec<(String, String)> = (paths.iter().zip(&texts))
+        let inputs: Vec<(String, String)> = (paths.iter().zip(&texts))
             .map(|(p, text)| (p.to_string_lossy().into_owned(), text.clone()))
             .collect();
-        inputs[main].1 = edit(&texts[main]);
         let files = base_db::new_library(db, &root.to_string_lossy(), inputs);
         for (i, ((file_path, text), &file)) in paths.into_iter().zip(texts).zip(&files).enumerate()
         {
@@ -147,7 +140,7 @@ impl Sources {
         self.files.get(&file).map(|(path, _)| path.as_str())
     }
 
-    /// `file`'s text as read, before any edit; `None` as for
+    /// `file`'s text as read, before any entry is injected; `None` as for
     /// [`Sources::display`].
     pub fn text(&self, file: SourceFile) -> Option<&str> {
         self.files.get(&file).map(|(_, text)| text.as_str())
