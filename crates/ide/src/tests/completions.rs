@@ -438,6 +438,21 @@ static f = fn (s: str) {
 }
 
 #[test]
+fn completions_dot_offers_the_builtin_members_of_a_raw_pointer() {
+    check_completions(
+        r#"
+static f = fn (p: u8.&raw) {
+    p.$0
+};
+"#,
+        expect_test::expect![[r#"
+            expose Function (fn(u8.&raw) -> usize)
+            with_addr Function (unsafe fn(u8.&raw, u8.&raw) -> u8.&raw)
+        "#]],
+    );
+}
+
+#[test]
 fn completions_dot_skips_a_builtin_member_a_trait_member_shadows() {
     // `s.next_char(i)` resolves to `Scan::next_char`, so the builtin row would
     // write a call that never reaches it.

@@ -39,22 +39,16 @@ pub enum ConstCheckDiagnostic {
     /// [`ConstCheckDiagnostic::ValueCall`] because here the const-ness *is*
     /// known (the literal visibly lacks the marker) and the fix is local.
     NonConstFnLiteralCall { callee: ExprId },
-    /// A call to a side-effecting builtin (`print`, `read_line`). `panic`
-    /// is the one side effect const contexts allow, so it never lands here.
-    SideEffectCall { callee: ExprId, builtin: Builtin },
+    /// A call to a builtin const evaluation refuses
+    /// ([`Builtin::const_legality`]): a host effect (`print`), the heap
+    /// fence (`alloc_array`, C04), or an address (`expose`). The message
+    /// says which.
+    RefusedBuiltin { callee: ExprId, builtin: Builtin },
     /// A call to an `extern` item — an `extern static` — in a const context. The
-    /// same judgment as [`ConstCheckDiagnostic::SideEffectCall`] at a
+    /// same judgment as [`ConstCheckDiagnostic::RefusedBuiltin`] at a
     /// different boundary, and its own variant because the *reason* differs:
     /// not "this would have an effect" but "there is nobody there".
     ExternCall { callee: ExprId, item: ItemLoc },
-    /// A call to a heap builtin (`alloc_array`/`dealloc_array`) in a const
-    /// context — the eager const fence (C04): const-built heap values wait
-    /// for interning (C06), and refusing at the call keeps the later
-    /// relaxation a grant, not a retraction. The pointer-escape rule in
-    /// `eval` stays as the backstop. The non-allocating builtins are NOT
-    /// fenced: the address primitives are pure, and a copy writes only
-    /// through pointers whose targets already exist in const memory.
-    HeapCall { callee: ExprId, builtin: Builtin },
     /// A call to a value whose const-ness cannot be known: a parameter, a
     /// let-bound value, an arbitrary expression. Conservative by design —
     /// const-ness is not part of function types, so even a value provably
@@ -68,9 +62,8 @@ impl ConstCheckDiagnostic {
         match self {
             ConstCheckDiagnostic::NonConstFnCall { callee, .. }
             | ConstCheckDiagnostic::NonConstFnLiteralCall { callee }
-            | ConstCheckDiagnostic::SideEffectCall { callee, .. }
+            | ConstCheckDiagnostic::RefusedBuiltin { callee, .. }
             | ConstCheckDiagnostic::ExternCall { callee, .. }
-            | ConstCheckDiagnostic::HeapCall { callee, .. }
             | ConstCheckDiagnostic::ValueCall { callee } => *callee,
         }
     }
@@ -85,14 +78,11 @@ impl ConstCheckDiagnostic {
             ConstCheckDiagnostic::NonConstFnLiteralCall { .. } => {
                 diag::NON_CONST_FN_LITERAL_CALL.to_owned()
             }
-            ConstCheckDiagnostic::SideEffectCall { builtin, .. } => {
-                diag::side_effect_call_in_const(builtin.name())
-            }
+            ConstCheckDiagnostic::RefusedBuiltin { builtin, .. } => builtin
+                .const_refusal()
+                .expect("only a refused builtin is reported"),
             ConstCheckDiagnostic::ExternCall { item, .. } => {
                 diag::extern_call_in_const(item.display_name())
-            }
-            ConstCheckDiagnostic::HeapCall { builtin, .. } => {
-                diag::heap_call_in_const(builtin.name())
             }
             ConstCheckDiagnostic::ValueCall { .. } => diag::VALUE_CALL_IN_CONST.to_owned(),
         }
@@ -439,17 +429,14 @@ impl CheckCtx<'_> {
     /// arrive here, so neither way of naming a builtin can dodge the
     /// judgement the other gets.
     ///
-    /// The verdict AND its reason are [`Builtin::const_legality`]'s
-    /// answer; all this module does is render the reason as the matching
-    /// diagnostic. No per-builtin knowledge lives here — the match is on
-    /// the REASON and exhaustive, so a new kind of refusal has to be given
-    /// its wording rather than silently inheriting another's.
+    /// The verdict is [`Builtin::const_legality`]'s answer and the wording
+    /// is [`Builtin::const_refusal`]'s, whose match on the reason is
+    /// exhaustive, so a new kind of refusal has to be given its wording.
+    /// No per-builtin knowledge lives here.
     fn check_builtin_callee(&mut self, callee: ExprId, builtin: Builtin) {
-        let diagnostic = match builtin.const_legality() {
-            ConstLegality::Legal => return,
-            ConstLegality::HostEffect => ConstCheckDiagnostic::SideEffectCall { callee, builtin },
-            ConstLegality::HeapFence => ConstCheckDiagnostic::HeapCall { callee, builtin },
-        };
-        self.diagnostics.push(diagnostic);
+        if builtin.const_legality() != ConstLegality::Legal {
+            self.diagnostics
+                .push(ConstCheckDiagnostic::RefusedBuiltin { callee, builtin });
+        }
     }
 }

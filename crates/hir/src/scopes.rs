@@ -422,6 +422,18 @@ pub enum Builtin {
     /// [`conversion_result`]. Every pair of integer types and `char`
     /// converts this way. SAFE and PURE.
     TryInto,
+    /// `p.expose()`: `p`'s address, as a `usize`. Exposes `p`'s allocation,
+    /// so [`Builtin::FromAddr`] may turn the address back into a pointer.
+    /// A member of every `T.&raw`. SAFE: reading an address breaks nothing.
+    /// Refused in const contexts ([`ConstLegality::Address`]).
+    Expose,
+    /// `from_addr::<T>(a)`: the pointer at `a`. UNSAFE: valid only into a
+    /// still-exposed allocation, with no more permission than a pointer
+    /// exposed there had.
+    FromAddr,
+    /// `q.with_addr(p)`: `p`'s address with `q`'s provenance. UNSAFE: `p`
+    /// must point into `q`'s allocation.
+    WithAddr,
 }
 
 /// The prelude's `Result::<T, E>` enum.
@@ -452,6 +464,10 @@ pub enum ConstLegality {
     /// wait for the interning design (C06), and refusing at the call keeps
     /// the later relaxation a grant, not a retraction.
     HeapFence,
+    /// Refused: an address exists only once the program runs, so a const
+    /// context can neither read one (`expose`) nor follow one
+    /// (`from_addr`).
+    Address,
 }
 
 impl Builtin {
@@ -470,6 +486,7 @@ impl Builtin {
             "str_from_utf8" => Some(Builtin::StrFromUtf8),
             "str_from_utf8_unchecked" => Some(Builtin::StrFromUtf8Unchecked),
             "str_bytes" => Some(Builtin::StrBytes),
+            "from_addr" => Some(Builtin::FromAddr),
             // `len` is deliberately absent for `next_char`'s reason: it is
             // a MEMBER of `str`, so the name stays out of the value
             // namespace entirely.
@@ -488,7 +505,20 @@ impl Builtin {
         match recv {
             crate::Ty::Str => &[Builtin::NextChar, Builtin::StrLen],
             crate::Ty::Int(_) | crate::Ty::Char => &[Builtin::Into, Builtin::TryInto],
+            crate::Ty::RawPtr { .. } => &[Builtin::Expose, Builtin::WithAddr],
             _ => &[],
+        }
+    }
+
+    /// Why const evaluation refuses a call of this builtin, as the message
+    /// both the checker and the machine show; `None` when it is legal.
+    pub fn const_refusal(self) -> Option<String> {
+        let name = self.name();
+        match self.const_legality() {
+            ConstLegality::Legal => None,
+            ConstLegality::HostEffect => Some(crate::diag::side_effect_call_in_const(name)),
+            ConstLegality::HeapFence => Some(crate::diag::heap_call_in_const(name)),
+            ConstLegality::Address => Some(crate::diag::address_call_in_const(name)),
         }
     }
 
@@ -520,6 +550,9 @@ impl Builtin {
             Builtin::StrBytes => "str_bytes",
             Builtin::Into => "into",
             Builtin::TryInto => "try_into",
+            Builtin::Expose => "expose",
+            Builtin::FromAddr => "from_addr",
+            Builtin::WithAddr => "with_addr",
         }
     }
 
@@ -546,6 +579,10 @@ impl Builtin {
             // that it is writable — `copy`'s destination half, with the
             // length coming from the text instead of an argument.
             Builtin::StrBytes => true,
+            // A pointer from an address is valid only into an exposed
+            // allocation, and `with_addr` claims its argument lies in the
+            // receiver's allocation.
+            Builtin::FromAddr | Builtin::WithAddr => true,
             // Nothing to vouch for. The effects (`print`, `panic`,
             // `read_line`) have no precondition, allocating cannot UB, a
             // `dangling` pointer is hazardous only at a deref — which
@@ -560,7 +597,8 @@ impl Builtin {
             | Builtin::NextChar
             | Builtin::StrLen
             | Builtin::Into
-            | Builtin::TryInto => false,
+            | Builtin::TryInto
+            | Builtin::Expose => false,
         }
     }
 
@@ -598,13 +636,15 @@ impl Builtin {
             | Builtin::StrFromUtf8
             | Builtin::StrFromUtf8Unchecked
             | Builtin::Into
-            | Builtin::TryInto => ConstLegality::Legal,
+            | Builtin::TryInto
+            | Builtin::WithAddr => ConstLegality::Legal,
             // They WRITE, but only through a pointer whose target already
             // exists in const memory: nothing outside the evaluation can
             // see it, and the escape rule in `eval` guards the results.
             Builtin::Copy | Builtin::StrBytes => ConstLegality::Legal,
             Builtin::Print | Builtin::ReadLine => ConstLegality::HostEffect,
             Builtin::AllocArray | Builtin::DeallocArray => ConstLegality::HeapFence,
+            Builtin::Expose | Builtin::FromAddr => ConstLegality::Address,
         }
     }
 }

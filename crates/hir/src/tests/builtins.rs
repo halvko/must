@@ -291,7 +291,7 @@ fn every_builtin_answers_its_properties() {
     // dot-call via `InferenceResult::builtin_of_call`, unsafe_check's
     // named and dot-call arms alike — ends at `Builtin::const_legality`
     // / `Builtin::requires_unsafe`, and none of them names a builtin.
-    const ALL: [Builtin; 17] = [
+    const ALL: [Builtin; 20] = [
         Builtin::Print,
         Builtin::Panic,
         Builtin::IndexOutOfBounds,
@@ -309,6 +309,9 @@ fn every_builtin_answers_its_properties() {
         Builtin::StrBytes,
         Builtin::Into,
         Builtin::TryInto,
+        Builtin::Expose,
+        Builtin::FromAddr,
+        Builtin::WithAddr,
     ];
 
     // `(const_legality, requires_unsafe)` per builtin.
@@ -342,7 +345,12 @@ fn every_builtin_answers_its_properties() {
             | Builtin::Copy
             | Builtin::StrFromUtf8
             | Builtin::StrFromUtf8Unchecked
-            | Builtin::StrBytes => (ConstLegality::Legal, true),
+            | Builtin::StrBytes
+            | Builtin::WithAddr => (ConstLegality::Legal, true),
+            // Addresses exist only at run time. Reading one is safe;
+            // following one is not.
+            Builtin::Expose => (ConstLegality::Address, false),
+            Builtin::FromAddr => (ConstLegality::Address, true),
         }
     }
 

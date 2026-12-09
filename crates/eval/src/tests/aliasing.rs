@@ -607,7 +607,7 @@ static f = fn () -> usize {
 
 #[test]
 fn a_raw_pointer_minted_before_the_safe_borrow_still_shares_its_root() {
-    // The raw pointer is minted FIRST, while `Provenance(None)` still has
+    // The raw pointer is minted FIRST, while `Provenance::Root` still has
     // no root to resolve against; the safe borrow minted after it is what
     // creates the root. The raw write must still resolve lazily, at the
     // moment of the access, against whatever root exists then.

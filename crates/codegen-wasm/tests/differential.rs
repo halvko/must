@@ -1962,6 +1962,30 @@ static records = fn() -> usize {
 }
 
 #[test]
+fn exposed_addresses_round_trip() {
+    // An address and a pointer are the same slot, so `expose` and
+    // `from_addr` are copies, and `with_addr` changes nothing at run time.
+    check_many(
+        r#"
+static round_trip = fn() -> usize {
+    let mut a: [usize; 3] = [1, 2, 3];
+    let addr = a[2].&raw.expose();
+    let p: usize.&raw = unsafe { from_addr(addr) };
+    unsafe { p.* = 30; }
+    let q = unsafe { a[0].&raw.with_addr(p) };
+    unsafe { q.* + a[0] }
+};
+static distinct = fn() -> bool {
+    let mut a: [usize; 2] = [1, 2];
+    let first = a[0].&raw.expose();
+    if first == a[0].&raw.expose() { first != a[1].&raw.expose() } else { false }
+};
+"#,
+        &["round_trip()", "distinct()"],
+    );
+}
+
+#[test]
 fn pointer_equality_keeps_what_m03_promises() {
     // Same place equal, distinct live places of nonzero size unequal, and
     // one past the end of an array compares by index within that array.

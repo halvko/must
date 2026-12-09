@@ -6,6 +6,7 @@ mod chars_and_strings;
 mod const_eval;
 mod conversions;
 mod evaluation_order;
+mod exposure;
 mod generics;
 mod heap;
 mod host;

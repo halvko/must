@@ -163,6 +163,15 @@ pub fn heap_call_in_const(builtin_name: &str) -> String {
     )
 }
 
+/// `expose`/`from_addr` in a const context: addresses exist only at run
+/// time.
+pub fn address_call_in_const(builtin_name: &str) -> String {
+    format!(
+        "cannot call `{builtin_name}` during compile-time evaluation: \
+         addresses exist only when the program runs"
+    )
+}
+
 /// The item-level generic rule (TR06): a generic fn literal's params and
 /// return type are its scheme, so all of them must be written. Shown only
 /// at the definition (mentions stay silent about it — see

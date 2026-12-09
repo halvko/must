@@ -1072,11 +1072,22 @@ pub fn builtin_dot_members(db: &dyn Db, file: SourceFile, receiver_ty: &Ty) -> V
     Builtin::members_of(receiver_ty)
         .iter()
         .copied()
-        .filter(|builtin| {
-            concrete_dot_candidates(db, file, receiver_ty, builtin.name())
-                .is_none_or(|candidates| candidates.leaves_builtin(db, shape))
-        })
+        .filter(|builtin| builtin_member_takes(db, file, receiver_ty, *builtin, shape))
         .collect()
+}
+
+/// Whether the builtin member `builtin` of `member_recv` takes a dot call
+/// from `shape`: no user candidate does (user declarations shadow
+/// builtins), and nothing about the name is broken.
+pub(crate) fn builtin_member_takes(
+    db: &dyn Db,
+    file: SourceFile,
+    member_recv: &Ty,
+    builtin: Builtin,
+    shape: ReceiverShape,
+) -> bool {
+    concrete_dot_candidates(db, file, member_recv, builtin.name())
+        .is_none_or(|candidates| candidates.leaves_builtin(db, shape))
 }
 
 /// The members a dot on a CONCRETE `receiver_ty` (owned, or the innermost

@@ -187,6 +187,10 @@ pub enum PointerOp {
     Copy { stride: u32 },
     /// `dangling()`: an address nothing may be read or written through.
     Dangling,
+    /// Argument `arg`'s slot, unchanged. An address and a pointer are the
+    /// same slot (`p.expose()`, `from_addr(a)`), and provenance does not
+    /// exist at run time (`q.with_addr(p)`).
+    Pass { arg: usize },
 }
 
 /// Everything the emitter needs about one instance.
@@ -663,6 +667,10 @@ impl<'db> Mono<'db> {
                         };
                     }
                     Builtin::Dangling => return CallTarget::Pointer(PointerOp::Dangling),
+                    Builtin::Expose | Builtin::FromAddr => {
+                        return CallTarget::Pointer(PointerOp::Pass { arg: 0 });
+                    }
+                    Builtin::WithAddr => return CallTarget::Pointer(PointerOp::Pass { arg: 1 }),
                     Builtin::AllocArray
                     | Builtin::DeallocArray
                     | Builtin::ReadLine
