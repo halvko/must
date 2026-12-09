@@ -6,13 +6,13 @@
 //! any item being forced is a const context regardless of the driving mode.
 
 use base_db::Db;
-use hir::{Builtin, ConstLegality, ExprId, ItemLoc};
+use hir::{Builtin, ExprId, ItemLoc};
 use la_arena::ArenaMap;
 use mir::{
     AggregateKind, BodyId, Const, LocalData, LocalId, MirBody, MirLowered, Operand, ProjElem,
     ReadOnly, Scope, StatementKind, TerminatorKind, ValueExpr,
 };
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 mod host;
 
@@ -320,9 +320,10 @@ pub enum Finished {
 /// One abstract-memory allocation: a TYPED value with liveness and
 /// writability — Miri's skeleton without Miri's bytes. Pointers address
 /// allocations by [`AllocId`] plus an element-granular path; there are no
-/// byte offsets and no integer addresses anywhere, which is what makes the
-/// evaluator a UB detector by construction (a dead allocation is
-/// recognizably dead forever — ids are never reused).
+/// byte offsets, and an exposed pointer's address is an opaque number
+/// ([`ExposedPlace`]). That is what makes the evaluator a UB detector by
+/// construction (a dead allocation is recognizably dead forever — ids are
+/// never reused).
 struct Allocation {
     value: Value,
     /// `false` once the owning frame returned (a local) or the allocation
@@ -396,6 +397,25 @@ enum AllocKind {
     /// minted at most once per machine. Never `live`, so every deref is
     /// detected UB, with its own wording.
     Dangling,
+}
+
+/// The address of the `index`th place exposed (#294). Multiplying by an
+/// odd constant is a bijection on 61 bits, so addresses are distinct and
+/// scattered: arithmetic from one lands near no other, and is reported
+/// rather than resolving to another place. The shift keeps them aligned.
+fn exposed_address(index: usize) -> u64 {
+    ((index as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15) & ((1 << 61) - 1)) << 3
+}
+
+/// How far from an address `expose` returned another address counts as
+/// reached by arithmetic: the interpreter cannot follow it, but it is not
+/// UB.
+const EXPOSED_NEAR: u64 = 1 << 40;
+
+/// A place an exposed address leads back to.
+struct ExposedPlace {
+    alloc: AllocId,
+    path: Vec<PathElem>,
 }
 
 pub struct Machine<'db, M> {
@@ -480,6 +500,23 @@ pub struct Machine<'db, M> {
     /// equal, and every deref of one is detected UB.
     dangling_alloc: Option<AllocId>,
     next_alloc: u64,
+    /// The index in `exposed_places` of each place `expose` gave an
+    /// address, so the same place keeps its address and two places
+    /// (paths) get two. Nothing else about the numbers is promised (M25).
+    exposed: FxHashMap<(AllocId, Vec<PathElem>), usize>,
+    /// The exposed places, in the order they got their addresses
+    /// ([`exposed_address`]).
+    exposed_places: Vec<ExposedPlace>,
+    /// Each address `expose` returned, to its index in `exposed_places`.
+    /// Ordered, to tell an address near one from an address near none.
+    exposed_addresses: std::collections::BTreeMap<u64, usize>,
+    /// Every provenance a pointer into each allocation was exposed with: a
+    /// pointer `from_addr` returns may go through any of them.
+    exposed_tags: FxHashMap<AllocId, Vec<Provenance>>,
+    /// Allocations where an access through a pointer `from_addr` returned
+    /// had to guess its borrow (#294). Any aliasing failure there may come
+    /// from a wrong guess, so it stops the run instead of reporting UB.
+    guessed_in: FxHashSet<AllocId>,
 }
 
 impl<'db> Machine<'db, ConstMode> {
@@ -515,6 +552,11 @@ impl<'db, M: Mode> Machine<'db, M> {
             borrow_roots: FxHashMap::default(),
             borrow_nodes_of: FxHashMap::default(),
             dangling_alloc: None,
+            exposed: FxHashMap::default(),
+            exposed_places: Vec::new(),
+            exposed_addresses: Default::default(),
+            exposed_tags: FxHashMap::default(),
+            guessed_in: FxHashSet::default(),
             next_alloc: 0,
         }
     }
@@ -1302,7 +1344,7 @@ impl<'db, M: Mode> Machine<'db, M> {
             && let Some(&root) = self.borrow_roots.get(&alloc)
         {
             reads.push((
-                Provenance(Some(root)),
+                Provenance::Node(root),
                 alloc,
                 resolved_proj_path(projection),
             ));
@@ -1767,7 +1809,7 @@ impl<'db, M: Mode> Machine<'db, M> {
             // the disjoint field `p.x`.
             if let Some(&root) = self.borrow_roots.get(&alloc) {
                 self.aliasing_access(
-                    Provenance(Some(root)),
+                    Provenance::Node(root),
                     alloc,
                     &resolved_proj_path(projection),
                     Access::Write,
@@ -2376,7 +2418,7 @@ impl<'db, M: Mode> Machine<'db, M> {
             return Ok(());
         };
         self.aliasing_access(
-            Provenance(Some(root)),
+            Provenance::Node(root),
             alloc,
             &[],
             Access::Write,
@@ -2449,7 +2491,7 @@ impl<'db, M: Mode> Machine<'db, M> {
                     // on whether a projection happened to be written.
                     if let Some(&root) = self.borrow_roots.get(&alloc) {
                         self.aliasing_access(
-                            Provenance(Some(root)),
+                            Provenance::Node(root),
                             alloc,
                             &[],
                             Access::Read,
@@ -2578,26 +2620,15 @@ impl<'db, M: Mode> Machine<'db, M> {
         // is the machine's own guarantee. `panic` stays `Legal` (the one
         // side effect const contexts allow), so it reaches the dispatch
         // below untouched.
-        if self.const_depth > 0 {
-            match builtin.const_legality() {
-                ConstLegality::Legal => {}
-                ConstLegality::HostEffect => {
-                    return Err(EvalError {
-                        kind: EvalErrorKind::NotConst,
-                        message: hir::diag::side_effect_call_in_const(builtin.name()),
-                        origin: Some((loc.clone(), origin)),
-                        notes: Vec::new(),
-                    });
-                }
-                ConstLegality::HeapFence => {
-                    return Err(EvalError {
-                        kind: EvalErrorKind::NotConst,
-                        message: hir::diag::heap_call_in_const(builtin.name()),
-                        origin: Some((loc.clone(), origin)),
-                        notes: Vec::new(),
-                    });
-                }
-            }
+        if self.const_depth > 0
+            && let Some(message) = builtin.const_refusal()
+        {
+            return Err(EvalError {
+                kind: EvalErrorKind::NotConst,
+                message,
+                origin: Some((loc.clone(), origin)),
+                notes: Vec::new(),
+            });
         }
         match builtin {
             Builtin::IndexOutOfBounds => {
@@ -2717,6 +2748,18 @@ impl<'db, M: Mode> Machine<'db, M> {
             Builtin::StrBytes => {
                 expect_args(self, 2)?;
                 self.builtin_str_bytes(&args[0], &args[1], loc, origin)
+            }
+            Builtin::Expose => {
+                expect_args(self, 1)?;
+                self.builtin_expose(&args[0], loc, origin)
+            }
+            Builtin::FromAddr => {
+                expect_args(self, 1)?;
+                self.builtin_from_addr(&args[0], loc, origin)
+            }
+            Builtin::WithAddr => {
+                expect_args(self, 2)?;
+                self.builtin_with_addr(&args[0], &args[1], loc, origin)
             }
             // Lowered to `Convert`/`Fits`, never called.
             Builtin::Into | Builtin::TryInto => Err(self.internal_error(
@@ -3439,6 +3482,130 @@ impl<'db, M: Mode> Machine<'db, M> {
         }
     }
 
+    /// The address of the place `alloc`/`path` (#294), recording `tag` as
+    /// a provenance `from_addr` may go through in `alloc`.
+    fn expose_ptr(&mut self, alloc: AllocId, path: &[PathElem], tag: Provenance) -> u64 {
+        let key = (alloc, path.to_vec());
+        let index = match self.exposed.get(&key) {
+            Some(&index) => index,
+            None => {
+                let index = self.exposed_places.len();
+                self.exposed_places.push(ExposedPlace {
+                    alloc,
+                    path: path.to_vec(),
+                });
+                self.exposed_addresses.insert(exposed_address(index), index);
+                self.exposed.insert(key, index);
+                index
+            }
+        };
+        let tags = self.exposed_tags.entry(alloc).or_default();
+        // A pointer `from_addr` returned already speaks for every
+        // provenance exposed in its allocation.
+        let known = |seen: &Provenance| match (seen, tag) {
+            (Provenance::Root, Provenance::Root) => true,
+            (Provenance::Node(a), Provenance::Node(b)) => *a == b,
+            _ => false,
+        };
+        if !matches!(tag, Provenance::Exposed) && !tags.iter().any(known) {
+            tags.push(tag);
+        }
+        exposed_address(index)
+    }
+
+    /// `p.expose()`: `p`'s address, exposing its allocation.
+    fn builtin_expose(
+        &mut self,
+        p: &Value,
+        loc: &ItemLoc,
+        origin: ExprId,
+    ) -> Result<Value, EvalError> {
+        let Value::Ptr { alloc, path, tag } = p else {
+            return Err(self.ill_typed("a raw pointer", p, loc, origin));
+        };
+        let address = self.expose_ptr(*alloc, path, *tag);
+        Ok(Value::Int(hir::IntValue::Usize(address)))
+    }
+
+    /// `from_addr::<T>(a)`: the place `expose` returned `a` for, through
+    /// the provenances exposed in its allocation
+    /// ([`Machine::resolve_exposed`]). An address near one `expose`
+    /// returned was reached by arithmetic, which the interpreter cannot
+    /// follow; any other is UB.
+    fn builtin_from_addr(
+        &mut self,
+        a: &Value,
+        loc: &ItemLoc,
+        origin: ExprId,
+    ) -> Result<Value, EvalError> {
+        let Value::Int(hir::IntValue::Usize(address)) = a else {
+            return Err(self.ill_typed("a `usize` address", a, loc, origin));
+        };
+        if let Some(&index) = self.exposed_addresses.get(address) {
+            let place = &self.exposed_places[index];
+            return Ok(Value::Ptr {
+                alloc: place.alloc,
+                path: place.path.clone(),
+                tag: Provenance::Exposed,
+            });
+        }
+        let near = address.saturating_sub(EXPOSED_NEAR)..=address.saturating_add(EXPOSED_NEAR);
+        let (kind, message) = if self.exposed_addresses.range(near).next().is_some() {
+            (
+                EvalErrorKind::Runtime,
+                "the interpreter cannot follow this address: `expose` never returned it, and \
+                 the interpreter's addresses do not support arithmetic"
+                    .to_owned(),
+            )
+        } else {
+            (
+                EvalErrorKind::UndefinedBehavior,
+                format!("`from_addr` of address {address:#x}, which is in no exposed allocation"),
+            )
+        };
+        Err(EvalError {
+            kind,
+            message,
+            origin: Some((loc.clone(), origin)),
+            notes: Vec::new(),
+        })
+    }
+
+    /// `q.with_addr(p)`: `p` with `q`'s provenance. `p` must point into
+    /// `q`'s allocation.
+    fn builtin_with_addr(
+        &mut self,
+        q: &Value,
+        p: &Value,
+        loc: &ItemLoc,
+        origin: ExprId,
+    ) -> Result<Value, EvalError> {
+        let Value::Ptr {
+            alloc: q_alloc,
+            tag,
+            ..
+        } = q
+        else {
+            return Err(self.ill_typed("a raw pointer", q, loc, origin));
+        };
+        let Value::Ptr { alloc, path, .. } = p else {
+            return Err(self.ill_typed("a raw pointer", p, loc, origin));
+        };
+        if alloc != q_alloc {
+            return Err(EvalError {
+                kind: EvalErrorKind::UndefinedBehavior,
+                message: "`with_addr` of a pointer outside the receiver's allocation".to_owned(),
+                origin: Some((loc.clone(), origin)),
+                notes: Vec::new(),
+            });
+        }
+        Ok(Value::Ptr {
+            alloc: *alloc,
+            path: path.clone(),
+            tag: *tag,
+        })
+    }
+
     fn spend_fuel(&mut self, loc: &ItemLoc) -> Result<(), EvalError> {
         self.spend_fuel_n(1, loc)
     }
@@ -3852,7 +4019,7 @@ fn root_origin(db: &dyn Db, loc: &ItemLoc) -> Option<(ItemLoc, ExprId)> {
 // Scope: a raw pointer minted through a deref inherits the node its
 // parent pointer speaks through, per the ruling that `.&raw` is not a
 // decayed safe borrow. A raw pointer minted straight off a bare local's
-// name (`n.&raw`) carries the untracked marker (`Provenance(None)`)
+// name (`n.&raw`) carries the untracked marker (`Provenance::Root`)
 // until it is resolved against an access, at which point it inherits
 // that local's ROOT if one already exists — the root IS the local's own
 // storage, so the two must be the same node. Only an allocation no safe
@@ -3911,6 +4078,15 @@ struct BorrowNode {
 }
 
 impl BorrowNode {
+    /// Whether an access at `path` through this node is allowed.
+    fn permits(&self, access: Access, path: &[PathElem]) -> bool {
+        match self.state {
+            NodeState::Unique => true,
+            NodeState::Frozen => access == Access::Read || self.spares_write_to(path),
+            NodeState::Disabled => false,
+        }
+    }
+
     /// Whether a write at `path` leaves this node valid: the node is a
     /// live `.&` and the write lands in a `shared mut` field below what it
     /// covers (M18, #186). A `.&mut` frozen by a foreign read stays
@@ -4019,6 +4195,185 @@ impl<M: Mode> Machine<'_, M> {
         tag
     }
 
+    /// The node an access at `path` through `tag` goes through, or `None`
+    /// when no safe borrow ever covered `alloc`, so there is no node.
+    fn node_for(
+        &mut self,
+        tag: Provenance,
+        alloc: AllocId,
+        path: &[PathElem],
+        access: Access,
+        loc: &ItemLoc,
+        origin: ExprId,
+    ) -> Result<Option<BorrowTag>, EvalError> {
+        match tag {
+            Provenance::Node(tag) => Ok(Some(tag)),
+            // A raw pointer minted directly from a bare local's own name
+            // (never through a safe borrow) inherits that local's ROOT —
+            // once one exists. `n.&raw` and `n`'s own name are the
+            // SAME storage, so they must be the same node: if a safe
+            // borrow has already covered `n` (creating its root), a raw
+            // write here is exactly as foreign to that borrow as a plain
+            // `n = ...` would be. Only when no safe borrow has EVER
+            // covered this allocation is there no root to inherit — see
+            // `a_raw_only_program_never_touches_the_aliasing_tree`.
+            Provenance::Root => Ok(self.borrow_roots.get(&alloc).copied()),
+            Provenance::Exposed => self.resolve_exposed(alloc, path, access, loc, origin),
+        }
+    }
+
+    /// The nodes of the provenances exposed in `alloc` (#294), given its
+    /// `root`.
+    fn exposed_nodes(&self, alloc: AllocId, root: BorrowTag) -> impl Iterator<Item = BorrowTag> {
+        self.exposed_tags
+            .get(&alloc)
+            .into_iter()
+            .flatten()
+            .filter_map(move |tag| match tag {
+                Provenance::Root => Some(root),
+                Provenance::Node(node) => Some(*node),
+                Provenance::Exposed => None,
+            })
+    }
+
+    /// The node an access through a pointer `from_addr` returned goes
+    /// through (#294): of the provenances exposed in `alloc` that permit
+    /// the access, the one that changes the fewest other borrows; when none
+    /// does, a guess, preferring those covering `path`. `None` when no safe
+    /// borrow ever covered `alloc`.
+    fn resolve_exposed(
+        &mut self,
+        alloc: AllocId,
+        path: &[PathElem],
+        access: Access,
+        loc: &ItemLoc,
+        origin: ExprId,
+    ) -> Result<Option<BorrowTag>, EvalError> {
+        let Some(&root) = self.borrow_roots.get(&alloc) else {
+            // Every provenance exposed there is a raw pointer off its name.
+            return Ok(None);
+        };
+        let permitted: Vec<BorrowTag> = self
+            .exposed_nodes(alloc, root)
+            .filter(|tag| self.borrow_nodes[tag.0 as usize].permits(access, path))
+            .collect();
+        if let [only] = permitted[..] {
+            return Ok(Some(only));
+        }
+        if permitted.is_empty() {
+            // None permits it: the deepest, preferring one that covers the
+            // place, whose report is the UB.
+            let report = self.exposed_nodes(alloc, root).max_by_key(|&tag| {
+                let covers = path.starts_with(&self.borrow_nodes[tag.0 as usize].path);
+                (covers, self.depth(tag))
+            });
+            return match report {
+                Some(tag) => Ok(Some(tag)),
+                None => Err(self.internal_error(
+                    "a pointer `from_addr` returned points into an allocation nothing was \
+                     exposed in"
+                        .to_owned(),
+                    Some((loc.clone(), origin)),
+                )),
+            };
+        }
+        // Choose the node whose access changes the fewest borrows: one
+        // whose changed borrows every other choice changes too, so no later
+        // access needs a different choice. Usually the nodes form one chain
+        // of reborrows and that is the deepest.
+        let changed: Vec<FxHashSet<BorrowTag>> = permitted
+            .iter()
+            .map(|&tag| self.changed_by(tag, alloc, access, path))
+            .collect();
+        let candidates = || permitted.iter().copied().zip(&changed);
+        let covers = |tag: BorrowTag| path.starts_with(&self.borrow_nodes[tag.0 as usize].path);
+        let best = candidates()
+            .filter(|(_, mine)| changed.iter().all(|other| mine.is_subset(other)))
+            .map(|(tag, _)| tag)
+            .max_by_key(|&tag| self.depth(tag));
+        if let Some(best) = best {
+            return Ok(Some(best));
+        }
+        // No choice is best: which one keeps the program defined depends
+        // on what the program does next. Guess, preferring a borrow that
+        // covers the place (a borrow of another element permits the access
+        // too, #318, but did not name this place), then the one changing
+        // the fewest; the allocation remembers the guess (`guessed_in`).
+        let guess = candidates()
+            .max_by_key(|&(tag, mine)| {
+                (covers(tag), std::cmp::Reverse(mine.len()), self.depth(tag))
+            })
+            .map(|(tag, _)| tag);
+        let Some(guess) = guess else {
+            return Err(self.internal_error(
+                "no exposed borrow to guess among, though several permit the access".to_owned(),
+                Some((loc.clone(), origin)),
+            ));
+        };
+        self.guessed_in.insert(alloc);
+        Ok(Some(guess))
+    }
+
+    /// The nodes of `alloc` an access may change. A read scans only the
+    /// exclusive nodes: it can do nothing to a node that is already
+    /// `Frozen`, and nothing at all to a `Disabled` one. A write has to see
+    /// both.
+    fn scanned_by(&self, alloc: AllocId, access: Access) -> Vec<BorrowTag> {
+        match self.borrow_nodes_of.get(&alloc) {
+            None => Vec::new(),
+            Some(list) => match access {
+                Access::Read => list.unique.clone(),
+                Access::Write => list.unique.iter().chain(&list.settled).copied().collect(),
+            },
+        }
+    }
+
+    /// The borrows of `alloc` an access at `path` through `accessor`
+    /// would invalidate or suspend.
+    fn changed_by(
+        &self,
+        accessor: BorrowTag,
+        alloc: AllocId,
+        access: Access,
+        path: &[PathElem],
+    ) -> FxHashSet<BorrowTag> {
+        self.scanned_by(alloc, access)
+            .into_iter()
+            .filter(|&other| self.reacts_to(accessor, other, access, path))
+            .collect()
+    }
+
+    /// Whether an access at `path` through `accessor` is foreign to
+    /// `other` and changes its state: `other` is not `accessor` or one of
+    /// its ancestors, covers overlapping memory, and is not spared by a
+    /// write into a `shared mut` field (#186).
+    fn reacts_to(
+        &self,
+        accessor: BorrowTag,
+        other: BorrowTag,
+        access: Access,
+        path: &[PathElem],
+    ) -> bool {
+        let node = &self.borrow_nodes[other.0 as usize];
+        !self.is_descendant_of(accessor, other)
+            && paths_overlap(path, &node.path)
+            && match access {
+                Access::Write => node.state != NodeState::Disabled && !node.spares_write_to(path),
+                Access::Read => node.state == NodeState::Unique,
+            }
+    }
+
+    /// How many parents `node` has.
+    fn depth(&self, node: BorrowTag) -> usize {
+        let mut depth = 0;
+        let mut current = self.borrow_nodes[node.0 as usize].parent;
+        while let Some(tag) = current {
+            depth += 1;
+            current = self.borrow_nodes[tag.0 as usize].parent;
+        }
+        depth
+    }
+
     /// Whether `node` is `ancestor` or below it.
     fn is_descendant_of(&self, node: BorrowTag, ancestor: BorrowTag) -> bool {
         let mut current = Some(node);
@@ -4054,25 +4409,12 @@ impl<M: Mode> Machine<'_, M> {
         loc: &ItemLoc,
         origin: ExprId,
     ) -> Result<(), EvalError> {
-        let tag = match tag {
-            Provenance(Some(tag)) => tag,
-            // A raw pointer minted directly from a bare local's own name
-            // (never through a safe borrow) inherits that local's ROOT —
-            // once one exists. `n.&raw` and `n`'s own name are the
-            // SAME storage, so they must be the same node: if a safe
-            // borrow has already covered `n` (creating its root), a raw
-            // write here is exactly as foreign to that borrow as a plain
-            // `n = ...` would be. Only when no safe borrow has EVER
-            // covered this allocation is there no root to inherit, and
-            // the access is a true no-op — see
-            // `a_raw_only_program_never_touches_the_aliasing_tree`.
-            Provenance(None) => match self.borrow_roots.get(&alloc) {
-                Some(&root) => root,
-                None => return Ok(()),
-            },
+        // With no node, no safe borrow ever covered the allocation, and
+        // the access is a true no-op.
+        let Some(tag) = self.node_for(tag, alloc, path, access, loc, origin)? else {
+            return Ok(());
         };
         let node = &self.borrow_nodes[tag.0 as usize];
-        let spared = node.spares_write_to(path);
         // The two sites a reader actually needs: where this borrow came
         // from, and what killed it. Both are usually in the caller while
         // the failing use is inside a callee.
@@ -4108,21 +4450,32 @@ impl<M: Mode> Machine<'_, M> {
             origin: Some((loc.clone(), origin)),
             notes: notes.clone(),
         };
-        match self.borrow_nodes[tag.0 as usize].state {
-            NodeState::Disabled => {
-                let verb = match access {
-                    Access::Read => "read",
-                    Access::Write => "write",
-                };
-                return Err(ub(&format!(
-                    "{verb} through a borrow that is no longer valid: the value was \
-                     borrowed again, written through another borrow, or moved away, \
-                     while this borrow was still live"
-                )));
+        let node = &self.borrow_nodes[tag.0 as usize];
+        if !node.permits(access, path) {
+            if self.guessed_in.contains(&alloc) {
+                return Err(EvalError {
+                    kind: EvalErrorKind::Runtime,
+                    message: "the interpreter cannot tell whether this access is defined: an \
+                              earlier access through a pointer `from_addr` returned into this \
+                              allocation could go through several exposed borrows, and the \
+                              interpreter had to guess which"
+                        .to_owned(),
+                    origin: Some((loc.clone(), origin)),
+                    notes,
+                });
             }
-            // A write a `.&` spares (`spares_write_to`) is not a write to
-            // the value it froze (#186).
-            NodeState::Frozen if access == Access::Write && !spared => {
+            return Err(ub(&match node.state {
+                NodeState::Disabled => {
+                    let verb = match access {
+                        Access::Read => "read",
+                        Access::Write => "write",
+                    };
+                    format!(
+                        "{verb} through a borrow that is no longer valid: the value was \
+                         borrowed again, written through another borrow, or moved away, \
+                         while this borrow was still live"
+                    )
+                }
                 // A node reaches `Frozen` two ways, and they are different
                 // stories. A `.&mut` was frozen by a foreign READ
                 // (something else looked at the place while this borrow
@@ -4132,48 +4485,24 @@ impl<M: Mode> Machine<'_, M> {
                 // statically before it can run (no write may travel
                 // through a shared step), so that arm is the backstop for
                 // a path the static rule does not see.
-                return Err(ub(if self.borrow_nodes[tag.0 as usize].shared {
+                _ if node.shared => {
                     "write through a shared borrow — only `.&mut` may write through a borrow"
-                } else {
-                    "write through a borrow that was suspended by a read of the same place \
-                     while this borrow was live"
-                }));
-            }
-            NodeState::Unique | NodeState::Frozen => {}
+                        .to_owned()
+                }
+                _ => "write through a borrow that was suspended by a read of the same place \
+                      while this borrow was live"
+                    .to_owned(),
+            }));
         }
-        // A read scans only the exclusive nodes: it can do nothing to a
-        // node that is already `Frozen`, and nothing at all to a
-        // `Disabled` one. A write has to see both.
-        let scan: Vec<BorrowTag> = match self.borrow_nodes_of.get(&alloc) {
-            None => Vec::new(),
-            Some(list) => match access {
-                Access::Read => list.unique.clone(),
-                Access::Write => list.unique.iter().chain(&list.settled).copied().collect(),
-            },
-        };
+        let scan = self.scanned_by(alloc, access);
         self.borrow_nodes_scanned += scan.len() as u64;
         // Only a node that changes state records the site.
         let mut site = None;
         let mut touched = false;
         for other in scan {
-            if other == tag {
-                continue;
-            }
-            // An ancestor of the accessor is not foreign to it.
-            if self.is_descendant_of(tag, other) {
-                continue;
-            }
-            // A node whose path is disjoint from this access's path
-            // cannot name the same memory — two borrows into different
-            // fields/elements of one allocation never interact.
-            if !paths_overlap(path, &self.borrow_nodes[other.0 as usize].path) {
-                continue;
-            }
-            // A `.&` of a value holding a `shared mut` field froze
-            // everything but that field: a write into the field leaves it
-            // valid (#186).
-            if access == Access::Write && self.borrow_nodes[other.0 as usize].spares_write_to(path)
-            {
+            // Ancestors, disjoint paths and spared `shared mut` writes are
+            // not foreign ([`Machine::reacts_to`]).
+            if !self.reacts_to(tag, other, access, path) {
                 continue;
             }
             touched = true;
@@ -4182,19 +4511,10 @@ impl<M: Mode> Machine<'_, M> {
                 .clone();
             let victim = &mut self.borrow_nodes[other.0 as usize];
             match access {
-                Access::Write => {
-                    if victim.state != NodeState::Disabled {
-                        victim.invalidated = Some(site.clone());
-                    }
-                    victim.state = NodeState::Disabled;
-                }
-                Access::Read => {
-                    if victim.state == NodeState::Unique {
-                        victim.state = NodeState::Frozen;
-                        victim.invalidated = Some(site.clone());
-                    }
-                }
+                Access::Write => victim.state = NodeState::Disabled,
+                Access::Read => victim.state = NodeState::Frozen,
             }
+            victim.invalidated = Some(site);
         }
         // Re-file whatever changed state: demoted nodes move out of the
         // exclusive list (a read will never need them again) and disabled
@@ -4278,18 +4598,12 @@ impl<M: Mode> Machine<'_, M> {
         loc: &ItemLoc,
         origin: ExprId,
     ) -> Result<Provenance, EvalError> {
-        let parent = match parent {
-            Provenance(Some(tag)) => tag,
-            Provenance(None) => self.borrow_root(alloc),
+        let access = if mutable { Access::Write } else { Access::Read };
+        let parent = match self.node_for(parent, alloc, path, access, loc, origin)? {
+            Some(tag) => tag,
+            None => self.borrow_root(alloc),
         };
-        self.aliasing_access(
-            Provenance(Some(parent)),
-            alloc,
-            path,
-            if mutable { Access::Write } else { Access::Read },
-            loc,
-            origin,
-        )?;
+        self.aliasing_access(Provenance::Node(parent), alloc, path, access, loc, origin)?;
         let tag = BorrowTag(self.borrow_nodes.len() as u32);
         self.borrow_nodes.push(BorrowNode {
             alloc,
@@ -4310,6 +4624,6 @@ impl<M: Mode> Machine<'_, M> {
         } else {
             list.settled.push(tag);
         }
-        Ok(Provenance(Some(tag)))
+        Ok(Provenance::Node(tag))
     }
 }

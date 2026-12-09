@@ -9,7 +9,8 @@
   Only address-taken locals reach the allocation table. Copying a value containing a pointer
   copies the bits, so interior pointers survive a whole-value overwrite and do not follow
   copies of the container. Pointers display opaquely, never as a number. This is why byte
-  layout could be deferred: v1 never observes it.
+  layout could be deferred: v1 never observes it. Integer addresses exist only through
+  exposure (M25).
 - **M02** Validity is checked at deref, not at offset creation; stricter creation-time rules
   can be added later, the reverse cannot. Stepping saturates, so a one-past-the-end pointer is
   fine to hold.
@@ -200,6 +201,17 @@
   `add`'s or `offset`'s job. Inside the prelude `[i]` is the element step itself, which `index`
   is written with.
 
+- **M25** Exposure (#294). `p.expose() -> usize` is safe and exposes `p`'s allocation.
+  `unsafe from_addr::<T>(a)` is valid only into a still-exposed allocation, with no more
+  permission than some pointer exposed in that allocation had. `unsafe q.with_addr(p)` is
+  `p`'s address with `q`'s provenance. Addresses keep M03's `==` rule: the same place has
+  the same address, and non-overlapping places of nonzero size in live allocations have
+  different ones; whether a place and one inside it share an address is unspecified, as are
+  order and differences. Never-exposed allocations lose no optimization. The interpreter's
+  addresses are opaque: it follows only addresses `expose` returned (#317). When no single
+  exposed borrow changes the fewest borrows for an access, it guesses one (#320); after
+  that, an aliasing failure in the allocation stops the run instead of reporting UB.
+
 ### Ruled, not built
 
 - **M10** Protectors on reference-typed parameters are in, which pre-rules a piece of the
@@ -245,9 +257,7 @@
 
 ## Discarded
 
-- **Pointer-to-integer casts** — the interpreter is a complete UB detector where Miri is
-  explicitly incomplete, and integer addresses would close the moveability and provenance
-  doors permanently. **A byte-addressed or flat linear interpreter memory** — address reuse
+- **A byte-addressed or flat linear interpreter memory** — address reuse
   makes use-after-free silently read new data. **M01**
 - **Second-class references / mutable value semantics** — overridden, not refuted: its case
   was that first-class references are the single largest complexity cliff available, and that

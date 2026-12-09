@@ -1353,6 +1353,49 @@ static main = fn () -> () {
 };
 ```
 
+=== Addresses
+
+A raw pointer can be turned into an integer and back, so it can pass
+through code that only carries integers (a hash map key, a tagged word, a
+foreign API).
+
+- `p.expose()` is safe and returns `p`'s address as a `usize`. It also
+  *exposes* the allocation `p` points into.
+- `from_addr::<T>(a)` is `unsafe` and returns a `T.&raw` at address `a`.
+  It is valid only if `a` lies in an allocation that is still exposed, and
+  it never has more permission than some pointer exposed in that
+  allocation: in an allocation only ever exposed through `.&`, it is
+  read-only.
+- `q.with_addr(p)` is `unsafe` and returns `p`'s address with `q`'s
+  provenance, so the result has `q`'s permission and may only be used
+  within `q`'s allocation. `p` must point into it.
+
+The same place always has the same address, and two places of nonzero
+size in live allocations that do not overlap have different addresses.
+Whether a place and a place inside it (an array and its first element, a
+record and a field) share an address is unspecified, and so are order
+and differences: there is no `size_of` to compute a correct address
+with. An allocation that is never exposed keeps every guarantee the
+compiler uses; only exposed ones pay.
+Addresses exist only at run time, so `expose` and `from_addr` are refused
+in a const context.
+
+The interpreter follows only an address `expose` returned. At an address
+reached by arithmetic it stops with an error. When an access through
+such a pointer could go through several exposed borrows and no single
+one of them changes the fewest borrows, it guesses one. After a guess,
+an access in that allocation that breaks the borrow rules stops the run
+with an error instead of reporting undefined behavior.
+
+```must
+static main = fn () -> () {
+    let mut x: usize = 1;
+    let a = x.&raw.expose();
+    let p: usize.&raw = unsafe { from_addr(a) };
+    unsafe { p.* = 2; }
+};
+```
+
 == Safe borrows and regions
 
 A borrow is a checked pointer. `x.&` borrows a place for reading, `x.&mut`

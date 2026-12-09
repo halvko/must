@@ -2129,6 +2129,14 @@ impl<'a, 'db> Emitter<'a, 'db> {
                 ctx.body.i64_const(DANGLING);
                 self.store_results(ctx, dest, 1);
             }
+            PointerOp::Pass { arg } => {
+                let Some(operand) = args.get(arg) else {
+                    return Err(arity());
+                };
+                let (operand, _) = self.operand(ctx, operand, origin)?;
+                self.push_range(ctx, &operand, 0, 1, origin)?;
+                self.store_results(ctx, dest, 1);
+            }
         }
         Ok(())
     }

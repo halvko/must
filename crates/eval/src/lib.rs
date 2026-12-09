@@ -74,7 +74,7 @@ pub enum Value {
     /// stays recognizably dangling forever. The derived `PartialEq` on
     /// `(alloc, path)` is exactly pointer `==`/`!=`, falling out of the
     /// machine's structural operand equality for free. Displays as
-    /// `&raw <opaque>` — no integer addresses exist to leak.
+    /// `&raw <opaque>`: only `expose` gives a pointer an address.
     Ptr {
         alloc: AllocId,
         path: Vec<PathElem>,
@@ -109,14 +109,22 @@ pub enum Value {
 /// applies to hashing (memo keys). So `Provenance` compares equal to every
 /// other `Provenance`, always, and hashes to nothing.
 ///
-/// `None` marks a raw pointer minted straight off a bare local's name (not
-/// through a safe borrow): it resolves lazily, against whichever node is
-/// that allocation's ROOT at the moment of the access — a safe borrow taken
-/// after the pointer was minted still governs it. Only an allocation no
-/// safe borrow has EVER covered has no root, and the access is then a true
-/// no-op.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct Provenance(pub Option<BorrowTag>);
+pub enum Provenance {
+    /// A raw pointer minted straight off a bare local's name (not through
+    /// a safe borrow): it resolves lazily, against whichever node is that
+    /// allocation's ROOT at the moment of the access — a safe borrow taken
+    /// after the pointer was minted still governs it. Only an allocation
+    /// no safe borrow has EVER covered has no root, and the access is then
+    /// a true no-op.
+    #[default]
+    Root,
+    /// The node of the borrow the pointer speaks through.
+    Node(BorrowTag),
+    /// A pointer `from_addr` returned (#294): each access goes through one
+    /// of the provenances exposed in the pointer's allocation.
+    Exposed,
+}
 
 impl PartialEq for Provenance {
     fn eq(&self, _: &Provenance) -> bool {
@@ -352,7 +360,7 @@ impl Value {
                     format!("{head}({parts})")
                 }
             }
-            // Never a number: no integer addresses exist to leak, and
+            // Never a number: only `expose` gives a pointer an address, and
             // rendering the (per-run) AllocId would invite reading meaning
             // into it.
             Value::Ptr { .. } => "&raw <opaque>".to_owned(),

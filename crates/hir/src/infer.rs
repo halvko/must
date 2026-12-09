@@ -6361,6 +6361,29 @@ impl<'db> InferCtx<'db> {
             return self.finish_dot_call(expr, ty, expected, cause);
         }
 
+        // A BUILTIN member (`line.next_char(i)`, `p.expose()`), when no
+        // user candidate takes the call: a `next_char` written in an
+        // `impl ... for str` shadows this one, which is the `print` rule
+        // (user declarations shadow builtins) applied to a member.
+        if let Some(builtin) = Builtin::member_by_name(&member_recv, name)
+            && crate::traits::builtin_member_takes(
+                self.db,
+                self.file,
+                &member_recv,
+                builtin,
+                receiver_shape,
+            )
+        {
+            return self.infer_builtin_dot_call(
+                call,
+                builtin,
+                &member_recv,
+                member_args,
+                expected,
+                cause,
+            );
+        }
+
         let named_recv = match &member_recv {
             Ty::Named(named) if !name.is_empty() => Some(named.clone()),
             _ => None,
@@ -6477,46 +6500,6 @@ impl<'db> InferCtx<'db> {
                         .expect("a carrying candidate has its impl member");
                     self.value_receivers.insert(receiver);
                     let ty = self.infer_impl_member_call(call, member_loc, member_args);
-                    return self.finish_dot_call(expr, ty, expected, cause);
-                }
-                // A BUILTIN member (`line.next_char(i)`). Consulted HERE,
-                // after every user candidate has had its turn and found
-                // nothing: a `next_char` written in an `impl ... for str`
-                // shadows this one, which is the `print` rule (user
-                // declarations shadow builtins) applied to a member.
-                if dot.leaves_builtin(self.db, receiver_shape)
-                    && let Some(builtin) = Builtin::member_by_name(&member_recv, name)
-                {
-                    // A builtin member takes its receiver BY VALUE, so a
-                    // borrow receiver does not reach it — that would be
-                    // auto-deref, sealed. It gets the same refusal a
-                    // value-`Self` user member gets in this position
-                    // (`receiver_shape_refusal`'s `(Borrow, Value)` arm):
-                    // named, on the callee, pointing at `.*`. Falling
-                    // through to "no such member" instead would have been
-                    // a lie about a member that plainly exists.
-                    if receiver_shape.is_borrow() {
-                        self.result
-                            .diagnostics
-                            .push(InferenceDiagnostic::DotThroughBorrow {
-                                expr: callee,
-                                name: name.to_owned(),
-                                receiver_ty: resolved.clone(),
-                            });
-                        self.result.type_of_expr.insert(callee, Ty::Error);
-                        self.infer_args_broken(args);
-                        return self.finish_dot_call(expr, Ty::Error, expected, cause);
-                    }
-                    if matches!(builtin, Builtin::Into | Builtin::TryInto) {
-                        let from = Scalar::of(&member_recv)
-                            .expect("`Builtin::members_of` offers conversions only on scalars");
-                        let ty = self.infer_conversion_call(call, builtin, from, member_args);
-                        return self.finish_dot_call(expr, ty, expected, cause);
-                    }
-                    // Resolved, and a builtin member has no binder: one
-                    // of the three places the refusal is TRUE.
-                    self.refuse_member_args(callee, callee, |_| name.to_owned(), member_args);
-                    let ty = self.infer_builtin_member_call(call, builtin, &member_recv);
                     return self.finish_dot_call(expr, ty, expected, cause);
                 }
                 // Nothing carries the call: an impl missing the
@@ -6754,6 +6737,59 @@ impl<'db> InferCtx<'db> {
                     .map(|data| data.generics.len())
             })
             .unwrap_or_default()
+    }
+
+    /// `recv.name(..)` resolved to the builtin member `builtin` of
+    /// `member_recv`: a borrow receiver is refused, a conversion and any
+    /// other member are typed.
+    fn infer_builtin_dot_call(
+        &mut self,
+        call: &DotCall<'_>,
+        builtin: Builtin,
+        member_recv: &Ty,
+        member_args: &mut Option<&[GenericArgData]>,
+        expected: &Ty,
+        cause: Option<Cause>,
+    ) -> Ty {
+        let DotCall {
+            expr,
+            callee,
+            name,
+            args,
+            ref resolved,
+            receiver_shape,
+            ..
+        } = *call;
+        // A builtin member takes its receiver BY VALUE, so a borrow
+        // receiver does not reach it — that would be auto-deref, sealed.
+        // It gets the same refusal a value-`Self` user member gets in this
+        // position (`receiver_shape_refusal`'s `(Borrow, Value)` arm):
+        // named, on the callee, pointing at `.*`. Falling through to "no
+        // such member" instead would have been a lie about a member that
+        // plainly exists.
+        if receiver_shape.is_borrow() {
+            self.result
+                .diagnostics
+                .push(InferenceDiagnostic::DotThroughBorrow {
+                    expr: callee,
+                    name: name.to_owned(),
+                    receiver_ty: resolved.clone(),
+                });
+            self.result.type_of_expr.insert(callee, Ty::Error);
+            self.infer_args_broken(args);
+            return self.finish_dot_call(expr, Ty::Error, expected, cause);
+        }
+        if matches!(builtin, Builtin::Into | Builtin::TryInto) {
+            let from = Scalar::of(member_recv)
+                .expect("`Builtin::members_of` offers conversions only on scalars");
+            let ty = self.infer_conversion_call(call, builtin, from, member_args);
+            return self.finish_dot_call(expr, ty, expected, cause);
+        }
+        // Resolved, and a builtin member has no binder: one of the three
+        // places the refusal is TRUE.
+        self.refuse_member_args(callee, callee, |_| name.to_owned(), member_args);
+        let ty = self.infer_builtin_member_call(call, builtin, member_recv);
+        self.finish_dot_call(expr, ty, expected, cause)
     }
 
     /// The BUILTIN-member half of a dot-call (`line.next_char(i)`):
@@ -11107,6 +11143,14 @@ pub fn builtin_member_type(db: &dyn Db, builtin: Builtin, receiver: &Ty) -> Ty {
             vec![receiver.clone()],
             Ty::Named(crate::conversion_result(db, target(builtin.name()))),
         ),
+        // `p.expose()`: any pointee, one address.
+        Builtin::Expose => Ty::fn_type(vec![receiver.clone()], Ty::Int(IntKind::Usize)),
+        // `q.with_addr(p)`: `p`'s place with `q`'s provenance, typed as
+        // `q`.
+        Builtin::WithAddr => priced(
+            builtin,
+            Ty::fn_type(vec![receiver.clone(), receiver.clone()], receiver.clone()),
+        ),
         _ => builtin_type(db, builtin),
     }
 }
@@ -11156,10 +11200,11 @@ fn builtin_type_unpriced(db: &dyn Db, builtin: Builtin) -> Ty {
         | Builtin::Add
         | Builtin::Offset
         | Builtin::Copy
-        | Builtin::Dangling => Ty::Error,
-        // A conversion's type depends on its receiver:
-        // `builtin_member_type` is the one way to ask it.
-        Builtin::Into | Builtin::TryInto => {
+        | Builtin::Dangling
+        | Builtin::FromAddr => Ty::Error,
+        // A conversion's type, and a pointer member's, depends on its
+        // receiver: `builtin_member_type` is the one way to ask it.
+        Builtin::Into | Builtin::TryInto | Builtin::Expose | Builtin::WithAddr => {
             unreachable!("a conversion's type is asked through `builtin_member_type`")
         }
     }
@@ -11196,7 +11241,8 @@ fn builtin_generics(builtin: Builtin) -> Option<&'static [GenericParamData]> {
         | Builtin::Offset
         | Builtin::Copy
         | Builtin::Into
-        | Builtin::TryInto => Some(ONE_TYPE_PARAM.as_slice()),
+        | Builtin::TryInto
+        | Builtin::FromAddr => Some(ONE_TYPE_PARAM.as_slice()),
         Builtin::Print
         | Builtin::Panic
         | Builtin::IndexOutOfBounds
@@ -11205,7 +11251,9 @@ fn builtin_generics(builtin: Builtin) -> Option<&'static [GenericParamData]> {
         | Builtin::StrLen
         | Builtin::StrBytes
         | Builtin::StrFromUtf8
-        | Builtin::StrFromUtf8Unchecked => None,
+        | Builtin::StrFromUtf8Unchecked
+        | Builtin::Expose
+        | Builtin::WithAddr => None,
     }
 }
 
@@ -11256,6 +11304,8 @@ fn builtin_scheme(db: &dyn Db, builtin: Builtin) -> (ItemLoc, Ty) {
             ],
             Ty::Unit,
         ),
+        // `from_addr::<T>(a)`: the pointer at an exposed address.
+        Builtin::FromAddr => Ty::fn_type(vec![Ty::Int(IntKind::Usize)], Ty::raw_ptr(t)),
         Builtin::Print
         | Builtin::Panic
         | Builtin::IndexOutOfBounds
@@ -11264,7 +11314,9 @@ fn builtin_scheme(db: &dyn Db, builtin: Builtin) -> (ItemLoc, Ty) {
         | Builtin::StrLen
         | Builtin::StrBytes
         | Builtin::StrFromUtf8
-        | Builtin::StrFromUtf8Unchecked => {
+        | Builtin::StrFromUtf8Unchecked
+        | Builtin::Expose
+        | Builtin::WithAddr => {
             unreachable!("not a scheme-shaped builtin")
         }
         Builtin::Into | Builtin::TryInto => {

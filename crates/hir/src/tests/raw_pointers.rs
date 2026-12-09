@@ -558,3 +558,61 @@ fn pointer_equality_is_legal_and_safe() {
         "#]],
     );
 }
+
+#[test]
+fn addresses_are_refused_in_const_contexts() {
+    // An address exists only once the program runs: reading one and
+    // following one are both refused; `with_addr` is pure.
+    check_diagnostics(
+        r#"
+static a = const {
+    let x: usize = 1;
+    x.&raw.expose()
+};
+static b = const fn () -> () { let p: usize.&raw = unsafe { from_addr(8) }; };
+static ok = const {
+    let x: usize = 1;
+    let p = unsafe { x.&raw.with_addr(x.&raw) };
+    x
+};
+"#,
+        expect![[r#"
+            46..59: cannot call `expose` during compile-time evaluation: addresses exist only when the program runs (this `const` block is a const context at 12..17)
+            125..134: cannot call `from_addr` during compile-time evaluation: addresses exist only when the program runs (this `const fn` is always a const context at 76..81)
+        "#]],
+    );
+}
+
+#[test]
+fn expose_is_a_member_of_every_raw_pointer() {
+    check_infer(
+        r#"
+static f = fn (p: u8.&raw, q: struct { a: bool }.&raw) {
+    let a = p.expose();
+    let b = q.expose();
+    let r = unsafe { p.with_addr(p) };
+};
+"#,
+        expect![[r#"
+            12..146 'fn (p: u8.&raw, q...': fn(u8.&raw, struct { a: bool }.&raw)
+            16..17 'p': u8.&raw
+            28..29 'q': struct { a: bool }.&raw
+            56..146 '{     let a = p.e...': ()
+            66..67 'a': usize
+            70..71 'p': u8.&raw
+            70..78 'p.expose': fn(u8.&raw) -> usize
+            70..80 'p.expose()': usize
+            90..91 'b': usize
+            94..95 'q': struct { a: bool }.&raw
+            94..102 'q.expose': fn(struct { a: bool }.&raw) -> usize
+            94..104 'q.expose()': usize
+            114..115 'r': u8.&raw
+            118..143 'unsafe { p.with_a...': u8.&raw
+            125..143 '{ p.with_addr(p) }': u8.&raw
+            127..128 'p': u8.&raw
+            127..138 'p.with_addr': unsafe fn(u8.&raw, u8.&raw) -> u8.&raw
+            127..141 'p.with_addr(p)': u8.&raw
+            139..140 'p': u8.&raw
+        "#]],
+    );
+}
