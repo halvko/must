@@ -450,8 +450,8 @@ fn a_write_through_an_out_of_bounds_pointer_is_detected_ub() {
     check_run(
         r#"
 static main = fn() -> usize {
-    let mut a = [1, 2];
-    let p = a[0].&raw;
+    let mut a: [usize; 2] = [1, 2];
+    let p = a.&raw.cast::<usize>();
     unsafe { add(p, 5).* = 9; a[0] }
 };
 "#,
@@ -592,7 +592,7 @@ fn through_pointer_write_into_a_non_mut_local_is_detected_ub() {
     for write in [
         "let p = x.&raw; unsafe { p.* = [5, 6]; }",
         "let p = x[1].&raw; unsafe { p.* = 5; }",
-        "unsafe { copy(q[0].&raw, x[0].&raw, 2); }",
+        "unsafe { copy(q.&raw.cast::<usize>(), x.&raw.cast::<usize>(), 2); }",
     ] {
         check_run(
             &format!(
@@ -848,6 +848,47 @@ static f = fn () -> usize {
         "f()",
         expect![[r#"
             error[Runtime]: the interpreter cannot follow a cast from `T.&raw` to `U.&raw`: it follows only casts to the same type or from an array to its element type, judged by the types as written
+        "#]],
+    );
+}
+
+#[test]
+fn a_pointer_taken_through_a_borrow_reaches_only_its_place() {
+    // `m` covers all of `a`, but `.&raw` of an element through it reaches
+    // only that element.
+    check_run(
+        r#"
+static f = fn () -> usize {
+    let mut a: [usize; 2] = [1, 2];
+    let m = a.&mut;
+    let p = m.*[0].&raw;
+    unsafe { add(p, 1).* = 5; }
+    a[1]
+};
+"#,
+        "f()",
+        expect![[r#"
+            error[UndefinedBehavior]: write outside the place this pointer reaches: a pointer reaches only the place it was taken of, and `cast`, `add`, `offset` and `with_addr` keep the reach of the pointer they start from
+        "#]],
+    );
+}
+
+#[test]
+fn a_pointer_taken_through_a_from_addr_pointer_reaches_only_its_place() {
+    check_run(
+        r#"
+static f = fn () -> usize {
+    let mut a: [usize; 2] = [1, 2];
+    let addr = a.&raw.expose();
+    let q: [usize; 2].&raw = unsafe { from_addr(addr) };
+    let p = unsafe { q.*[0].&raw };
+    unsafe { add(p, 1).* = 5; }
+    a[1]
+};
+"#,
+        "f()",
+        expect![[r#"
+            error[UndefinedBehavior]: write outside the place this pointer reaches: a pointer reaches only the place it was taken of, and `cast`, `add`, `offset` and `with_addr` keep the reach of the pointer they start from
         "#]],
     );
 }

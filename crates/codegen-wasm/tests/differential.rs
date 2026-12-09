@@ -1917,15 +1917,15 @@ static sum = fn(p: usize.&raw, n: usize) -> usize {
 };
 static go = fn() -> usize {
     let mut a: [usize; 5] = [1, 2, 3, 4, 5];
-    let last = unsafe { add(a[0].&raw, 4) };
+    let last = unsafe { add(a.&raw.cast::<usize>(), 4) };
     let back = unsafe { offset(last, -2) };
     unsafe { back.* = 30; }
     let mut ps: [P; 3] = [P(struct { x = 1, y = 2, z = 3 }); 3];
-    let q = unsafe { add(ps[0].&raw, 2) };
+    let q = unsafe { add(ps.&raw.cast::<P>(), 2) };
     unsafe { q.*.y = 20; }
     let qy = unsafe { q.*.y.&raw };
     unsafe { qy.* = qy.* + 1; }
-    sum(a[0].&raw, 5) * 100 + ps[2].y + ps[1].y
+    sum(a.&raw.cast::<usize>(), 5) * 100 + ps[2].y + ps[1].y
 };
 "#,
         "go()",
@@ -1939,7 +1939,7 @@ fn copy_is_a_memmove_in_both_directions() {
 type R = struct { a: usize, b: bool };
 static go = fn(up: bool) -> usize {
     let mut a: [usize; 6] = [1, 2, 3, 4, 5, 6];
-    let base = a[0].&raw;
+    let base = a.&raw.cast::<usize>();
     unsafe {
         if up {
             copy(base, add(base, 2), 4);
@@ -1952,7 +1952,7 @@ static go = fn(up: bool) -> usize {
 static records = fn() -> usize {
     let src: [R; 2] = [R(struct { a = 7, b = true }), R(struct { a = 8, b = false })];
     let mut dst: [R; 2] = [R(struct { a = 0, b = false }); 2];
-    unsafe { copy(src[0].&raw, dst[0].&raw, 2); }
+    unsafe { copy(src.&raw.cast::<R>(), dst.&raw.cast::<R>(), 2); }
     let flags = if dst[0].b { if dst[1].b { 0 } else { 1000 } } else { 0 };
     flags + dst[0].a * 10 + dst[1].a
 };
@@ -1972,7 +1972,7 @@ static round_trip = fn() -> usize {
     let addr = a[2].&raw.expose();
     let p: usize.&raw = unsafe { from_addr(addr) };
     unsafe { p.* = 30; }
-    let q = unsafe { a[0].&raw.with_addr(p) };
+    let q = unsafe { a.&raw.cast::<usize>().with_addr(p) };
     unsafe { q.* + a[0] }
 };
 static distinct = fn() -> bool {

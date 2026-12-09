@@ -73,19 +73,21 @@
 - **M10** Tree Borrows' structure, strictly: the shape, not Rust's policy. Three commitments: a
   tree of provenance, not a stack; per-node, per-location permission state machines driven by
   access, which buys read-read reordering for the planned optimizer; and a raw borrow inherits
-  its parent's node, forced by M08. A borrow's node covers only the place it was minted over, as
-  in Tree Borrows' range rule: a pointer reaches the place of the innermost borrow it was taken
-  through, and an access outside it is UB. One taken through no borrow (off a local's or
-  static's name, or returned by `alloc_array`) reaches its whole allocation. Posture: more UB
-  than TB wherever Must is unsure, relaxed additively. Specifically, no reservation phase at
-  launch and `&mut` starts `Unique`; Rust cannot do this because of two-phase borrows, Must can
-  because a `.&mut` operand's access begins at the call (G24), which made them unnecessary, and
-  relaxing later is pure UB removal. The licence this buys is kept: a `&mut` counts as written
-  from its mint, so it may be written spuriously (a store hoisted out of a loop that may not
-  run, a read-modify-write made unconditional), and a foreign read after the mint ends its write
-  permission. Rust loses this to the `Reserved` state. Underneath, everything lives by access.
-  The borrow checker is what makes safe references appear to live by existence, statically. The
-  aliasing model is the dynamic layer and must not know about lifetimes.
+  its parent's node, forced by M08. A pointer reaches only part of its allocation, as in Tree
+  Borrows' range rule, and an access outside it is UB. A borrow, and `.&raw` of a place, reach
+  only that place, whether it is written from a name or through a pointer (`p.*[0].&raw`, never
+  more than `p` reaches). `cast`, `add`, `offset` and `with_addr` keep the reach of the pointer
+  they start from, so `a.&raw.cast::<T>()` walks all of `a`; `alloc_array`'s head reaches its
+  whole block. Posture: more UB than TB wherever Must is unsure, relaxed additively.
+  Specifically, no reservation phase at launch and `&mut` starts `Unique`; Rust cannot do this
+  because of two-phase borrows, Must can because a `.&mut` operand's access begins at the call
+  (G24), which made them unnecessary, and relaxing later is pure UB removal. The licence this
+  buys is kept: a `&mut` counts as written from its mint, so it may be written spuriously (a
+  store hoisted out of a loop that may not run, a read-modify-write made unconditional), and a
+  foreign read after the mint ends its write permission. Rust loses this to the `Reserved`
+  state. Underneath, everything lives by access. The borrow checker is what makes safe
+  references appear to live by existence, statically. The aliasing model is the dynamic layer
+  and must not know about lifetimes.
 - **M11** The aliasing tree is path-granular and reads are path-exact. Every node carries the
   element path it was minted over, and a foreign node reacts only when the two paths overlap
   (one is a prefix of the other), so disjoint fields and elements of one allocation are
@@ -161,12 +163,11 @@
   (closing brace, `break`, `continue`), and a borrow still live there is refused at the exit.
   A `match` arm is a storage scope of its own; the scrutinee's temporary belongs to the block
   around the `match`.
-- **M20** Address-of pins the place the address was taken of and no more, except that arrays are
-  contiguous and `add` walks them: a pointer to an element pins its whole array, a pointer to a
-  field pins only the field. (A pointer taken through a borrow of one element cannot walk to the
-  others, M10, but the whole array stays pinned.) Materializing a temporary's root is therefore
-  the simple correct choice; copying a field-projected prefix instead is an optimization no
-  program can observe, and belongs to a MIR pass.
+- **M20** Address-of pins the place the address was taken of and no more, which is also all a
+  pointer reaches (M10): a pointer that walks an array was cast from a pointer to the array.
+  Materializing a temporary's root is therefore the simple correct choice; copying a
+  field-projected prefix instead is an optimization no program can observe, and belongs to a MIR
+  pass.
 - **M21** A move leaves its storage uninitialized: the allocation stays, so a pointer into it
   is not dangling, but nothing may be read there until a whole write gives it a value again.
   Statically that is M16's one fact per binding consulted at every mention, not only at a
@@ -203,9 +204,10 @@
   `a[i].&raw` is checked by the prelude's `check_index::<N>(i)` and then takes the element's
   address directly, borrowing nothing, so raw pointers to two elements of one array coexist (one
   `T.&raw` takes its permission from provenance, M23, and a whole-array borrow per pointer would
-  invalidate the earlier ones). There is no unchecked element step; an address past the end is
-  `add`'s or `offset`'s job. Inside the prelude `[i]` is the element step itself, which `index`
-  is written with.
+  invalidate the earlier ones). Such a pointer reaches only its element (M10); one that walks
+  the array is cast from a pointer to it, `a.&raw.cast::<T>()`. There is no unchecked element
+  step; an address past the end is `add`'s or `offset`'s job. Inside the prelude `[i]` is the
+  element step itself, which `index` is written with.
 
 - **M25** Exposure (#294). `p.expose() -> usize` is safe and exposes `p`'s allocation. `unsafe
   from_addr::<T>(a)` is valid only into a still-exposed allocation, with no more permission than

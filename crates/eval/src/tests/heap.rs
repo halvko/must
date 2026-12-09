@@ -80,10 +80,10 @@ fn heap_uninit_read_through_aggregate_copy_is_detected_ub() {
     check_run(
         r#"
 static main = fn () -> bool {
-    let mut a = [1, 2];
+    let mut a: [usize; 2] = [1, 2];
     match alloc_array::<usize>(2) {
         AllocResult::Ok(p) => {
-            unsafe { copy(p, a[0].&raw, 2) };
+            unsafe { copy(p, a.&raw.cast::<usize>(), 2) };
             let b = a;
             b == b
         }
@@ -325,8 +325,8 @@ fn add_works_on_local_array_element_pointers() {
     check_run(
         r#"
 static main = fn () -> usize {
-    let mut a = [10, 20, 30];
-    let p = a[0].&raw;
+    let mut a: [usize; 3] = [10, 20, 30];
+    let p = a.&raw.cast::<usize>();
     unsafe { add(p, 2).* }
 };
 "#,
@@ -378,10 +378,10 @@ fn copy_moves_elements_between_allocations() {
     check_run(
         r#"
 static main = fn () -> usize {
-    let a = [1, 2, 3];
+    let a: [usize; 3] = [1, 2, 3];
     match alloc_array::<usize>(3) {
         AllocResult::Ok(p) => {
-            unsafe { copy(a[0].&raw, p, 3) };
+            unsafe { copy(a.&raw.cast::<usize>(), p, 3) };
             let sum = unsafe { p.* + add(p, 1).* + add(p, 2).* };
             unsafe { dealloc_array(p, 3) };
             sum
@@ -406,7 +406,7 @@ fn copy_overlap_is_defined_memmove_semantics() {
         r#"
 static main = fn () -> bool {
     let mut a: [usize; 5] = [1, 2, 3, 4, 5];
-    let p = a[0].&raw;
+    let p = a.&raw.cast::<usize>();
     unsafe { copy(p, add(p, 1), 4) };
     a == [1, 1, 2, 3, 4]
 };
@@ -474,7 +474,7 @@ fn copy_out_of_bounds_destination_is_detected_ub() {
 static main = fn () -> () {
     let a: [usize; 3] = [1, 2, 3];
     let mut b: [usize; 2] = [0, 0];
-    unsafe { copy(a[0].&raw, b[0].&raw, 3) };
+    unsafe { copy(a.&raw.cast::<usize>(), b.&raw.cast::<usize>(), 3) };
 };
 "#,
         "main()",
@@ -533,13 +533,13 @@ fn copy_into_freed_allocation_is_detected_ub() {
     check_run(
         r#"
 static main = fn () -> () {
-    let a = [1, 2];
+    let a: [usize; 2] = [1, 2];
     let p = match alloc_array::<usize>(2) {
         AllocResult::Ok(p) => p,
         AllocResult::Err => panic("oom"),
     };
     unsafe { dealloc_array(p, 2) };
-    unsafe { copy(a[0].&raw, p, 2) };
+    unsafe { copy(a.&raw.cast::<usize>(), p, 2) };
 };
 "#,
         "main()",
@@ -590,8 +590,8 @@ fn add_copy_and_dangling_are_const_legal_on_locals() {
     check_const(
         r#"
 static x: usize = const {
-    let mut a = [1, 2, 3];
-    let p = a[0].&raw;
+    let mut a: [usize; 3] = [1, 2, 3];
+    let p = a.&raw.cast::<usize>();
     unsafe { copy(p, add(p, 1), 2); };
     let d = dangling::<usize>();
     unsafe { add(p, 1).* }

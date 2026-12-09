@@ -97,8 +97,8 @@ pub enum Value {
     Uninit,
 }
 
-/// A pointer's aliasing-tree node, wrapped so that it takes NO part in
-/// pointer equality or hashing.
+/// A pointer's aliasing-tree node and reach, wrapped so that they take NO
+/// part in pointer equality or hashing.
 ///
 /// This wrapper is a hazard fence, and the hazard is specific. `Value`'s
 /// derived `PartialEq` IS the language's `==` on pointers, and derived
@@ -108,22 +108,76 @@ pub enum Value {
 /// result, which is exactly what the model must never do. The same argument
 /// applies to hashing (memo keys). So `Provenance` compares equal to every
 /// other `Provenance`, always, and hashes to nothing.
-///
-#[derive(Debug, Clone, Copy, Default)]
-pub enum Provenance {
-    /// A raw pointer minted straight off a bare local's name (not through
-    /// a safe borrow): it resolves lazily, against whichever node is that
-    /// allocation's ROOT at the moment of the access — a safe borrow taken
-    /// after the pointer was minted still governs it. Only an allocation
-    /// no safe borrow has EVER covered has no root, and the access is then
-    /// a true no-op.
-    #[default]
+#[derive(Debug, Clone)]
+pub struct Provenance {
+    /// Which node of the aliasing tree an access goes through.
+    pub source: Source,
+    /// The place the pointer reaches (M10, #318).
+    pub reach: Reach,
+}
+
+/// Which node of the aliasing tree an access through a pointer goes
+/// through.
+#[derive(Debug, Clone)]
+pub enum Source {
+    /// A raw pointer minted straight off a name (a local, a static, or the
+    /// head `alloc_array` returned), not through a safe borrow: it resolves
+    /// lazily, against whichever node is that allocation's ROOT at the
+    /// moment of the access — a safe borrow taken after the pointer was
+    /// minted still governs it. Only an allocation no safe borrow has EVER
+    /// covered has no root, and the access is then a no-op for the tree.
     Root,
     /// The node of the borrow the pointer speaks through.
     Node(BorrowTag),
     /// A pointer `from_addr` returned (#294): each access goes through one
     /// of the provenances exposed in the pointer's allocation.
     Exposed,
+}
+
+impl Provenance {
+    pub fn new(source: Source, reach: Reach) -> Provenance {
+        Provenance { source, reach }
+    }
+
+    /// This provenance for a pointer taken of the place at `path`
+    /// (`p.*.y.&raw`).
+    pub fn narrowed(&self, path: &[PathElem]) -> Provenance {
+        Provenance {
+            source: self.source.clone(),
+            reach: self.reach.narrowed(path),
+        }
+    }
+}
+
+/// The place a pointer reaches (M10, #318): the place it was taken of, as
+/// an element path; empty for the whole allocation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reach(std::sync::Arc<[PathElem]>);
+
+impl Reach {
+    /// The whole allocation.
+    pub fn whole() -> Reach {
+        Reach::place(&[])
+    }
+
+    pub fn place(path: &[PathElem]) -> Reach {
+        Reach(path.into())
+    }
+
+    pub fn covers(&self, path: &[PathElem]) -> bool {
+        path.starts_with(&self.0)
+    }
+
+    /// The reach of a pointer taken of `path` through one that reaches
+    /// `self`: that place, if `self` covers it; otherwise `self`, which
+    /// covers nothing at `path`, so a reach never grows.
+    pub fn narrowed(&self, path: &[PathElem]) -> Reach {
+        if self.covers(path) {
+            Reach::place(path)
+        } else {
+            self.clone()
+        }
+    }
 }
 
 impl PartialEq for Provenance {

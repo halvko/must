@@ -20,7 +20,7 @@ use host::Called;
 
 use crate::{
     AllocId, BorrowTag, EvalError, EvalErrorKind, EvalNote, FnValue, GenericArgValue, Instance,
-    NoteAnchor, PathElem, Provenance, Value,
+    NoteAnchor, PathElem, Provenance, Reach, Source, Value,
 };
 
 /// What the machine does at its impure edges. [`ConstMode`] refuses;
@@ -1339,7 +1339,7 @@ impl<'db, M: Mode> Machine<'db, M> {
             && let Some(&root) = self.borrow_roots.get(&alloc)
         {
             reads.push((
-                Provenance::Node(root),
+                Provenance::new(Source::Node(root), Reach::whole()),
                 alloc,
                 resolved_proj_path(projection),
             ));
@@ -1399,7 +1399,7 @@ impl<'db, M: Mode> Machine<'db, M> {
                     // (both outcomes stop execution). Steps AFTER this
                     // one extend this entry's path (see `after_deref`
                     // above) — `p.*.y` only touches `y`.
-                    reads.push((*tag, *alloc, path.clone()));
+                    reads.push((tag.clone(), *alloc, path.clone()));
                     after_deref = true;
                     storage = Some(*alloc);
                     let allocation = self.allocation_for_deref(*alloc, loc, origin)?;
@@ -1471,7 +1471,7 @@ impl<'db, M: Mode> Machine<'db, M> {
         // as a mechanism: a raw pointer minted from a borrow keeps the
         // borrow's node instead of getting one of its own, so the two die
         // together.
-        let mut provenance = Provenance::default();
+        let mut provenance = None;
         let split = projection
             .iter()
             .position(|elem| matches!(elem, ResolvedProj::Deref));
@@ -1485,7 +1485,7 @@ impl<'db, M: Mode> Machine<'db, M> {
                 let Value::Ptr { alloc, path, tag } = ptr else {
                     return Err(self.ill_typed("a raw pointer", &ptr, loc, origin));
                 };
-                provenance = tag;
+                provenance = Some(tag);
                 (alloc, path, &projection[split + 1..])
             }
         };
@@ -1530,6 +1530,11 @@ impl<'db, M: Mode> Machine<'db, M> {
                     path.push(PathElem::Index(index));
                 }
                 ResolvedProj::Deref => {
+                    // Loading the next pointer is a read through the one
+                    // the chain holds so far, judged like any other.
+                    if let Some(tag) = &provenance {
+                        self.aliasing_access(tag.clone(), alloc, &path, Access::Read, loc, origin)?;
+                    }
                     let allocation = self.allocation_for_deref(alloc, loc, origin)?;
                     let current =
                         self.follow_ptr_path(alloc, &allocation.value, &path, loc, origin)?;
@@ -1546,10 +1551,14 @@ impl<'db, M: Mode> Machine<'db, M> {
                     };
                     alloc = *next_alloc;
                     path = next_path.clone();
-                    provenance = *next_tag;
+                    provenance = Some(next_tag.clone());
                 }
             }
         }
+        // No deref: the address of the local's own place, which is all
+        // the pointer reaches (M10).
+        let provenance =
+            provenance.unwrap_or_else(|| Provenance::new(Source::Root, Reach::place(&path)));
         Ok((alloc, path, provenance))
     }
 
@@ -1804,7 +1813,7 @@ impl<'db, M: Mode> Machine<'db, M> {
             // the disjoint field `p.x`.
             if let Some(&root) = self.borrow_roots.get(&alloc) {
                 self.aliasing_access(
-                    Provenance::Node(root),
+                    Provenance::new(Source::Node(root), Reach::whole()),
                     alloc,
                     &resolved_proj_path(projection),
                     Access::Write,
@@ -2067,7 +2076,9 @@ impl<'db, M: Mode> Machine<'db, M> {
                 // behind the ruling that `.&raw` is deliberately not a
                 // decayed safe borrow. `x.*.&raw` therefore points at
                 // the referent under `x`'s node: the two interleave
-                // freely and die together.
+                // freely and die together. It reaches only the place it
+                // was taken of (M10).
+                let tag = tag.narrowed(&path);
                 Ok(Value::Ptr { alloc, path, tag })
             }
             // `place.&` / `place.&mut` — a SAFE borrow. Same address as
@@ -2148,12 +2159,10 @@ impl<'db, M: Mode> Machine<'db, M> {
                 }
                 // A static's allocation is read-only and shared for the
                 // whole run, so there is no exclusivity to track: the
-                // untracked root is the honest node for it.
-                Ok(Value::Ptr {
-                    alloc,
-                    path,
-                    tag: Provenance::default(),
-                })
+                // untracked root is the honest node for it. The pointer
+                // reaches the place it names (M10).
+                let tag = Provenance::new(Source::Root, Reach::place(&path));
+                Ok(Value::Ptr { alloc, path, tag })
             }
         }
     }
@@ -2417,7 +2426,7 @@ impl<'db, M: Mode> Machine<'db, M> {
             return Ok(());
         };
         self.aliasing_access(
-            Provenance::Node(root),
+            Provenance::new(Source::Node(root), Reach::whole()),
             alloc,
             &[],
             Access::Write,
@@ -2490,7 +2499,7 @@ impl<'db, M: Mode> Machine<'db, M> {
                     // on whether a projection happened to be written.
                     if let Some(&root) = self.borrow_roots.get(&alloc) {
                         self.aliasing_access(
-                            Provenance::Node(root),
+                            Provenance::new(Source::Node(root), Reach::whole()),
                             alloc,
                             &[],
                             Access::Read,
@@ -2927,7 +2936,7 @@ impl<'db, M: Mode> Machine<'db, M> {
             vec![Value::Ptr {
                 alloc,
                 path: vec![PathElem::Index(0)],
-                tag: Provenance::default(),
+                tag: Provenance::new(Source::Root, Reach::whole()),
             }],
         ))
     }
@@ -3055,7 +3064,7 @@ impl<'db, M: Mode> Machine<'db, M> {
             return Ok(Value::Ptr {
                 alloc: *alloc,
                 path: path.clone(),
-                tag: *tag,
+                tag: tag.clone(),
             });
         }
         let mut path = path.clone();
@@ -3072,7 +3081,7 @@ impl<'db, M: Mode> Machine<'db, M> {
                 Ok(Value::Ptr {
                     alloc: *alloc,
                     path,
-                    tag: *tag,
+                    tag: tag.clone(),
                 })
             }
             _ => Err(EvalError {
@@ -3113,7 +3122,7 @@ impl<'db, M: Mode> Machine<'db, M> {
             return Ok(Value::Ptr {
                 alloc: *alloc,
                 path: path.clone(),
-                tag: *tag,
+                tag: tag.clone(),
             });
         }
         let mut path = path.clone();
@@ -3135,7 +3144,7 @@ impl<'db, M: Mode> Machine<'db, M> {
                 Ok(Value::Ptr {
                     alloc: *alloc,
                     path,
-                    tag: *tag,
+                    tag: tag.clone(),
                 })
             }
             _ => Err(EvalError {
@@ -3361,7 +3370,7 @@ impl<'db, M: Mode> Machine<'db, M> {
         let Value::Ptr { alloc, path, tag } = p else {
             unreachable!("checked_range verified the pointer shape");
         };
-        self.aliasing_access_range(*tag, *alloc, path, n, Access::Read, loc, origin)?;
+        self.aliasing_access_range(tag.clone(), *alloc, path, n, Access::Read, loc, origin)?;
         Ok(elements)
     }
 
@@ -3392,7 +3401,7 @@ impl<'db, M: Mode> Machine<'db, M> {
         let Value::Ptr { alloc, path, tag } = dst else {
             unreachable!("checked_range verified the pointer shape");
         };
-        self.aliasing_access_range(*tag, *alloc, path, n, Access::Write, loc, origin)?;
+        self.aliasing_access_range(tag.clone(), *alloc, path, n, Access::Write, loc, origin)?;
         self.writable_allocation(*alloc, path, loc, origin)?;
         Ok(())
     }
@@ -3477,7 +3486,7 @@ impl<'db, M: Mode> Machine<'db, M> {
         Value::Ptr {
             alloc,
             path: vec![PathElem::Index(0)],
-            tag: Provenance::default(),
+            tag: Provenance::new(Source::Root, Reach::whole()),
         }
     }
 
@@ -3502,12 +3511,15 @@ impl<'db, M: Mode> Machine<'db, M> {
         let tags = self.exposed_tags.entry(alloc).or_default();
         // A pointer `from_addr` returned already speaks for every
         // provenance exposed in its allocation.
-        let known = |seen: &Provenance| match (seen, tag) {
-            (Provenance::Root, Provenance::Root) => true,
-            (Provenance::Node(a), Provenance::Node(b)) => *a == b,
-            _ => false,
+        let known = |seen: &Provenance| {
+            seen.reach == tag.reach
+                && match (&seen.source, &tag.source) {
+                    (Source::Root, Source::Root) => true,
+                    (Source::Node(a), Source::Node(b)) => a == b,
+                    _ => false,
+                }
         };
-        if !matches!(tag, Provenance::Exposed) && !tags.iter().any(known) {
+        if !matches!(tag.source, Source::Exposed) && !tags.iter().any(known) {
             tags.push(tag);
         }
         exposed_address(index)
@@ -3523,7 +3535,7 @@ impl<'db, M: Mode> Machine<'db, M> {
         let Value::Ptr { alloc, path, tag } = p else {
             return Err(self.ill_typed("a raw pointer", p, loc, origin));
         };
-        let address = self.expose_ptr(*alloc, path, *tag);
+        let address = self.expose_ptr(*alloc, path, tag.clone());
         Ok(Value::Int(hir::IntValue::Usize(address)))
     }
 
@@ -3546,7 +3558,7 @@ impl<'db, M: Mode> Machine<'db, M> {
             return Ok(Value::Ptr {
                 alloc: place.alloc,
                 path: place.path.clone(),
-                tag: Provenance::Exposed,
+                tag: Provenance::new(Source::Exposed, Reach::whole()),
             });
         }
         let near = address.saturating_sub(EXPOSED_NEAR)..=address.saturating_add(EXPOSED_NEAR);
@@ -3637,7 +3649,7 @@ impl<'db, M: Mode> Machine<'db, M> {
         Ok(Value::Ptr {
             alloc: *alloc,
             path: path.clone(),
-            tag: *tag,
+            tag: tag.clone(),
         })
     }
 
@@ -4054,7 +4066,7 @@ fn root_origin(db: &dyn Db, loc: &ItemLoc) -> Option<(ItemLoc, ExprId)> {
 // Scope: a raw pointer minted through a deref inherits the node its
 // parent pointer speaks through, per the ruling that `.&raw` is not a
 // decayed safe borrow. A raw pointer minted straight off a bare local's
-// name (`n.&raw`) carries the untracked marker (`Provenance::Root`)
+// name (`n.&raw`) carries the untracked marker (`Source::Root`)
 // until it is resolved against an access, at which point it inherits
 // that local's ROOT if one already exists — the root IS the local's own
 // storage, so the two must be the same node. Only an allocation no safe
@@ -4113,11 +4125,6 @@ struct BorrowNode {
 }
 
 impl BorrowNode {
-    /// Whether an access at `path` through this node is allowed.
-    fn permits(&self, access: Access, path: &[PathElem]) -> bool {
-        self.covers(path) && self.state_permits(access, path)
-    }
-
     /// Whether `path` lies inside the place this node was minted over
     /// (M10, #318): a borrow's pointer reaches its own place and nothing
     /// beside it, as in Tree Borrows' range rule. An allocation's root
@@ -4253,6 +4260,62 @@ impl<M: Mode> Machine<'_, M> {
         tag
     }
 
+    /// Whether a pointer with provenance `tag` reaches `path` (M10, #318).
+    /// A borrow's pointer starts with its node's place as its reach, and a
+    /// reach only narrows, so it never reaches past the node. A pointer
+    /// `from_addr` returned is further judged against the exposed
+    /// provenances ([`Machine::resolve_exposed`]).
+    fn reaches(&self, tag: &Provenance, path: &[PathElem]) -> bool {
+        tag.reach.covers(path)
+    }
+
+    /// UB unless a pointer with provenance `tag` reaches `path`.
+    fn check_reach(
+        &self,
+        tag: &Provenance,
+        path: &[PathElem],
+        access: Access,
+        loc: &ItemLoc,
+        origin: ExprId,
+    ) -> Result<(), EvalError> {
+        if self.reaches(tag, path) {
+            return Ok(());
+        }
+        let verb = access.verb();
+        let (message, notes) = match &tag.source {
+            Source::Node(node) if !self.borrow_nodes[node.0 as usize].covers(path) => (
+                format!(
+                    "{verb} outside the place this borrow covers: a pointer derived from a \
+                     borrow reaches only the place that borrow was made of"
+                ),
+                self.borrow_nodes[node.0 as usize]
+                    .born
+                    .clone()
+                    .map(|born| EvalNote {
+                        message: "this borrow was created here".to_owned(),
+                        origin: Some(born),
+                        anchor: NoteAnchor::Expr,
+                    })
+                    .into_iter()
+                    .collect(),
+            ),
+            _ => (
+                format!(
+                    "{verb} outside the place this pointer reaches: a pointer reaches only the \
+                     place it was taken of, and `cast`, `add`, `offset` and `with_addr` keep \
+                     the reach of the pointer they start from"
+                ),
+                Vec::new(),
+            ),
+        };
+        Err(EvalError {
+            kind: EvalErrorKind::UndefinedBehavior,
+            message,
+            origin: Some((loc.clone(), origin)),
+            notes,
+        })
+    }
+
     /// The node an access at `path` through `tag` goes through, or `None`
     /// when no safe borrow ever covered `alloc`, so there is no node.
     fn node_for(
@@ -4264,34 +4327,20 @@ impl<M: Mode> Machine<'_, M> {
         loc: &ItemLoc,
         origin: ExprId,
     ) -> Result<Option<BorrowTag>, EvalError> {
-        match tag {
-            Provenance::Node(tag) => Ok(Some(tag)),
-            // A raw pointer minted directly from a bare local's own name
-            // (never through a safe borrow) inherits that local's ROOT —
-            // once one exists. `n.&raw` and `n`'s own name are the
-            // SAME storage, so they must be the same node: if a safe
-            // borrow has already covered `n` (creating its root), a raw
-            // write here is exactly as foreign to that borrow as a plain
-            // `n = ...` would be. Only when no safe borrow has EVER
-            // covered this allocation is there no root to inherit — see
+        match tag.source {
+            Source::Node(tag) => Ok(Some(tag)),
+            // A raw pointer minted directly from a name (never through a
+            // safe borrow) inherits that allocation's ROOT — once one
+            // exists. `n.&raw` and `n`'s own name are the SAME storage, so
+            // they must be the same node: if a safe borrow has already
+            // covered `n` (creating its root), a raw write here is exactly
+            // as foreign to that borrow as a plain `n = ...` would be. Only
+            // when no safe borrow has EVER covered this allocation is there
+            // no root to inherit — see
             // `a_raw_only_program_never_touches_the_aliasing_tree`.
-            Provenance::Root => Ok(self.borrow_roots.get(&alloc).copied()),
-            Provenance::Exposed => self.resolve_exposed(alloc, path, access, loc, origin),
+            Source::Root => Ok(self.borrow_roots.get(&alloc).copied()),
+            Source::Exposed => self.resolve_exposed(alloc, path, access, loc, origin),
         }
-    }
-
-    /// The nodes of the provenances exposed in `alloc` (#294), given its
-    /// `root`.
-    fn exposed_nodes(&self, alloc: AllocId, root: BorrowTag) -> impl Iterator<Item = BorrowTag> {
-        self.exposed_tags
-            .get(&alloc)
-            .into_iter()
-            .flatten()
-            .filter_map(move |tag| match tag {
-                Provenance::Root => Some(root),
-                Provenance::Node(node) => Some(*node),
-                Provenance::Exposed => None,
-            })
     }
 
     /// The node an access through a pointer `from_addr` returned goes
@@ -4306,37 +4355,57 @@ impl<M: Mode> Machine<'_, M> {
         loc: &ItemLoc,
         origin: ExprId,
     ) -> Result<Option<BorrowTag>, EvalError> {
-        let Some(&root) = self.borrow_roots.get(&alloc) else {
-            // Every provenance exposed there is a raw pointer off its name.
+        // The nodes of the exposed provenances that reach the place.
+        let root = self.borrow_roots.get(&alloc).copied();
+        let mut candidates: Vec<BorrowTag> = Vec::new();
+        let mut any = false;
+        for tag in self.exposed_tags.get(&alloc).into_iter().flatten() {
+            if matches!(tag.source, Source::Exposed) || !self.reaches(tag, path) {
+                continue;
+            }
+            any = true;
+            let node = match tag.source {
+                Source::Node(node) => Some(node),
+                _ => root,
+            };
+            if let Some(node) = node
+                && !candidates.contains(&node)
+            {
+                candidates.push(node);
+            }
+        }
+        if !any {
+            return Err(EvalError {
+                kind: EvalErrorKind::UndefinedBehavior,
+                message: format!(
+                    "{} through a pointer `from_addr` returned, but no pointer exposed in this \
+                     allocation reaches this place",
+                    access.verb()
+                ),
+                origin: Some((loc.clone(), origin)),
+                notes: Vec::new(),
+            });
+        }
+        if root.is_none() {
+            // Every provenance exposed there is a raw pointer off a name.
             return Ok(None);
-        };
-        let permitted: Vec<BorrowTag> = self
-            .exposed_nodes(alloc, root)
-            .filter(|tag| self.borrow_nodes[tag.0 as usize].permits(access, path))
+        }
+        let permitted: Vec<BorrowTag> = candidates
+            .iter()
+            .copied()
+            .filter(|tag| self.borrow_nodes[tag.0 as usize].state_permits(access, path))
             .collect();
         if let [only] = permitted[..] {
             return Ok(Some(only));
         }
         if permitted.is_empty() {
-            // None permits it. If one covers the place, the deepest such
-            // reports why its state refuses the access.
-            let report = self
-                .exposed_nodes(alloc, root)
-                .filter(|&tag| self.borrow_nodes[tag.0 as usize].covers(path))
+            // None permits it: the deepest reports why its state refuses
+            // the access.
+            let report = candidates
+                .iter()
+                .copied()
                 .max_by_key(|&tag| self.depth(tag));
-            return match report {
-                Some(tag) => Ok(Some(tag)),
-                None => Err(EvalError {
-                    kind: EvalErrorKind::UndefinedBehavior,
-                    message: format!(
-                        "{} through a pointer `from_addr` returned, but no pointer exposed in \
-                         this allocation reaches this place",
-                        access.verb()
-                    ),
-                    origin: Some((loc.clone(), origin)),
-                    notes: Vec::new(),
-                }),
-            };
+            return Ok(report);
         }
         // Choose the node whose access changes the fewest borrows: one
         // whose changed borrows every other choice changes too, so no later
@@ -4458,11 +4527,26 @@ impl<M: Mode> Machine<'_, M> {
         loc: &ItemLoc,
         origin: ExprId,
     ) -> Result<(), EvalError> {
+        self.check_reach(&tag, path, access, loc, origin)?;
         // With no node, no safe borrow ever covered the allocation, and
-        // the access is a true no-op.
-        let Some(tag) = self.node_for(tag, alloc, path, access, loc, origin)? else {
-            return Ok(());
-        };
+        // the access is a true no-op for the tree.
+        match self.node_for(tag, alloc, path, access, loc, origin)? {
+            Some(node) => self.access_through(node, alloc, path, access, loc, origin),
+            None => Ok(()),
+        }
+    }
+
+    /// The tree half of [`Machine::aliasing_access`]: an access at `path`
+    /// through `tag`, a node already known to cover it.
+    fn access_through(
+        &mut self,
+        tag: BorrowTag,
+        alloc: AllocId,
+        path: &[PathElem],
+        access: Access,
+        loc: &ItemLoc,
+        origin: ExprId,
+    ) -> Result<(), EvalError> {
         let node = &self.borrow_nodes[tag.0 as usize];
         // The two sites a reader actually needs: where this borrow came
         // from, and what killed it. Both are usually in the caller while
@@ -4501,12 +4585,6 @@ impl<M: Mode> Machine<'_, M> {
         };
         let node = &self.borrow_nodes[tag.0 as usize];
         let verb = access.verb();
-        if !node.covers(path) {
-            return Err(ub(&format!(
-                "{verb} outside the place this borrow covers: a pointer derived from a \
-                 borrow reaches only the place that borrow was made of"
-            )));
-        }
         if !node.state_permits(access, path) {
             return Err(ub(&match node.state {
                 NodeState::Disabled => {
@@ -4617,7 +4695,7 @@ impl<M: Mode> Machine<'_, M> {
         for offset in 0..n {
             let index = *head + u64::try_from(offset).unwrap_or(u64::MAX);
             *elem_path.last_mut().expect("just pushed") = PathElem::Index(index);
-            self.aliasing_access(tag, alloc, &elem_path, access, loc, origin)?;
+            self.aliasing_access(tag.clone(), alloc, &elem_path, access, loc, origin)?;
         }
         Ok(())
     }
@@ -4639,11 +4717,12 @@ impl<M: Mode> Machine<'_, M> {
         origin: ExprId,
     ) -> Result<Provenance, EvalError> {
         let access = if mutable { Access::Write } else { Access::Read };
+        self.check_reach(&parent, path, access, loc, origin)?;
         let parent = match self.node_for(parent, alloc, path, access, loc, origin)? {
             Some(tag) => tag,
             None => self.borrow_root(alloc),
         };
-        self.aliasing_access(Provenance::Node(parent), alloc, path, access, loc, origin)?;
+        self.access_through(parent, alloc, path, access, loc, origin)?;
         let tag = BorrowTag(self.borrow_nodes.len() as u32);
         self.borrow_nodes.push(BorrowNode {
             alloc,
@@ -4664,6 +4743,6 @@ impl<M: Mode> Machine<'_, M> {
         } else {
             list.settled.push(tag);
         }
-        Ok(Provenance::Node(tag))
+        Ok(Provenance::new(Source::Node(tag), Reach::place(path)))
     }
 }

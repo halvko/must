@@ -1189,12 +1189,16 @@ allocation's address with the path extended — `p.*.x.&raw` hands out the
 very place `p` points to, one field in; no copy is materialized on the
 way.
 
-A pointer reaches the place of the innermost borrow it was taken through.
-With `m = a[1].&mut`, `offset(m.*.&raw, -1)` addresses `a[0]`, but
-reading or writing through it is undefined behavior; so is a two-element
-`copy` from `r.*.&raw` with `r = a[0].&`. A pointer taken through no
-borrow (off a local's or static's name, like `a[1].&raw`, or returned by
-`alloc_array`) reaches its whole allocation.
+A pointer reaches only part of its allocation, and reading or writing
+outside that part is undefined behavior. `.&raw` of a place written from
+a name reaches that place, and a borrow reaches the place it was made of:
+`offset(a[1].&raw, -1)` addresses `a[0]` but may not be used, and neither
+may a two-element `copy` from `a[0].&raw`, or `m.*.&raw` stepped off
+`m = a[1].&mut`. The same holds for a place written through a pointer or
+a borrow: `p.*[0].&raw` reaches only `p.*[0]`. `cast`, `add`, `offset` and
+`with_addr` keep the reach of the pointer they start from, so
+`a.&raw.cast::<usize>()` points at `a[0]` and walks all of `a`. The head
+pointer `alloc_array` returns reaches the whole block.
 
 `x.&raw` on a local is the address of that frame slot, for that frame's
 lifetime — and no longer. Nothing here promises stable addresses for locals
@@ -1321,10 +1325,10 @@ growable vector and a typed arena).
   each detected UB, with an "allocated here" note at the allocation's
   birth site. Not freeing is a leak, and a leak is not UB.
 - `add(p, i)` is `unsafe` and takes a `usize`. Minting the address is
-  unchecked, like `a[i].&raw` — an out-of-range result derefs to
-  detected UB — but advancing a pointer that does not address an array
-  element, with `i > 0`, is detected UB at the call itself, which is why
-  it needs `unsafe` before any deref.
+  unchecked — an out-of-range result derefs to detected UB, as does one
+  outside the place the pointer reaches — but advancing a pointer that
+  does not address an array element, with `i > 0`, is detected UB at the
+  call itself, which is why it needs `unsafe` before any deref.
 - `offset(p, i)` is `add`'s signed sibling: `unsafe`, takes an `isize`,
   and moves either direction. Minting past the end stays unchecked, like
   `add`; a result before the allocation's start (index `< 0`) is detected
@@ -2207,6 +2211,8 @@ conflict exactly as two borrows of the array do, and an element that cannot
 be copied cannot be read out (`cannot move out of a borrow`). `a[i].&raw`
 checks the index the same way, through the prelude's `check_index`, but
 borrows nothing: taking `a[1].&raw` leaves an earlier `a[0].&raw` valid.
+Each reaches only its element; to walk the array, cast a pointer to it,
+`a.&raw.cast::<T>()`.
 There is no unchecked way to name an element: an address past the end is
 something only unsafe code makes, from a pointer it already has.
 
