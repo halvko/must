@@ -10,7 +10,7 @@
 use std::io::{IsTerminal, Write};
 
 use base_db::{RootDatabase, SourceFile};
-use eval::{EvalErrorKind, Machine, NoteAnchor, RunMode, Value};
+use eval::{EvalErrorKind, Finished, Machine, NoteAnchor, RunMode, Value};
 use line_index::WideEncoding;
 use syntax::TextSize;
 use syntax::ast::AstNode;
@@ -40,11 +40,17 @@ pub fn run(path: &str, expr: &str) -> i32 {
     let stdin = std::io::stdin();
     let input = TtyHintReader::new(stdin.lock());
     match program.and_then(|program| evaluate_program(&program, stdout.lock(), input)) {
-        Ok(Some(value)) => {
+        Ok(Ended::Value(value)) => {
             println!("{value}");
             0
         }
-        Ok(None) => 0,
+        Ok(Ended::Unit) => 0,
+        Ok(Ended::Exit(status)) => {
+            let _ = std::io::stdout().flush();
+            // A POSIX parent sees only the low 8 bits, so a wider status
+            // (256 would read as 0) fails as 1 instead.
+            u8::try_from(status).map_or(1, i32::from)
+        }
         Err(rendered) => {
             // Program output is still sitting in stdout's line buffer:
             // `print` writes exactly its argument, so a program that
@@ -385,7 +391,7 @@ pub fn evaluate(
     expr: &str,
     out: impl Write,
     input: impl std::io::BufRead,
-) -> Result<Option<String>, String> {
+) -> Result<Ended, String> {
     let db = RootDatabase::default();
     let prepared = prepare(&db, &text, path, expr)?;
     let mut sources = Sources::default();
@@ -398,20 +404,31 @@ pub fn evaluate(
     evaluate_program(&program, out, input)
 }
 
+/// How a run that did not fail ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ended {
+    /// The entry produced `()`.
+    Unit,
+    /// The entry produced a value, rendered for display.
+    Value(String),
+    /// The program called `proc_exit` with this status.
+    Exit(u32),
+}
+
 /// Run `program`'s entry, writing `print` output to `out` and feeding
-/// `read_line` from `input`. `Ok(Some(_))` is a non-unit result rendered for
-/// display; errors come back rendered with a `path:line:col` location when
-/// one is known.
+/// `read_line` from `input`. Errors come back rendered with a
+/// `path:line:col` location when one is known.
 pub fn evaluate_program(
     program: &Program,
     out: impl Write,
     input: impl std::io::BufRead,
-) -> Result<Option<String>, String> {
+) -> Result<Ended, String> {
     let db = &program.db;
     let mut machine = Machine::new(db, RunMode { out, input });
-    match machine.eval_root(&program.prepared.entry) {
-        Ok(Value::Unit) => Ok(None),
-        Ok(value) => Ok(Some(value.display())),
+    match machine.run_root(&program.prepared.entry) {
+        Ok(Finished::Done(Value::Unit)) => Ok(Ended::Unit),
+        Ok(Finished::Done(value)) => Ok(Ended::Value(value.display())),
+        Ok(Finished::Exited(status)) => Ok(Ended::Exit(status)),
         Err(err) => {
             let prefix = match err.kind {
                 // A deferred diagnostic was executed.
@@ -511,8 +528,11 @@ mod tests {
         );
         let mut rendered = String::from_utf8(out).unwrap();
         match result {
-            Ok(Some(value)) => rendered.push_str(&format!("=> {value}\n")),
-            Ok(None) => {}
+            Ok(super::Ended::Value(value)) => rendered.push_str(&format!("=> {value}\n")),
+            Ok(super::Ended::Unit) => {}
+            Ok(super::Ended::Exit(status)) => {
+                rendered.push_str(&format!("exited with status {status}\n"))
+            }
             Err(err) => rendered.push_str(&format!("{err}\n")),
         }
         expect.assert_eq(&rendered);
@@ -565,8 +585,22 @@ static main = fn { example() }
 "#,
             "main()",
             expect_test::expect![[r#"
-                error: declaring an `extern` item is a VOUCH: write `unsafe extern static`
+                error: declaring an `extern` item is a VOUCH: write `unsafe` before `extern`
                   --> test.must:2:15
+            "#]],
+        );
+    }
+
+    #[test]
+    fn proc_exit_ends_the_run_with_its_status() {
+        check(
+            r#"
+unsafe extern(struct { lib = "wasi_snapshot_preview1" }) static proc_exit: fn(u32) -> !;
+static main = fn { print("bye"); proc_exit(4); print("never") }
+"#,
+            "main()",
+            expect_test::expect![[r#"
+                byeexited with status 4
             "#]],
         );
     }

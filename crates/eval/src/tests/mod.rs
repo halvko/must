@@ -129,7 +129,7 @@ fn run_entry<I: std::io::BufRead, R>(
     inspect: impl for<'db> FnOnce(
         &'db RootDatabase,
         Machine<'db, RunMode<Vec<u8>, I>>,
-        Result<Value, crate::EvalError>,
+        Result<crate::Finished, crate::EvalError>,
     ) -> R,
 ) -> R {
     let mut db = RootDatabase::default();
@@ -151,14 +151,14 @@ fn run_entry<I: std::io::BufRead, R>(
         },
     );
     machine.check_traps = check_traps;
-    let result = machine.eval_root(&hir::item_loc(&db, entry_item));
+    let result = machine.run_root(&hir::item_loc(&db, entry_item));
     inspect(&db, machine, result)
 }
 
 fn render_run(
     db: &RootDatabase,
     out: Vec<u8>,
-    result: Result<Value, crate::EvalError>,
+    result: Result<crate::Finished, crate::EvalError>,
     note_sites: bool,
 ) -> String {
     let printed = String::from_utf8(out).unwrap();
@@ -173,7 +173,8 @@ fn render_run(
         rendered.push_str(&format!("output: {printed:?}\n"));
     }
     rendered.push_str(&match result {
-        Ok(value) => format!("=> {}\n", value.display()),
+        Ok(crate::Finished::Done(value)) => format!("=> {}\n", value.display()),
+        Ok(crate::Finished::Exited(status)) => format!("exited with status {status}\n"),
         Err(err) => {
             // Secondary provenance renders as bare labels unless the test
             // asks for its sites (locations are otherwise the driver's

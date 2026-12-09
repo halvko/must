@@ -469,31 +469,31 @@ fn errors_checks_dirty_with_the_documented_count() {
             |                                                         ^^^^^^^^^^^^^^^
            = help: Wrap in `unsafe { }`
 
-        error: an `extern static` has no initializer: the declaration is the whole contract, and an `extern` item sets nothing to anything
-          --> examples/errors.must:348:69
+        error: an `extern` item has no initializer: the declaration is the whole contract, and an `extern` item sets nothing to anything
+          --> examples/errors.must:348:94
             |
-        348 | unsafe extern static extern_with_a_value: unsafe fn(usize) -> usize = fn (n: usize) -> usize { n };
-            |                                                                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        348 | unsafe extern(struct { lib = "must" }) static extern_with_a_value: unsafe fn(usize) -> usize = fn (n: usize) -> usize { n };
+            |                                                                                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
            = help: Remove the initializer
 
-        error: declaring an `extern` item is a VOUCH: write `unsafe extern static`
+        error: declaring an `extern` item is a VOUCH: write `unsafe` before `extern`
           --> examples/errors.must:353:1
             |
-        353 | extern static unvouched_extern: fn() -> i64;
+        353 | extern(struct { lib = "must" }) static unvouched_extern: fn() -> i64;
             | ^^^^^^
            = help: Write `unsafe extern`
 
         error: `extern` data is not supported yet — an `extern` item must have a function type
-          --> examples/errors.must:361:35
+          --> examples/errors.must:361:60
             |
-        361 | unsafe extern static extern_data: usize;
-            |                                   ^^^^^
+        361 | unsafe extern(struct { lib = "must" }) static extern_data: usize;
+            |                                                            ^^^^^
 
         error: an `extern` item's type must be written in full: the declaration is the whole contract, and there is no body for `_` to be inferred from
-          --> examples/errors.must:368:52
+          --> examples/errors.must:368:77
             |
-        368 | unsafe extern static a_partial_contract: unsafe fn(_) -> i64;
-            |                                                    ^
+        368 | unsafe extern(struct { lib = "must" }) static a_partial_contract: unsafe fn(_) -> i64;
+            |                                                                             ^
 
         error: regions are inferred at calls, never written: drop this argument — a turbofish spells type and const arguments only
           --> examples/errors.must:379:73
@@ -523,7 +523,33 @@ fn errors_checks_dirty_with_the_documented_count() {
            = help: Make `x` mutable
            = note: `x` is declared without `mut` here (examples/errors.must:405:9)
 
-        found 40 errors and 1 warning
+        error: an `extern` item must name its provider: `unsafe extern(struct { lib = "c" }) static ...`
+          --> examples/errors.must:414:8
+            |
+        414 | unsafe extern static providerless: fn() -> i64;
+            |        ^^^^^^
+
+        error: `must.tick` is also declared with the type `fn() -> u64`: every declaration of one foreign function must have the same type
+          --> examples/errors.must:421:55
+            |
+        421 | unsafe extern(struct { lib = "must" }, "tick") static tick_i64: fn() -> i64;
+            |                                                       ^^^^^^^^
+           = note: also declared here (examples/errors.must:422:55)
+
+        error: `must.tick` is also declared with the type `fn() -> i64`: every declaration of one foreign function must have the same type
+          --> examples/errors.must:422:55
+            |
+        422 | unsafe extern(struct { lib = "must" }, "tick") static tick_u64: fn() -> u64;
+            |                                                       ^^^^^^^^
+           = note: also declared here (examples/errors.must:421:55)
+
+        error: a provider has no field `library`: it names a `lib`
+          --> examples/errors.must:427:24
+            |
+        427 | unsafe extern(struct { library = "must" }) static misnamed: fn() -> i64;
+            |                        ^^^^^^^^^^^^^^^^
+
+        found 44 errors and 1 warning
     "#]]
     .assert_eq(&output);
 }

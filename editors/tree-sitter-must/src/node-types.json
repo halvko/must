@@ -1952,6 +1952,129 @@
     }
   },
   {
+    "type": "extern_provider",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "addr_of_expr",
+          "named": true
+        },
+        {
+          "type": "array_expr",
+          "named": true
+        },
+        {
+          "type": "bin_expr",
+          "named": true
+        },
+        {
+          "type": "block_expr",
+          "named": true
+        },
+        {
+          "type": "boolean",
+          "named": true
+        },
+        {
+          "type": "borrow_expr",
+          "named": true
+        },
+        {
+          "type": "break_expr",
+          "named": true
+        },
+        {
+          "type": "call_expr",
+          "named": true
+        },
+        {
+          "type": "char",
+          "named": true
+        },
+        {
+          "type": "const_block_expr",
+          "named": true
+        },
+        {
+          "type": "continue_expr",
+          "named": true
+        },
+        {
+          "type": "deref_expr",
+          "named": true
+        },
+        {
+          "type": "elided_variant_expr",
+          "named": true
+        },
+        {
+          "type": "field_expr",
+          "named": true
+        },
+        {
+          "type": "fn_literal",
+          "named": true
+        },
+        {
+          "type": "if_expr",
+          "named": true
+        },
+        {
+          "type": "index_expr",
+          "named": true
+        },
+        {
+          "type": "integer",
+          "named": true
+        },
+        {
+          "type": "loop_expr",
+          "named": true
+        },
+        {
+          "type": "match_expr",
+          "named": true
+        },
+        {
+          "type": "neg_expr",
+          "named": true
+        },
+        {
+          "type": "paren_expr",
+          "named": true
+        },
+        {
+          "type": "path_expr",
+          "named": true
+        },
+        {
+          "type": "record_expr",
+          "named": true
+        },
+        {
+          "type": "return_expr",
+          "named": true
+        },
+        {
+          "type": "string",
+          "named": true
+        },
+        {
+          "type": "unit_expr",
+          "named": true
+        },
+        {
+          "type": "unsafe_block_expr",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "field_expr",
     "named": true,
     "fields": {
@@ -4900,6 +5023,10 @@
       "required": false,
       "types": [
         {
+          "type": "extern_provider",
+          "named": true
+        },
+        {
           "type": "only_clause",
           "named": true
         },
@@ -5013,6 +5140,10 @@
       "multiple": true,
       "required": false,
       "types": [
+        {
+          "type": "extern_provider",
+          "named": true
+        },
         {
           "type": "only_clause",
           "named": true
@@ -5140,6 +5271,10 @@
       "multiple": true,
       "required": false,
       "types": [
+        {
+          "type": "extern_provider",
+          "named": true
+        },
         {
           "type": "only_clause",
           "named": true

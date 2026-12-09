@@ -47,9 +47,27 @@ pub struct ItemData {
     /// Only meaningful on a `type` item; `validation` rejects the clause
     /// everywhere else, and the flag stays `false` there.
     pub only_move: bool,
-    /// Declared `extern` (`unsafe extern static name: T;`). False when the
-    /// item writes a value.
+    /// Declared `extern` (`unsafe extern(libc) static name: T;`). False when
+    /// the item writes a value.
     pub is_extern: bool,
+}
+
+/// An `extern` item's identity on the other side (E6): the library that
+/// provides it and the name it goes by there. Two declarations of one link
+/// are one foreign function, so they must agree on its signature.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ExternLink {
+    /// `wasi_snapshot_preview1`, `must`, `c`: a wasm import module, a host
+    /// registry key, a native library's logical name.
+    pub lib: String,
+    /// The foreign name: the written override, else the item's own name.
+    pub name: String,
+}
+
+impl std::fmt::Display for ExternLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}", self.lib, self.name)
+    }
 }
 
 /// One generic parameter of an item's binder, in declaration order — the
@@ -636,8 +654,9 @@ pub fn item_tree(db: &dyn Db, file: SourceFile) -> ItemTree {
                     // mention them and is not consulted.
                     type_ref_from_fn_literal(it.body())
                 };
+                let name = item.name().map(|n| n.text()).unwrap_or_default();
                 ItemData {
-                    name: item.name().map(|n| n.text()).unwrap_or_default(),
+                    name,
                     kind: ItemKind::Value(if it.is_const() {
                         Constness::Const
                     } else {

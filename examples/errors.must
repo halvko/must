@@ -335,22 +335,22 @@ static retired_prefix_borrow = fn () -> () {
 
 // 32. Calling an `unsafe fn`-typed extern item outside an `unsafe` block.
 //     error: calling the `extern` item `host_read` requires an `unsafe { ... }` block; nothing on this side of the boundary can check what it does
-unsafe extern static host_read: unsafe fn(u8.&raw, usize) -> isize;
+unsafe extern(struct { lib = "must" }) static host_read: unsafe fn(u8.&raw, usize) -> isize;
 static call_outside_unsafe = fn (p: u8.&raw) -> isize { host_read(p, 8) };
 
-// 33. An initializer on an `extern static`. The declaration is the whole
-//     contract — the item's name is the name the host is asked for and the
-//     annotation is the one machine signature it must provide — so there is
+// 33. An initializer on an `extern` item. The declaration is the whole
+//     contract — the item names its provider and the annotation is the one
+//     machine signature the host must provide — so there is
 //     nothing left to set. The value wins where one is written (this item
 //     is NOT `extern`), and the fix cuts the value, not the contract.
-//     error: an `extern static` has no initializer: the declaration is the whole contract, and an `extern` item sets nothing to anything
+//     error: an `extern` item has no initializer: the declaration is the whole contract, and an `extern` item sets nothing to anything
 //     quick fix offered: "Remove the initializer"
-unsafe extern static extern_with_a_value: unsafe fn(usize) -> usize = fn (n: usize) -> usize { n };
+unsafe extern(struct { lib = "must" }) static extern_with_a_value: unsafe fn(usize) -> usize = fn (n: usize) -> usize { n };
 
-// 34. An `extern static` without `unsafe`.
-//     error: declaring an `extern` item is a VOUCH: write `unsafe extern static`
+// 34. An `extern` item without `unsafe`.
+//     error: declaring an `extern` item is a VOUCH: write `unsafe` before `extern`
 //     quick fix offered: "Write `unsafe extern`"
-extern static unvouched_extern: fn() -> i64;
+extern(struct { lib = "must" }) static unvouched_extern: fn() -> i64;
 
 // 35. `extern` DATA. The spelling admits it — an annotation is an
 //     annotation — but an `extern` item's price rides its TYPE, and
@@ -358,14 +358,14 @@ extern static unvouched_extern: fn() -> i64;
 //     than guessed at, so granting it later deletes a diagnostic instead of
 //     inventing a syntax.
 //     error: `extern` data is not supported yet — an `extern` item must have a function type
-unsafe extern static extern_data: usize;
+unsafe extern(struct { lib = "must" }) static extern_data: usize;
 
 // 36. A hole in an `extern` item's contract. `_` names a type the BODY
 //     determines, and an `extern` item has no body — the declaration is the whole
 //     contract, so a piece of it left unwritten is unwritten for good.
 //     Refused once per hole, wherever in the signature it stands.
 //     error: an `extern` item's type must be written in full: the declaration is the whole contract, and there is no body for `_` to be inferred from
-unsafe extern static a_partial_contract: unsafe fn(_) -> i64;
+unsafe extern(struct { lib = "must" }) static a_partial_contract: unsafe fn(_) -> i64;
 
 // 37. A region written at a CALL SITE. Regions are elided at every call:
 //     a written turbofish spells the callee's type and const arguments
@@ -406,3 +406,22 @@ static borrow_mut_non_mut = fn () {
     print("hello");
     let m = x.&mut;
 };
+
+// 41. An `extern` item without its provider. Every `extern` item names who
+//     supplies it, and there is no default host: the provider is part of
+//     the function's identity.
+//     error: an `extern` item must name its provider: `unsafe extern(struct { lib = "c" }) static ...`
+unsafe extern static providerless: fn() -> i64;
+
+// 42. One foreign function declared with two types. The pair
+//     (library, foreign name) is its identity, so one of the two is wrong
+//     about the other side, and both carry the error.
+//     error: `must.tick` is also declared with the type `fn() -> u64`: every declaration of one foreign function must have the same type
+//     error: `must.tick` is also declared with the type `fn() -> i64`: every declaration of one foreign function must have the same type
+unsafe extern(struct { lib = "must" }, "tick") static tick_i64: fn() -> i64;
+unsafe extern(struct { lib = "must" }, "tick") static tick_u64: fn() -> u64;
+
+// 43. A provider record with a field it does not have. A provider names a
+//     `lib`; anything else is a typo or a wish.
+//     error: a provider has no field `library`: it names a `lib`
+unsafe extern(struct { library = "must" }) static misnamed: fn() -> i64;

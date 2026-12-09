@@ -860,6 +860,12 @@ fn report_duplicate_fields(
     report_duplicates(names, "field", errors);
 }
 
+/// The one sentence a repeated record field (`what` = "field") or enum
+/// variant gets, here and from hir when a repeat stops a provider record.
+pub fn duplicate(what: &str, name: &str) -> String {
+    format!("duplicate {what} `{name}`")
+}
+
 /// Report every repeat of a name after its first occurrence — record fields
 /// and enum variants share the rule.
 fn report_duplicates(
@@ -872,7 +878,7 @@ fn report_duplicates(
         let name = ident.text();
         if idents[..i].iter().any(|earlier| earlier.text() == name) {
             errors.push(SyntaxError {
-                message: format!("duplicate {what} `{name}`"),
+                message: duplicate(what, name),
                 range: ident.text_range(),
                 fix: None,
             });
@@ -1859,7 +1865,7 @@ fn validate_extern_static(item: &ast::StaticItem, errors: &mut Vec<SyntaxError>)
     }
     if vouch.is_none() {
         errors.push(SyntaxError {
-            message: "declaring an `extern` item is a VOUCH: write `unsafe extern static`"
+            message: "declaring an `extern` item is a VOUCH: write `unsafe` before `extern`"
                 .to_owned(),
             range: marker.text_range(),
             fix: Some(Fix {
@@ -1872,6 +1878,7 @@ fn validate_extern_static(item: &ast::StaticItem, errors: &mut Vec<SyntaxError>)
             }),
         });
     }
+    validate_extern_provider(&head, &marker, errors);
     reject_misordered_head(&head, &marker, vouch.as_ref(), errors);
     if let Some(eq) = item.eq_token() {
         let end = item
@@ -1880,7 +1887,7 @@ fn validate_extern_static(item: &ast::StaticItem, errors: &mut Vec<SyntaxError>)
             .unwrap_or_else(|| eq.text_range().end());
         let range = TextRange::new(eq.text_range().start(), end);
         errors.push(SyntaxError {
-            message: "an `extern static` has no initializer: the declaration is the \
+            message: "an `extern` item has no initializer: the declaration is the \
                       whole contract, and an `extern` item sets nothing to anything"
                 .to_owned(),
             range,
@@ -1917,7 +1924,7 @@ fn validate_extern_static(item: &ast::StaticItem, errors: &mut Vec<SyntaxError>)
         Some(ty) => validate_extern_annotation(&ty, errors),
         None => errors.push(SyntaxError {
             message: "an `extern` item must declare its type: \
-                      `unsafe extern static name: fn(...) -> T;`"
+                      `unsafe extern(provider) static name: fn(...) -> T;`"
                 .to_owned(),
             range: item
                 .name()
@@ -1927,6 +1934,128 @@ fn validate_extern_static(item: &ast::StaticItem, errors: &mut Vec<SyntaxError>)
         }),
     }
 }
+
+/// `extern(provider[, "foreign name"])`: every `extern` item names who
+/// provides it, with no default (E4), and at most one foreign name (E3).
+/// The provider is a record literal or the name of a const holding one;
+/// what the record says (its fields, a name's meaning) is hir's to judge,
+/// since a name needs resolving. The foreign name is the other side's
+/// spelling, so the only thing this side can judge is that it is there.
+fn validate_extern_provider(
+    head: &ast::ItemHead,
+    marker: &SyntaxToken,
+    errors: &mut Vec<SyntaxError>,
+) {
+    let Some(list) = head.extern_provider() else {
+        errors.push(SyntaxError {
+            message: EXTERN_NEEDS_PROVIDER.to_owned(),
+            range: marker.text_range(),
+            fix: None,
+        });
+        return;
+    };
+    // `extern "c"`, Rust's spelling.
+    if let Some(string) = list.bare_string() {
+        let record = format!("struct {{ lib = {} }}", string.text());
+        errors.push(SyntaxError {
+            message: format!(
+                "an `extern` item's provider is a record in parentheses: `extern({record})`"
+            ),
+            range: list.syntax().text_range(),
+            fix: Some(Fix {
+                label: format!("Write `extern({record})`"),
+                edits: vec![TextEdit {
+                    // From `extern`'s end: the space before the string goes.
+                    range: TextRange::new(
+                        marker.text_range().end(),
+                        list.syntax().text_range().end(),
+                    ),
+                    insert: format!("({record})"),
+                }],
+                new_files: Vec::new(),
+            }),
+        });
+        return;
+    }
+    for (i, arg) in list.args().enumerate() {
+        let range = arg.syntax().text_range();
+        match i {
+            0 => validate_provider_arg(&arg, errors),
+            1 => match list.foreign_name() {
+                Some(string) if string.text() == "\"\"" => errors.push(SyntaxError {
+                    message: EXTERN_FOREIGN_NAME_EMPTY.to_owned(),
+                    range,
+                    fix: None,
+                }),
+                Some(_) => {}
+                None => errors.push(SyntaxError {
+                    message: EXTERN_FOREIGN_NAME_FORM.to_owned(),
+                    range,
+                    fix: None,
+                }),
+            },
+            _ => {
+                errors.push(SyntaxError {
+                    message: "an `extern` item names a provider and at most one foreign name: \
+                              `extern(provider, \"name\")`"
+                        .to_owned(),
+                    range,
+                    fix: Some(Fix::removal(
+                        format!("Remove `{}`", arg.syntax().text()),
+                        crate::list_element_range(arg.syntax()),
+                    )),
+                });
+            }
+        }
+    }
+}
+
+/// The provider argument's form: a record literal, or one name (a const,
+/// possibly imported). A string is the earlier spelling's provider, which
+/// reads as a library's name, so the fix wraps it into the record.
+fn validate_provider_arg(arg: &ast::Expr, errors: &mut Vec<SyntaxError>) {
+    let range = arg.syntax().text_range();
+    match arg {
+        ast::Expr::RecordExpr(_) => {}
+        ast::Expr::PathExpr(path) if path.plain_name().is_some() => {}
+        ast::Expr::Literal(literal) if matches!(literal.kind(), Some(ast::LiteralKind::Str(_))) => {
+            let record = format!("struct {{ lib = {} }}", literal.syntax().text());
+            errors.push(SyntaxError {
+                message: format!("an `extern` item's provider is a record: `{record}`"),
+                range,
+                fix: Some(Fix {
+                    label: format!("Write `{record}`"),
+                    edits: vec![TextEdit {
+                        range,
+                        insert: record,
+                    }],
+                    new_files: Vec::new(),
+                }),
+            });
+        }
+        _ => errors.push(SyntaxError {
+            message: EXTERN_PROVIDER_FORM.to_owned(),
+            range,
+            fix: None,
+        }),
+    }
+}
+
+/// An `extern` item's foreign name written as `""`.
+pub const EXTERN_FOREIGN_NAME_EMPTY: &str = "an `extern` item's foreign name cannot be empty";
+
+/// An `extern` item's foreign name written as anything but a string.
+pub const EXTERN_FOREIGN_NAME_FORM: &str =
+    "an `extern` item's foreign name is a string literal: `extern(provider, \"name\")`";
+
+/// What an `extern` item's provider argument may be.
+pub const EXTERN_PROVIDER_FORM: &str = "an `extern` item's provider is a record literal, \
+     `struct { lib = \"c\" }`, or the name of a const holding one";
+
+/// The one sentence an `extern` item without a provider gets, here and from
+/// every backstop that meets one.
+pub const EXTERN_NEEDS_PROVIDER: &str =
+    "an `extern` item must name its provider: `unsafe extern(struct { lib = \"c\" }) static ...`";
 
 /// The rules an `extern` item's ANNOTATION answers to.
 fn validate_extern_annotation(ty: &ast::Type, errors: &mut Vec<SyntaxError>) {
@@ -1997,8 +2126,8 @@ fn validate_extern_annotation(ty: &ast::Type, errors: &mut Vec<SyntaxError>) {
 const EXTERN_ONLY_ON_STATIC: &str =
     "only a `static` can be `extern`: an `extern` item declares one name with one type";
 
-const UNSAFE_ONLY_ON_EXTERN: &str = "only an `extern static` can be `unsafe`: the marker vouches for an `extern` \
-     item's declared signature, and nothing else declares one";
+const UNSAFE_ONLY_ON_EXTERN: &str = "only an `extern` item can be `unsafe`: the marker vouches for its \
+     declared signature, and nothing else declares one";
 
 /// Rules that hold of EVERY fn type, wherever it is written — an `extern` item's
 /// annotation is one fn type among many and gets no parameter grammar of
@@ -2108,19 +2237,24 @@ fn validate_item_head(head: &ast::ItemHead, errors: &mut Vec<SyntaxError>) {
         } else {
             continue;
         };
+        // A repeated `extern` takes its provider list with it.
+        let last: SyntaxElement = match token.next_sibling_or_token() {
+            Some(next) if next.kind() == SyntaxKind::EXTERN_PROVIDER => next,
+            _ => token.clone().into(),
+        };
         // Remove a space next to it too, or the fix leaves two. The last
         // token of the head has its space outside the head, so take the one
         // before it.
         let space = |it: Option<SyntaxElement>| it.filter(|it| it.kind() == SyntaxKind::WHITESPACE);
         let remove = match (
-            space(token.next_sibling_or_token()),
+            space(last.next_sibling_or_token()),
             space(token.prev_sibling_or_token()),
         ) {
             (Some(next), _) => TextRange::new(token.text_range().start(), next.text_range().end()),
             (None, Some(prev)) => {
-                TextRange::new(prev.text_range().start(), token.text_range().end())
+                TextRange::new(prev.text_range().start(), last.text_range().end())
             }
-            (None, None) => token.text_range(),
+            (None, None) => TextRange::new(token.text_range().start(), last.text_range().end()),
         };
         errors.push(SyntaxError {
             message,
@@ -2155,15 +2289,17 @@ fn reject_misordered_head(
     if in_order {
         return;
     }
+    // The provider list rides with its marker.
+    let provider = head
+        .extern_provider()
+        .map(|it| it.syntax().text().to_string())
+        .unwrap_or_default();
     let ordered = match vouch {
-        Some(_) => format!("unsafe extern {}", keyword.text()),
-        None => format!("extern {}", keyword.text()),
+        Some(_) => format!("unsafe extern{provider} {}", keyword.text()),
+        None => format!("extern{provider} {}", keyword.text()),
     };
     errors.push(SyntaxError {
-        message: format!(
-            "the markers come first, `unsafe` before `extern`: write `unsafe extern {}`",
-            keyword.text()
-        ),
+        message: format!("the markers come first, `unsafe` before `extern`: write `{ordered}`"),
         range: head.syntax().text_range(),
         fix: Some(Fix {
             label: format!("Write `{ordered}`"),

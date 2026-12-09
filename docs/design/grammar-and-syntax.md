@@ -154,7 +154,7 @@
   ```
   item        := ('static'|'const'|'type'|'trait') pattern (':' type)?
                  '=' rhs (with-group | only-clause)* ';'
-  extern-item := 'extern' 'static' pattern ':' type
+  extern-item := 'unsafe' 'extern' '(' provider (',' string)? ')' 'static' pattern ':' type
                  (with-group | only-clause)* ';'
   only-clause := 'only' name-ref ('+' name-ref)*
   ```
@@ -190,26 +190,17 @@
   colon-declared member signature's own `unsafe` stays reserved, and so does the marker on a
   fn LITERAL: the value's type carries the fact, so that spelling could only sugar an
   annotation.
-- **G22** An `extern` item is a declaration:
-  `unsafe extern static read: unsafe fn(u8.&raw, usize) -> isize;`. A type in
-  annotation position, no `=`, no value, because nothing is being set to anything. TWO
-  markers lead the item, one obligation each: `extern` says the name comes from outside,
-  `unsafe` VOUCHES that the signature written here is what the host really provides — a
-  claim nothing on this side can check, so a human makes it, always, on every `extern` item. Both
-  are required and in that order; `extern static ...` alone is an error with a fix that
-  inserts the vouch, and any other arrangement (`extern unsafe static ...`, `static unsafe
-  extern ...`) is superset-parsed into the same item and an error with a fix that rewrites it
-  as `unsafe extern static ...`. `unsafe` on anything but an `extern static` is refused the
-  same way `extern` on anything but a `static` is. Every other
-  refusal restates that the declaration is the whole contract: an initializer, a non-fn type,
-  a missing type, a type not written in full (`_` has no body to be inferred from). A written
-  initializer means it is not an `extern` item: the value wins and the markers are dropped, since
-  keeping them would turn a visible syntax error into a run-time refusal at a boundary the
-  program never crossed. An unwritten return type means `()`. A fn type's parameters are bare types: names,
-  `mut` and destructuring belong to a fn literal, whose parameters bind. CALLING is a separate question from
-  declaring, answered by the fn type's own `unsafe` alone (T19): an `extern` item declared
-  `fn(...)` is vouched for but free to call, direct or through a binding, exactly as any
-  other safe function is — an `extern` item is not "unsafe to call because it is `extern`".
+- **G22** An `extern` item is a declaration with no value:
+  `unsafe extern(libc, "write") static write: unsafe fn(i32, u8.&raw, usize) -> isize;`.
+  `extern` says the name comes from outside; `unsafe` VOUCHES that the written signature is
+  what the other side provides, a claim nothing here can check. Both are required, in that
+  order, before `static`. `extern` takes the provider and optionally the foreign name, which
+  defaults to the item's name. The provider is a record literal with a `lib` (and an `abi`,
+  reserved: none but the target's exists yet), or the name of a `const` whose value is one,
+  written out, since hir reads it before anything evaluates (#321). The declaration is the
+  whole contract, so the type is written in full and nothing else is: no initializer (a
+  written one makes it an ordinary item), a fn type only, no `_`, an unwritten return type
+  is `()`. Calling it costs what its fn type says (T19), not more because it is `extern`.
 - **G30** An import is an item: `use file::name;`, `use dir::file::name;`, or a braced list
   `use file::{a, b as c};` (trailing comma tolerated, G02). Everything before the imported
   names is a file path (directories, then the file), each segment ending in `::`; the imported
@@ -273,7 +264,7 @@
   `extern`** — the conservative stopgap G22 shipped with: every `extern` item was declared
   `unsafe fn` regardless of its real call price, because the DECLARATION-side vouch had no
   spelling of its own and granting a safe-to-call `extern` item would have left that
-  obligation with no home at all. The vouch marker (`unsafe extern static ...`) is that home,
+  obligation with no home at all. The vouch marker (`unsafe extern(libc) static ...`) is that home,
   so the stopgap is retired: the TYPE alone now decides the call price, and an `extern` item
   declared `fn(...)` is free to call, direct or through a binding — a boundary owes two
   obligations, and each one now has its own spelling, so neither has to borrow the other's.

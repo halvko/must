@@ -150,24 +150,26 @@ fn only_clause_misplacements_and_unknown_capabilities() {
     // an `extern` item (`extern static`) included, so a ceiling written on one
     // is one sentence rather than a parse cascade.
     check_errors(
-        "static x = 5 only move;\n\
-         extern static ex: unsafe fn(usize) -> isize only move;\n\
-         trait T = requires {} only move;\n\
-         type A = struct {} only leak;\n\
-         type B = struct {} only send;\n\
-         type C = struct {} only forget;\n\
-         type D = struct {} only access;\n\
-         type E = struct {} only;\n",
+        r#"
+static x = 5 only move;
+extern(struct { lib = "must" }) static ex: unsafe fn(usize) -> isize only move;
+trait T = requires {} only move;
+type A = struct {} only leak;
+type B = struct {} only send;
+type C = struct {} only forget;
+type D = struct {} only access;
+type E = struct {} only;
+"#,
         expect![[r#"
-            13..17: a capability ceiling belongs on a `type` declaration; an item has whatever ceiling its type has
-            24..30: declaring an `extern` item is a VOUCH: write `unsafe extern static`
-            68..72: a capability ceiling belongs on a `type` declaration; an item has whatever ceiling its type has
-            101..105: a capability ceiling belongs on a `type` declaration, not on a `trait`
-            136..140: unknown capability `leak`; `move` is the only ceiling that can be written
-            166..170: the `send` capability does not exist yet; `move` is the only ceiling that can be written
-            196..202: `forget` is the default ceiling: a type whose values may be dropped on the floor needs no `only` clause
-            228..234: the `access` capability does not exist yet; `move` is the only ceiling that can be written
-            259..260: expected a capability name after `only` (`only move`)
+            14..18: a capability ceiling belongs on a `type` declaration; an item has whatever ceiling its type has
+            25..31: declaring an `extern` item is a VOUCH: write `unsafe` before `extern`
+            94..98: a capability ceiling belongs on a `type` declaration; an item has whatever ceiling its type has
+            127..131: a capability ceiling belongs on a `type` declaration, not on a `trait`
+            162..166: unknown capability `leak`; `move` is the only ceiling that can be written
+            192..196: the `send` capability does not exist yet; `move` is the only ceiling that can be written
+            222..228: `forget` is the default ceiling: a type whose values may be dropped on the floor needs no `only` clause
+            254..260: the `access` capability does not exist yet; `move` is the only ceiling that can be written
+            285..286: expected a capability name after `only` (`only move`)
         "#]],
     );
 }

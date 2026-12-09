@@ -439,3 +439,15 @@ static f = fn(n: usize) -> str { D$0::m(n) };
         0,
     );
 }
+
+#[test]
+fn goto_an_extern_items_provider_const() {
+    check_goto(
+        r#"
+const libc = struct { lib = "c" };
+unsafe extern(li$0bc, "write") static write: fn() -> ();
+"#,
+        "libc",
+        0,
+    );
+}

@@ -610,7 +610,7 @@ static x = fn(f, ptr: u8.&raw, n: usize) -> () { let r: isize = f(ptr, n); };
 static y = fn(ptr: u8.&raw, n: usize) { p(ptr, n); read };
 static p = fn(ptr: u8.&raw, n: usize) -> () { x(y(ptr, n), ptr, n); };"#,
         expect![[r#"
-            314..323: type mismatch: expected `fn(u8.&raw, usize) -> isize`, found `unsafe fn(u8.&raw, usize) -> isize`
+            339..348: type mismatch: expected `fn(u8.&raw, usize) -> isize`, found `unsafe fn(u8.&raw, usize) -> isize`
         "#]],
     );
 }
@@ -1272,4 +1272,24 @@ pub type P = struct { v: usize } with {
         `m` is not a member of `P` itself: `D` provides it — write `D::<Self = P>::m` (a trait member is spelled through its trait)
             -
     "#]].assert_eq(&fixes);
+}
+
+/// A provider const is an ordinary item: imported like one, and offered as
+/// an import when the file lacks it.
+#[test]
+fn an_extern_items_provider_const_comes_from_another_module() {
+    check_library_diagnostics(
+        r#"
+//- a.must
+use platform::libc;
+unsafe extern(libc) static write: unsafe fn(i32, u8.&raw, usize) -> isize;
+//- b.must
+unsafe extern(libc, "read") static read: unsafe fn(i32, u8.&raw, usize) -> isize;
+//- platform.must
+const libc = struct { lib = "c" };
+"#,
+        expect![[r#"
+            b.must 14..18: unresolved name `libc` (`platform` declares `libc` at platform.must 6..10)
+        "#]],
+    );
 }

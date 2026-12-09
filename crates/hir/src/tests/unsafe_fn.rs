@@ -38,7 +38,7 @@ fn an_unsafe_fn_does_not_coerce_to_a_safe_fn() {
     check_unsafe_fn(
         "static f = fn() -> () { let g: fn(u8.&raw, usize) -> isize = read; };",
         expect![[r#"
-            189..193: type mismatch: expected `fn(u8.&raw, usize) -> isize`, found `unsafe fn(u8.&raw, usize) -> isize` (expected `fn(u8.&raw, usize) -> isize` because of this annotation at 159..186)
+            214..218: type mismatch: expected `fn(u8.&raw, usize) -> isize`, found `unsafe fn(u8.&raw, usize) -> isize` (expected `fn(u8.&raw, usize) -> isize` because of this annotation at 184..211)
         "#]],
     );
 }
@@ -53,7 +53,7 @@ static apply = fn(g: unsafe fn(u8.&raw, usize) -> isize, p: u8.&raw) -> isize { 
 static ok = fn(g: unsafe fn(u8.&raw, usize) -> isize, p: u8.&raw) -> isize { unsafe { g(p, 1) } };
 "#,
         expect![[r#"
-            209..216: calling a value of `unsafe fn` type requires an `unsafe { ... }` block
+            234..241: calling a value of `unsafe fn` type requires an `unsafe { ... }` block
         "#]],
     );
 }
@@ -66,7 +66,7 @@ static pick = fn() -> unsafe fn(u8.&raw, usize) -> isize { read };
 static f = fn(p: u8.&raw) -> isize { pick()(p, 1) };
 "#,
         expect![[r#"
-            233..245: calling a value of `unsafe fn` type requires an `unsafe { ... }` block
+            258..270: calling a value of `unsafe fn` type requires an `unsafe { ... }` block
         "#]],
     );
 }
@@ -80,7 +80,7 @@ static f = fn(p: u8.&raw) -> isize {
 };
 "#,
         expect![[r#"
-            200..210: calling a value of `unsafe fn` type requires an `unsafe { ... }` block
+            225..235: calling a value of `unsafe fn` type requires an `unsafe { ... }` block
         "#]],
     );
 }
@@ -132,8 +132,8 @@ static formed = fn(v: struct { go: fn(u8.&raw, usize) -> isize }) -> () { let r:
 static returned = fn(g: fn() -> fn(usize) -> usize) -> () { let h: fn() -> unsafe fn(usize) -> usize = g; };
 "#,
         expect![[r#"
-            379..380: type mismatch: expected `struct { go: unsafe fn(u8.&raw, usize) -> isize }`, found `struct { go: fn(u8.&raw, usize) -> isize }` (expected `struct { go: unsafe fn(u8.&raw, usize) -> isize }` because of this annotation at 327..376)
-            488..489: type mismatch: expected `fn() -> unsafe fn(usize) -> usize`, found `fn() -> fn(usize) -> usize` (expected `fn() -> unsafe fn(usize) -> usize` because of this annotation at 452..485)
+            404..405: type mismatch: expected `struct { go: unsafe fn(u8.&raw, usize) -> isize }`, found `struct { go: fn(u8.&raw, usize) -> isize }` (expected `struct { go: unsafe fn(u8.&raw, usize) -> isize }` because of this annotation at 352..401)
+            513..514: type mismatch: expected `fn() -> unsafe fn(usize) -> usize`, found `fn() -> fn(usize) -> usize` (expected `fn() -> unsafe fn(usize) -> usize` because of this annotation at 477..510)
         "#]],
     );
 }
@@ -149,7 +149,7 @@ static apply = fn(g: fn(u8.&raw, usize) -> isize, p: u8.&raw) -> isize { g(p, 1)
 static f = fn(p: u8.&raw) -> isize { apply(read, p) };
 "#,
         expect![[r#"
-            256..260: type mismatch: expected `fn(u8.&raw, usize) -> isize`, found `unsafe fn(u8.&raw, usize) -> isize`
+            281..285: type mismatch: expected `fn(u8.&raw, usize) -> isize`, found `unsafe fn(u8.&raw, usize) -> isize`
         "#]],
     );
 }
@@ -166,7 +166,7 @@ static f = fn(p: u8.&raw) -> isize { id(read)(p, 1) };
 static ok = fn(p: u8.&raw) -> isize { unsafe { id(read)(p, 1) } };
 "#,
         expect![[r#"
-            204..218: calling a value of `unsafe fn` type requires an `unsafe { ... }` block
+            229..243: calling a value of `unsafe fn` type requires an `unsafe { ... }` block
         "#]],
     );
 }
@@ -231,7 +231,7 @@ static vouching: unsafe fn(u8.&raw, usize) -> isize = safe_read;
 static f = fn(p: u8.&raw) -> isize { vouching(p, 1) };
 "#,
         expect![[r#"
-            231..245: calling a value of `unsafe fn` type requires an `unsafe { ... }` block
+            256..270: calling a value of `unsafe fn` type requires an `unsafe { ... }` block
         "#]],
     );
 }
@@ -268,7 +268,7 @@ static ok = fn(c: bool, p: u8.&raw, n: usize) -> isize {
     let g = if c { read } else { read }; unsafe { g(p, n) }
 };"#,
         expect![[r#"
-            229..236: calling a value of `unsafe fn` type requires an `unsafe { ... }` block
+            254..261: calling a value of `unsafe fn` type requires an `unsafe { ... }` block
         "#]],
     );
 }
@@ -300,8 +300,8 @@ static by_break = fn(c: bool, p: u8.&raw, len: usize) -> isize {
     let g = loop { if c { break read; }; break read; }; g(p, len)
 };"#,
         expect![[r#"
-            241..250: calling a value of `unsafe fn` type requires an `unsafe { ... }` block
-            375..384: calling a value of `unsafe fn` type requires an `unsafe { ... }` block
+            266..275: calling a value of `unsafe fn` type requires an `unsafe { ... }` block
+            400..409: calling a value of `unsafe fn` type requires an `unsafe { ... }` block
         "#]],
     );
 }
@@ -352,7 +352,7 @@ static vouched = fn(f, b: u8.&raw) -> () {
 };
 static r = fn(b: u8.&raw) -> () { vouched(read, b); };"#,
         expect![[r#"
-            246..250: type mismatch: expected `fn(u8.&raw, usize) -> isize`, found `unsafe fn(u8.&raw, usize) -> isize`
+            271..275: type mismatch: expected `fn(u8.&raw, usize) -> isize`, found `unsafe fn(u8.&raw, usize) -> isize`
         "#]],
     );
 }
@@ -367,7 +367,7 @@ fn a_caller_checked_first_cannot_make_a_called_parameter_unsafe() {
 static q = fn(b) -> () { p(read, b); };
 static p = fn(f, b: u8.&raw) -> () { let n: usize = 1; let x: isize = f(b, n); };"#,
         expect![[r#"
-            156..160: type mismatch: expected `fn(u8.&raw, usize) -> isize`, found `unsafe fn(u8.&raw, usize) -> isize`
+            181..185: type mismatch: expected `fn(u8.&raw, usize) -> isize`, found `unsafe fn(u8.&raw, usize) -> isize`
         "#]],
     );
 }
@@ -390,7 +390,7 @@ static q = fn(b: u8.&raw) -> () {
     let y: isize = k(b, n);
 };"#,
         expect![[r#"
-            343..350: calling a value of `unsafe fn` type requires an `unsafe { ... }` block
+            368..375: calling a value of `unsafe fn` type requires an `unsafe { ... }` block
         "#]],
     );
 }
@@ -439,7 +439,7 @@ static f = fn(c: bool) -> () {
     takes_safe(g)
 };"#,
         expect![[r#"
-            244..248: type mismatch: expected `fn(u8.&raw, usize) -> isize`, found `unsafe fn(u8.&raw, usize) -> isize` (this call requires `fn(u8.&raw, usize) -> isize` at 275..285) (this argument needs to be `fn(u8.&raw, usize) -> isize` at 286..287)
+            269..273: type mismatch: expected `fn(u8.&raw, usize) -> isize`, found `unsafe fn(u8.&raw, usize) -> isize` (this call requires `fn(u8.&raw, usize) -> isize` at 300..310) (this argument needs to be `fn(u8.&raw, usize) -> isize` at 311..312)
         "#]],
     );
 }
@@ -457,7 +457,7 @@ static gated = fn(c: bool, p: u8.&raw, n: usize) -> isize { let g = if c { read 
 static ok = fn(c: bool, p: u8.&raw, n: usize) -> isize { let g = if c { read } else { safe_read }; unsafe { g(p, n) } };
 "#,
         expect![[r#"
-            231..238: calling a value of `unsafe fn` type requires an `unsafe { ... }` block
+            256..263: calling a value of `unsafe fn` type requires an `unsafe { ... }` block
         "#]],
     );
 }
@@ -481,8 +481,8 @@ static ok = fn(c: bool, d: bool, p: u8.&raw, n: usize) -> isize {
     let g = if c { h } else { h }; unsafe { g(p, n) }
 };"#,
         expect![[r#"
-            273..280: calling a value of `unsafe fn` type requires an `unsafe { ... }` block
-            437..444: calling a value of `unsafe fn` type requires an `unsafe { ... }` block
+            298..305: calling a value of `unsafe fn` type requires an `unsafe { ... }` block
+            462..469: calling a value of `unsafe fn` type requires an `unsafe { ... }` block
         "#]],
     );
 }
@@ -525,7 +525,7 @@ static f = fn(c: bool) -> () { let g = if c { read } else { safe_read }; };
         &text,
         "let g",
         expect![[r#"
-            164..165 'g': unsafe fn(u8.&raw, usize) -> isize
+            189..190 'g': unsafe fn(u8.&raw, usize) -> isize
         "#]],
     );
 }
@@ -562,7 +562,7 @@ static f = fn(c: bool) -> () {
 };
 "#,
         expect![[r#"
-            208..212: type mismatch: expected `fn(u8.&raw, usize) -> isize`, found `unsafe fn(u8.&raw, usize) -> isize` (expected `fn(u8.&raw, usize) -> isize` because of this annotation at 171..198)
+            233..237: type mismatch: expected `fn(u8.&raw, usize) -> isize`, found `unsafe fn(u8.&raw, usize) -> isize` (expected `fn(u8.&raw, usize) -> isize` because of this annotation at 196..223)
         "#]],
     );
 }

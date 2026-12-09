@@ -107,6 +107,13 @@ pub(crate) fn goto_definition(
 
     let path_expr = name_ref.syntax().parent().and_then(ast::PathExpr::cast)?;
 
+    // An `extern` item's provider const (`extern(libc)`): an item head, not
+    // a body, so it resolves through the file scope.
+    if (path_expr.syntax().parent()).is_some_and(|p| p.kind() == SyntaxKind::EXTERN_PROVIDER) {
+        let loc = hir::links::provider_item(db, file, &name_ref.text())?;
+        return nav_to_item(db, &loc);
+    }
+
     // Which item are we inside?
     let item = hir::checkable_item_at(db, file, path_expr.syntax())?;
 

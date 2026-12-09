@@ -133,6 +133,44 @@ fn a_clean_run_writes_only_what_the_program_wrote() {
     assert_eq!(merged, "ab");
 }
 
+#[test]
+fn proc_exit_is_the_runs_exit_status() {
+    // Output written before the exit still arrives, and nothing is
+    // reported: ending with a status is not a failure.
+    let path = fixture(
+        "proc-exit",
+        r#"
+unsafe extern(struct { lib = "wasi_snapshot_preview1" }) static proc_exit: fn(u32) -> !;
+static main = fn { print("bye"); proc_exit(4) };
+"#,
+    );
+    let (merged, code) = run_merged(&["run", path.to_str().unwrap()]);
+    let _ = std::fs::remove_file(&path);
+
+    assert_eq!(code, 4, "{merged}");
+    assert_eq!(merged, "bye");
+}
+
+#[test]
+fn a_proc_exit_status_too_wide_for_the_os_fails_as_one() {
+    // A POSIX parent sees 8 bits: 256 would read as success, 300 as 44.
+    // Neither is what the program asked for, so both exit 1.
+    for status in [256, 300] {
+        let path = fixture(
+            &format!("proc-exit-wide-{status}"),
+            &format!(
+                r#"
+unsafe extern(struct {{ lib = "wasi_snapshot_preview1" }}) static proc_exit: fn(u32) -> !;
+static main = fn {{ proc_exit({status}) }};
+"#
+            ),
+        );
+        let (merged, code) = run_merged(&["run", path.to_str().unwrap()]);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(code, 1, "{merged}");
+    }
+}
+
 /// A fresh directory holding `files` (`(path, text)`, paths relative to it).
 fn project(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("must-cli-{}-{name}", std::process::id()));

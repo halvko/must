@@ -263,8 +263,16 @@ static old = fn (b: Boxed<usize>) -> usize { b.value };
     (
         "malformed extern statics",
         r#"
-extern static valued: unsafe fn(usize) -> usize = fn (n: usize) -> usize { n };
-extern static live: unsafe fn(u8.&raw, usize) -> isize;
+extern(struct { lib = "must" }) static valued: unsafe fn(usize) -> usize = fn (n: usize) -> usize { n };
+extern(struct { lib = "must" }) static live: unsafe fn(u8.&raw, usize) -> isize;
+"#,
+    ),
+    (
+        "extern providers",
+        r#"
+const libc = struct { lib = "c", abi = "c" };
+unsafe extern(libc, "write") static write: unsafe fn(i32, u8.&raw, usize) -> isize;
+unsafe extern(struct { lib = "wasi_snapshot_preview1" }) static fd_close: fn(u32) -> u16;
 "#,
     ),
     (
