@@ -68,6 +68,7 @@ fn render_value_expr(value: &ValueExpr) -> String {
         }
         ValueExpr::UnaryNeg(op) => format!("Neg({})", operand(op)),
         ValueExpr::Convert { op, to } => format!("Convert({}, {})", operand(op), to.display()),
+        ValueExpr::PtrCast { op, step } => format!("PtrCast({}, {step:?})", operand(op)),
         ValueExpr::Fits { op, to } => format!("Fits({}, {})", operand(op), to.display()),
         ValueExpr::Aggregate {
             kind: AggregateKind::Record(fields),

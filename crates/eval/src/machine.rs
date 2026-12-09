@@ -1886,6 +1886,10 @@ impl<'db, M: Mode> Machine<'db, M> {
                     Err(()) => Err(self.ill_typed("an integer or `char`", &v, loc, origin)),
                 }
             }
+            ValueExpr::PtrCast { op, step } => {
+                let v = self.eval_operand(loc, body, op, origin)?;
+                self.cast_ptr(v, step, loc, origin)
+            }
             ValueExpr::Fits { op, to } => {
                 let v = self.eval_operand(loc, body, op, origin)?;
                 match convert(&v, *to) {
@@ -2756,8 +2760,8 @@ impl<'db, M: Mode> Machine<'db, M> {
                 expect_args(self, 2)?;
                 self.builtin_with_addr(&args[0], &args[1], loc, origin)
             }
-            // Lowered to `Convert`/`Fits`, never called.
-            Builtin::Into | Builtin::TryInto => Err(self.internal_error(
+            // Lowered to `Convert`/`Fits`/`PtrCast`, never called.
+            Builtin::Into | Builtin::TryInto | Builtin::Cast => Err(self.internal_error(
                 format!("`{}` was called as a function", builtin.name()),
                 Some((loc.clone(), origin)),
             )),
@@ -3480,6 +3484,7 @@ impl<'db, M: Mode> Machine<'db, M> {
     /// The address of the place `alloc`/`path` (#294), recording `tag` as
     /// a provenance `from_addr` may go through in `alloc`.
     fn expose_ptr(&mut self, alloc: AllocId, path: &[PathElem], tag: Provenance) -> u64 {
+        // TODO: halvko/must#317: give an array and its element 0 one address.
         let key = (alloc, path.to_vec());
         let index = match self.exposed.get(&key) {
             Some(&index) => index,
@@ -3564,6 +3569,41 @@ impl<'db, M: Mode> Machine<'db, M> {
             origin: Some((loc.clone(), origin)),
             notes: Vec::new(),
         })
+    }
+
+    /// `p.cast::<U>()`: the same pointer, at the place `step` names.
+    fn cast_ptr(
+        &self,
+        p: Value,
+        step: &mir::CastStep,
+        loc: &ItemLoc,
+        origin: ExprId,
+    ) -> Result<Value, EvalError> {
+        let Value::Ptr {
+            alloc,
+            mut path,
+            tag,
+        } = p
+        else {
+            return Err(self.ill_typed("a raw pointer", &p, loc, origin));
+        };
+        match step {
+            mir::CastStep::Same => Ok(Value::Ptr { alloc, path, tag }),
+            mir::CastStep::FirstElement => {
+                path.push(PathElem::Index(0));
+                Ok(Value::Ptr { alloc, path, tag })
+            }
+            mir::CastStep::Unfollowable { from, to } => Err(EvalError {
+                kind: EvalErrorKind::Runtime,
+                message: format!(
+                    "the interpreter cannot follow a cast from `{from}.&raw` to `{to}.&raw`: \
+                     it follows only casts to the same type or from an array to its element \
+                     type, judged by the types as written"
+                ),
+                origin: Some((loc.clone(), origin)),
+                notes: Vec::new(),
+            }),
+        }
     }
 
     /// `q.with_addr(p)`: `p` with `q`'s provenance. `p` must point into

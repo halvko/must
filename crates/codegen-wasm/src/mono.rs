@@ -679,8 +679,8 @@ impl<'db> Mono<'db> {
                     | Builtin::StrFromUtf8Unchecked
                     | Builtin::StrLen
                     | Builtin::StrBytes => {}
-                    // Lowered to `Convert`/`Fits`, never called.
-                    Builtin::Into | Builtin::TryInto => {}
+                    // Lowered to `Convert`/`Fits`/`PtrCast`, never called.
+                    Builtin::Into | Builtin::TryInto | Builtin::Cast => {}
                 }
                 return CallTarget::Refused(Refusal::new(
                     format!("the `{}` builtin", builtin.name()),

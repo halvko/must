@@ -149,6 +149,7 @@ pub(crate) fn value_operands(value: &ValueExpr, f: &mut impl FnMut(&Operand)) {
         ValueExpr::Use(op)
         | ValueExpr::UnaryNeg(op)
         | ValueExpr::Convert { op, .. }
+        | ValueExpr::PtrCast { op, .. }
         | ValueExpr::Fits { op, .. } => f(op),
         ValueExpr::BinaryOp(_, a, b)
         | ValueExpr::Index { base: a, index: b }
