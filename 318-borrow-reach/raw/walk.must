@@ -1,0 +1,9 @@
+static main = fn () -> () {
+    let mut a: [usize; 3] = [1, 2, 3];
+    let whole = unsafe { a.&raw.*[0].&raw };
+    unsafe { add(whole, 2).* = 30; }
+    print("a.&raw.*[0].&raw walks the array\n");
+    let one = a[0].&raw;
+    unsafe { add(one, 2).* = 40; }
+    if a[2] == 40 { print("a[0].&raw walked the array too\n"); }
+};
