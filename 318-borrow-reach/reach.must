@@ -1,0 +1,7 @@
+static main = fn () -> () {
+    let mut a: [usize; 2] = [1, 2];
+    let m = a[1].&mut;
+    let q = unsafe { offset(m.*.&raw, -1) };
+    unsafe { q.* = 5; }
+    if a[0] == 5 { print("wrote a[0] through a borrow of a[1]\n"); }
+};
