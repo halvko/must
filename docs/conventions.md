@@ -20,8 +20,9 @@ here; they live in `docs/design/`.
   job), and it does not say how long that will hold ("for now", "yet",
   "interim", "permanent", "until", "today"). Something meant to change,
   such as a known limitation in code or a test that pins it, is a
-  `// TODO: halvko/must#N: <what is wrong>` naming the issue that tracks
-  it; everything else reads as standing.
+  `// TODO(#N): <what is wrong>` naming the issue that tracks it or the PR
+  that fixes it; everything else reads as standing. CI
+  (`.github/scripts/todo-check.py`) checks each one against its issue or PR.
 - A comment describes the item it sits on. It does not compare the item to
   a sibling ("the twin of", "narrower than"): a comparison is a claim about
   both items and stops being true when either one changes.

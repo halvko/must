@@ -511,7 +511,7 @@ static f = fn::<@a, @b, W: Write>(w: W.&mut::<@a>.&::<@b>) -> () { w.$0 };
 
 #[test]
 fn dot_completions_offer_no_deref_fields_through_a_raw_pointer() {
-    // TODO: halvko/must#181: a raw-pointer receiver offers no referent fields.
+    // TODO(#181): a raw-pointer receiver offers no referent fields.
     check_no_completion(
         "static f = fn(p: struct { x: usize }.&raw) -> () { p.$0 };",
         "*.x",

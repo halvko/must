@@ -51,7 +51,7 @@ fn wildcard_region_is_a_body_answer_not_a_signature_one() {
         "static a = { let n = 1; let r: usize.&::<@_> = n.&; r.* };",
         expect![[r#""#]],
     );
-    // TODO: halvko/must#207: no region can be written in an item's `: Type`
+    // TODO(#207): no region can be written in an item's `: Type`
     // annotation.
     check_diagnostics(
         "static n: usize = 1; static r: usize.&::<@_> = n.&;",

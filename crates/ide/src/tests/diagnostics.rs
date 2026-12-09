@@ -1104,7 +1104,7 @@ static f = fn (l: Lin) -> usize { 1 };
     assert_eq!(errors.len(), 1, "{errors:#?}");
     assert_eq!(errors[0].fix, None);
     // The owning `type` declares `T`, and its binder takes no bounds yet.
-    // TODO: halvko/must#266: the message still offers `T: forget` here.
+    // TODO(#266): the message still offers `T: forget` here.
     let errors = error_diagnostics(
         r#"
 type Box = struct::<T> { v: T } with {

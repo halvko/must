@@ -18,9 +18,10 @@
 // Run: must run examples/option.must -e 'Option::Some(1).flat_map(fn(x: usize) -> Option::<usize> { Option::Some(x + 1) }).unwrap()'  (=> 2)
 // Run: must run examples/option.must -e 'Option::Some(1).map(fn(x: usize) -> usize { x + 1 }).unwrap()'  (=> 2)
 //
-// TODO: write `map` as `s.flat_map(fn(t) { Option::Some(f(t)) })` once
-// `fn` literals can capture (halvko/must#36). It matches on its receiver
-// instead, because that literal would capture `f`.
+// TODO(#36): write `map` as
+// `s.flat_map(fn(t) { Option::Some(f(t)) })` once `fn` literals can
+// capture. It matches on its receiver instead, because that literal would
+// capture `f`.
 
 type Option = enum::<T> {
     Some(T),

@@ -57,7 +57,7 @@ static main = fn() -> usize {
 
 #[test]
 fn the_interpreter_does_not_follow_address_arithmetic() {
-    // TODO: halvko/must#317: follow address arithmetic with a byte layout.
+    // TODO(#317): follow address arithmetic with a byte layout.
     check_run(
         r#"
 static main = fn() -> usize {
@@ -477,7 +477,7 @@ static main = fn() -> usize {
 fn a_from_addr_write_through_the_root_invalidates_a_wider_borrow() {
     // `a.x` is covered only by the root among the exposed borrows, so the
     // write goes through it and disables all of `m`.
-    // TODO: halvko/must#332: per-location state inside a node; this
+    // TODO(#332): per-location state inside a node; this
     // should give 8.
     check_run(
         r#"

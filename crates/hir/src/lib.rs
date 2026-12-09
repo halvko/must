@@ -3562,10 +3562,10 @@ pub fn missing_member_stubs(
 /// trait's file wrote it, and the member's signature error says which type
 /// was meant.
 ///
-/// TODO: halvko/must#285: write a module path (`a::Cmp`) for a name the
+/// TODO(#285): write a module path (`a::Cmp`) for a name the
 /// impl's file has taken, once type position takes one.
 ///
-/// TODO: halvko/must#252: names are checked against file scope only. Once
+/// TODO(#252): names are checked against file scope only. Once
 /// trait impls on generic types land, the self type's generic params hide
 /// file items in its `with` chain and must count as taken here too.
 struct StubSpeller<'db> {
@@ -3948,7 +3948,7 @@ fn trait_definition_diagnostics(db: &dyn Db, file: SourceFile, diagnostics: &mut
                 let Some(range) = range() else {
                     continue;
                 };
-                // TODO: halvko/must#163: bounds in any order, and the
+                // TODO(#163): bounds in any order, and the
                 // message stops naming one.
                 let mut message = format!(
                     "member `{}`'s generic binder does not match `{}`'s requirement \
@@ -5123,7 +5123,7 @@ fn region_position(node: &syntax::SyntaxNode) -> RegionPosition {
                     .and_then(|item| item.ty())
                     .is_some_and(|ty| below.as_ref() == Some(ty.syntax())) =>
             {
-                // TODO: halvko/must#207: no region can be written here.
+                // TODO(#207): no region can be written here.
                 return RegionPosition::ItemType;
             }
             TYPE_ITEM => return RegionPosition::TypeDeclaration,

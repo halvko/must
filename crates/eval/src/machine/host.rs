@@ -45,7 +45,7 @@ enum Shape {
     Raw(&'static Shape),
     /// A record of exactly these fields, named so in messages: WASI's
     /// `iovec` (`fd_read`) and `ciovec` (`fd_write`).
-    // TODO: halvko/must#304: an `extern(ordered) struct` with `buf` first
+    // TODO(#304): an `extern(ordered) struct` with `buf` first
     // once fixed layout lands; a plain record has no field order to check.
     Record {
         name: &'static str,
@@ -62,7 +62,7 @@ const USIZE: Shape = Shape::Int(IntKind::Usize);
 const ISIZE: Shape = Shape::Int(IntKind::Isize);
 
 /// The fields of WASI's `iovec` and `ciovec`, which `iovecs` reads.
-// TODO: halvko/must#305: WASI's `size` is pointer-width; take `usize` once it is 32-bit on wasm.
+// TODO(#305): WASI's `size` is pointer-width; take `usize` once it is 32-bit on wasm.
 const IOVEC_FIELDS: &[(&str, Shape)] = &[("buf", Shape::Raw(&U8)), ("buf_len", U32)];
 
 /// `fd_read`: `(fd, iovs, iovs_len, nread) -> errno`.
@@ -74,7 +74,7 @@ const FD_READ: HostSig = HostSig {
             name: "Iovec",
             fields: IOVEC_FIELDS,
         }),
-        // TODO: halvko/must#305: `iovs_len` and the count are WASI's `size`, so `usize`.
+        // TODO(#305): `iovs_len` and the count are WASI's `size`, so `usize`.
         U32,
         Shape::Raw(&U32),
     ],
@@ -91,7 +91,7 @@ const FD_WRITE: HostSig = HostSig {
             name: "Ciovec",
             fields: IOVEC_FIELDS,
         }),
-        // TODO: halvko/must#305: `iovs_len` and the count are WASI's `size`, so `usize`.
+        // TODO(#305): `iovs_len` and the count are WASI's `size`, so `usize`.
         U32,
         Shape::Raw(&U32),
     ],

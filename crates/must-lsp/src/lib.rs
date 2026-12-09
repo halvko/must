@@ -693,7 +693,7 @@ impl GlobalState {
 
     /// Marks `file` standalone while no `must.toml` sits at or above it, else
     /// `Unknown`; returns whether that changed.
-    // TODO: halvko/must#149: a file under a `must.toml` should be loaded
+    // TODO(#149): a file under a `must.toml` should be loaded
     // with its library; it stays loaded by itself (`Membership::Unknown`).
     fn refresh_membership(&mut self, uri: &lsp_types::Uri, file: SourceFile) -> bool {
         let standalone =

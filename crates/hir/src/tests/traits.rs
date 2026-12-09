@@ -526,7 +526,7 @@ trait D = requires { m: fn::<X: W>(Self, X) -> usize; } with {
     impl usize { m = fn::<X: forget>(x: usize, v: X) -> usize { 1 }; }
 };
 "#,
-        // TODO: halvko/must#163: bounds may come in any order; the message stops naming one.
+        // TODO(#163): bounds may come in any order; the message stops naming one.
         expect![[r#"
             188..189: member `m`'s generic binder does not match `D`'s requirement (arity, kinds and bounds must agree, the bounds in the requirement's order) (`m` is required by `D` here at 129..130)
         "#]],
@@ -545,7 +545,7 @@ trait D = requires { m: fn::<X: A + B>(Self, X) -> usize; } with {
     impl usize { m = fn::<X: B + A>(x: usize, v: X) -> usize { 1 }; }
 };
 "#,
-        // TODO: halvko/must#163: bounds may come in any order, and this impl is accepted.
+        // TODO(#163): bounds may come in any order, and this impl is accepted.
         expect![[r#"
             177..178: member `m`'s generic binder does not match `D`'s requirement (arity, kinds and bounds must agree, the bounds in the requirement's order) (`m` is required by `D` here at 114..115)
         "#]],

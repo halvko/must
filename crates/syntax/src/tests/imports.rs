@@ -754,7 +754,7 @@ fn a_field_type_with_angle_groups_still_finds_its_value() {
 
 #[test]
 fn an_unclosed_turbofish_in_a_field_type_ends_at_the_literal() {
-    // TODO: halvko/must#242: the open generic list swallows `n: 1`, so its
+    // TODO(#242): the open generic list swallows `n: 1`, so its
     // retired `:` goes unreported.
     check_errors(
         "static f = fn (q: usize) { struct { p: Vec::<usize = q, n: 1 }; };",

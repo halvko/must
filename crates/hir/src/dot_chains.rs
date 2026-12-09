@@ -48,8 +48,8 @@ impl DotChain {
 /// the receiver's layers (`*.x`), and the derefs and borrows that reach
 /// `expected` (`*.*`, `x.&`, `*.x.&mut`). Only a chain that reaches it is
 /// judged: a field read that doesn't is a place to continue from.
-// TODO: halvko/must#279: fields of fields (`*.a.x.&`).
-// TODO: halvko/must#280: the receiver borrow belongs to P17's `.&` heads.
+// TODO(#279): fields of fields (`*.a.x.&`).
+// TODO(#280): the receiver borrow belongs to P17's `.&` heads.
 pub fn dot_chains<'db>(
     db: &'db dyn Db,
     item: ItemId<'db>,

@@ -551,7 +551,7 @@ impl LowerCtx<'_> {
         // dispatches to it, and the match's value is refused. Any other
         // pattern is a `let`'s or a parameter's: its destructure must not
         // run.
-        // TODO: halvko/must#255: trap only the values that reach the arm.
+        // TODO(#255): trap only the values that reach the arm.
         let mut arm_of_pat = None; // built on the first error that needs it
         if !pat_errors.is_empty() {
             let arm_of_pat = arm_of_pat.get_or_insert_with(|| arm_owners(self.body));
@@ -2148,7 +2148,7 @@ impl LowerCtx<'_> {
 
     /// Whether `pat` looks inside the value it meets: everything but `_`
     /// and a binder.
-    // TODO: halvko/must#255: build the tree over hir's deconstructed rows.
+    // TODO(#255): build the tree over hir's deconstructed rows.
     fn tests(&self, pat: Option<PatId>) -> bool {
         pat.is_some_and(|pat| {
             !matches!(
@@ -3379,7 +3379,7 @@ impl LowerCtx<'_> {
             match &self.body.exprs[link] {
                 ExprData::Field { receiver, name, .. } => {
                     let index = self.field_index(*receiver, name)?;
-                    // TODO: halvko/must#313: a struct unwrapped to its
+                    // TODO(#313): a struct unwrapped to its
                     // record through a borrow loses its fields' flags.
                     let shared_mut = match self.ty(*receiver) {
                         Ty::Named(named) => hir::is_shared_mut_field(self.db, &named, index),

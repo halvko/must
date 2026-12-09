@@ -207,7 +207,7 @@ static main = fn() -> usize {
 }
 
 /// A borrowed name is never materialized, whatever it resolves to.
-/// TODO: a builtin is a function value and should borrow (halvko/must#31).
+/// TODO(#31): a builtin is a function value and should borrow.
 #[test]
 fn a_name_is_never_materialized_whatever_it_resolves_to() {
     let text = r#"

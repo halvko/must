@@ -10,7 +10,7 @@
 //! const before hir. So a provider const's value must be written as a
 //! record literal (or as the plain name of another such const), each field
 //! a string literal (G22).
-// TODO: halvko/must#321: evaluate a provider const instead of reading its spelling.
+// TODO(#321): evaluate a provider const instead of reading its spelling.
 
 use base_db::SourceFile;
 use syntax::TextRange;
