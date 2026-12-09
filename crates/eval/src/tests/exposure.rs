@@ -122,7 +122,7 @@ fn with_addr_keeps_a_pointer_inside_the_receivers_allocation() {
         r#"
 static main = fn() -> usize {
     let mut a: [usize; 3] = [1, 2, 3];
-    let q = a[0].&raw;
+    let q = a.&raw.cast::<usize>();
     let p = unsafe { q.with_addr(add(q, 2)) };
     unsafe { p.* }
 };
@@ -545,9 +545,9 @@ fn with_addr_carries_the_receivers_permission() {
         r#"
 static main = fn() -> usize {
     let mut a: [usize; 2] = [1, 2];
-    let p = unsafe { add(a[0].&raw, 1) };
+    let p = unsafe { add(a.&raw.cast::<usize>(), 1) };
     let r = a.&;
-    let q = r.*[0].&raw;
+    let q = r.*.&raw.cast::<usize>();
     let s = unsafe { q.with_addr(p) };
     unsafe { s.* = 3; }
     r.*[1]

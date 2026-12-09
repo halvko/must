@@ -143,7 +143,7 @@ fn a_bless_is_foreign_to_a_live_borrow_of_a_byte_it_reads() {
 static f = fn () -> u8 {
     let mut a: [u8; 2] = [104, 105];
     let m = a[0].&mut;
-    unsafe { str_from_utf8_unchecked(a[0].&raw, 2); };
+    unsafe { str_from_utf8_unchecked(a.&raw.cast::<u8>(), 2); };
     m.* = 5;
     a[0]
 };
@@ -299,7 +299,7 @@ fn str_bytes_is_foreign_to_a_live_borrow_of_a_byte_it_writes() {
 static f = fn () -> u8 {
     let mut a: [u8; 4] = [1, 2, 3, 4];
     let m = a[0].&mut;
-    unsafe { str_bytes("hi", a[0].&raw); };
+    unsafe { str_bytes("hi", a.&raw.cast::<u8>()); };
     m.*
 };
 "#,

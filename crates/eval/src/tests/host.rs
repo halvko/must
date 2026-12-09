@@ -196,7 +196,7 @@ fn the_host_read_invalidates_a_safe_borrow_of_the_bytes_it_writes() {
 unsafe extern(struct { lib = "must" }) static read: unsafe fn(u8.&raw, usize) -> isize;
 static f = fn() -> u8 {
     let mut a: [u8; 4] = [1, 2, 3, 4];
-    let p = a[0].&raw;
+    let p = a.&raw.cast::<u8>();
     let m = a[3].&mut;
     unsafe { read(p, 4); };
     m.*
@@ -220,7 +220,7 @@ fn the_host_read_is_fine_with_no_live_borrow_of_the_buffer() {
 unsafe extern(struct { lib = "must" }) static read: unsafe fn(u8.&raw, usize) -> isize;
 static f = fn() -> u8 {
     let mut a: [u8; 4] = [1, 2, 3, 4];
-    let p = a[0].&raw;
+    let p = a.&raw.cast::<u8>();
     unsafe { read(p, 4); };
     unsafe { p.* }
 };
@@ -247,7 +247,7 @@ unsafe extern(struct { lib = "must" }) static read: unsafe fn(u8.&raw, usize) ->
 static f = fn () -> u8 {
     let mut a: [u8; 4] = [1, 2, 3, 4];
     let m = a[0].&mut;
-    unsafe { read(a[0].&raw, 2); };
+    unsafe { read(a.&raw.cast::<u8>(), 2); };
     m.*
 };
 "#,

@@ -1298,7 +1298,7 @@ type S = struct { xs: [usize; 2], n: usize };
 static f = fn () -> usize {
     let mut s = S(struct { xs = [1, 2], n = 3 });
     let m = s.xs.&mut;
-    unsafe { add(m.*[0].&raw, 1).* = 5; }
+    unsafe { add(m.*.&raw.cast::<usize>(), 1).* = 5; }
     s.xs[1] + s.n
 };
 "#,
@@ -1310,21 +1310,116 @@ static f = fn () -> usize {
 }
 
 #[test]
-fn a_pointer_off_a_locals_name_reaches_the_whole_local() {
-    // No borrow is involved: `a[1].&raw` has the local's own provenance.
+fn a_pointer_off_a_name_reaches_only_the_place_it_names() {
+    // No borrow is involved, and none ever covers `a`.
+    check_run(
+        r#"
+static f = fn () -> usize {
+    let mut a: [usize; 2] = [1, 2];
+    unsafe { offset(a[1].&raw, -1).* = 4; }
+    a[0]
+};
+"#,
+        "f()",
+        expect![[r#"
+            error[UndefinedBehavior]: write outside the place this pointer reaches: a pointer reaches only the place it was taken of, and `cast`, `add`, `offset` and `with_addr` keep the reach of the pointer they start from
+        "#]],
+    );
+}
+
+#[test]
+fn a_pointer_taken_through_a_pointer_reaches_only_its_place() {
+    // `a.&raw` reaches all of `a`, but `.&raw` of a place through it
+    // reaches only that place, as off a name.
+    check_run(
+        r#"
+static f = fn () -> usize {
+    let mut a: [usize; 2] = [1, 2];
+    unsafe { offset(a.&raw.*[1].&raw, -1).* = 4; }
+    a[0] + a[1]
+};
+"#,
+        "f()",
+        expect![[r#"
+            error[UndefinedBehavior]: write outside the place this pointer reaches: a pointer reaches only the place it was taken of, and `cast`, `add`, `offset` and `with_addr` keep the reach of the pointer they start from
+        "#]],
+    );
+}
+
+#[test]
+fn a_cast_pointer_keeps_its_reach() {
+    // Cast to its element type, `a.&raw` points at element 0 and still
+    // reaches all of `a`.
     check_run(
         r#"
 static f = fn () -> usize {
     let mut a: [usize; 2] = [1, 2];
     let m = a.&mut;
     m.*[1] = 3;
-    unsafe { offset(a[1].&raw, -1).* = 4; }
+    unsafe { offset(add(a.&raw.cast::<usize>(), 1), -1).* = 4; }
     a[0] + a[1]
 };
 "#,
         "f()",
         expect![[r#"
             => 7
+        "#]],
+    );
+}
+
+#[test]
+fn a_field_pointer_off_a_name_does_not_reach_the_sibling() {
+    check_run(
+        r#"
+type P = struct { x: usize, y: usize };
+static f = fn () -> usize {
+    let mut a = P(struct { x = 1, y = 2 });
+    let y = unsafe { a.x.&raw.with_addr(a.y.&raw) };
+    unsafe { y.* = 5; }
+    a.y
+};
+"#,
+        "f()",
+        expect![[r#"
+            error[UndefinedBehavior]: write outside the place this pointer reaches: a pointer reaches only the place it was taken of, and `cast`, `add`, `offset` and `with_addr` keep the reach of the pointer they start from
+        "#]],
+    );
+}
+
+#[test]
+fn a_pointer_off_a_static_element_reaches_only_that_element() {
+    check_run(
+        r#"
+static S: [usize; 2] = [1, 2];
+static f = fn () -> usize {
+    unsafe { add(S[0].&raw, 1).* }
+};
+"#,
+        "f()",
+        expect![[r#"
+            error[UndefinedBehavior]: read outside the place this pointer reaches: a pointer reaches only the place it was taken of, and `cast`, `add`, `offset` and `with_addr` keep the reach of the pointer they start from
+        "#]],
+    );
+}
+
+#[test]
+fn loading_a_pointer_through_a_pointer_is_judged_like_any_read() {
+    // `q` reaches only `a[0]`; the store reads the pointer in `a[1]`
+    // through it on the way.
+    check_run(
+        r#"
+static f = fn () -> usize {
+    let mut x: usize = 1;
+    let mut y: usize = 2;
+    let a: [usize.&raw; 2] = [x.&raw, y.&raw];
+    let q = unsafe { add(a[0].&raw, 1) };
+    unsafe { q.*.* = 5; }
+    y
+};
+"#,
+        "f()",
+        expect![[r#"
+            error[UndefinedBehavior]: read outside the place this pointer reaches: a pointer reaches only the place it was taken of, and `cast`, `add`, `offset` and `with_addr` keep the reach of the pointer they start from
         "#]],
     );
 }

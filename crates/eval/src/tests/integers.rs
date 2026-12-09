@@ -159,7 +159,7 @@ fn offset_moves_both_directions() {
         r#"
 static main = fn () -> usize {
     let mut a: [usize; 3] = [10, 20, 30];
-    let p = a[1].&raw;
+    let p = unsafe { add(a.&raw.cast::<usize>(), 1) };
     unsafe {
         let forward = offset(p, 1);
         let back = offset(p, -1);
@@ -197,7 +197,7 @@ fn offset_past_the_end_mints_silently_and_derefs_as_ub_like_add() {
         r#"
 static main = fn () -> usize {
     let mut a: [usize; 2] = [1, 2];
-    let p = a[0].&raw;
+    let p = a.&raw.cast::<usize>();
     unsafe { offset(p, 5).* }
 };
 "#,
