@@ -303,28 +303,29 @@ fn push(entries: &mut Vec<TrapInfo>, entry: TrapInfo) -> u32 {
     (entries.len() - 1) as u32
 }
 
-/// Declare one wasm import per `extern` ITEM the program actually calls, and
-/// answer the name -> function-index map the emitter calls through.
+/// Declare one wasm import per `extern` LINK the program actually calls, and
+/// answer the link -> function-index map the emitter calls through.
 ///
 /// Reachability is monomorphization's answer, not a scan of the file: an
 /// `extern` item nothing calls costs the module nothing, which is the same
-/// dead-code rule every other item follows. The module name is `must` and
-/// the field name is the declaring `static`'s own name — the declaration is
-/// the whole contract, and there is no override surface to disagree with it.
+/// dead-code rule every other item follows. The import is the declaration's
+/// own `(provider, foreign name)` pair (E6): every declaration of one pair is
+/// one import, and two that disagree on its wasm type are refused, because
+/// one of them is wrong about the other side.
 ///
 /// CALL THIS AFTER every builtin import and before the first defined
-/// function: the module's existing imports are the names it reserves, and
+/// function: the module's existing imports are the pairs it reserves, and
 /// imports own the low function-index space.
 fn collect_extern_imports(
     mono: &mut mono::Mono<'_>,
     module: &mut Module,
-) -> Result<FxHashMap<String, u32>, CompileError> {
+) -> Result<FxHashMap<hir::ExternLink, u32>, CompileError> {
     let order = mono.order.clone();
-    let mut indices: FxHashMap<String, u32> = FxHashMap::default();
+    let mut indices: FxHashMap<hir::ExternLink, u32> = FxHashMap::default();
     // Deterministic: instance registration order, then block order within
     // an instance — the same discipline `Mono::register` uses, so a module
     // is byte-identical across runs.
-    let mut seen: Vec<(String, Vec<ValType>, Vec<ValType>)> = Vec::new();
+    let mut seen: Vec<(hir::ExternLink, Vec<ValType>, Vec<ValType>)> = Vec::new();
     for key in &order {
         let analysis = mono.analyze(key);
         let mut sites: Vec<(usize, &mono::CallTarget)> = analysis
@@ -336,46 +337,51 @@ fn collect_extern_imports(
         for (_, target) in sites {
             if let mono::CallTarget::Extern {
                 name,
+                link,
                 params,
                 results,
                 site,
             } = target
             {
-                // A name the compiler already imports under is RESERVED.
-                // Two imports of one `(module, field)` is a module with two
-                // answers to the same question, and an engine resolves both
-                // — so this is a silent-wrong-answer class, not a missing
-                // feature. The reserved set is whatever the module imports
-                // ALREADY, so a future sibling of `print` reserves itself by
-                // being declared above this function's one call site — which
-                // it must be anyway, since imports own the low index space.
-                if module.imports_func(IMPORT_MODULE, name) {
+                // A pair the compiler already imports for a builtin is
+                // RESERVED. Two imports of one `(module, field)` is a module
+                // with two answers to the same question, and an engine
+                // resolves both — so this is a silent-wrong-answer class,
+                // not a missing feature. The reserved set is whatever the
+                // module imports ALREADY, so a future sibling of `print`
+                // reserves itself by being declared above this function's
+                // one call site — which it must be anyway, since imports own
+                // the low index space.
+                if module.imports_func(&link.lib, &link.name) {
                     return Err(CompileError::Rejected {
                         message: format!(
-                            "an `extern` item may not be named `{name}`: this backend already \
-                             imports `{IMPORT_MODULE}.{name}` for the builtin of that name, \
-                             and a module cannot import one name twice"
+                            "the `extern` item `{name}` may not be `{link}`: this backend \
+                             already imports `{link}` for the builtin of that name"
                         ),
                         origin: Some(site.blame(mono.db)),
                     });
                 }
-                if !seen.iter().any(|(known, _, _)| known == name) {
-                    seen.push((name.clone(), params.clone(), results.clone()));
+                // One import per pair. The front end has already refused two
+                // declarations of one pair with different types (E6, over
+                // the whole program), so the first one speaks for all.
+                if !seen.iter().any(|(known, _, _)| known == &**link) {
+                    seen.push(((**link).clone(), params.clone(), results.clone()));
                 }
             }
         }
     }
-    for (name, params, results) in seen {
+    for (link, params, results) in seen {
         let ty = module.func_type(params, results);
-        let index = module.import_func(IMPORT_MODULE, &name, ty);
-        indices.insert(name, index);
+        let index = module.import_func(&link.lib, &link.name, ty);
+        indices.insert(link, index);
     }
     Ok(indices)
 }
 
 /// The name of the exported entry point. P01: the platform owns `main`.
 pub const ENTRY_EXPORT: &str = "main";
-/// The module effects are imported from.
+/// The module the builtins' effects are imported from. An `extern` item
+/// names its own (E4: there is no default).
 pub const IMPORT_MODULE: &str = "must";
 
 /// The native stack [`compile`] must be run on.

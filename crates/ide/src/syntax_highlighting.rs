@@ -276,6 +276,13 @@ fn classify_ident(
             {
                 return Some(classify_type_position(db, file, &parent));
             }
+            // An `extern` item's provider const (`extern(libc)`): an item
+            // head, not a body, so the file scope resolves it.
+            if owner.parent().is_some_and(|n| n.kind() == EXTERN_PROVIDER) {
+                let name = ident_text(&parent)?;
+                hir::links::provider_item(db, file, &name)?;
+                return Some((HlTag::Variable, HlMods(HlMods::STATIC)));
+            }
             classify_resolved_path(db, file, root, &parent, &owner).or_else(|| {
                 // A const argument written in a signature (`[usize; N]`)
                 // is no body expression, so nothing resolves it; the

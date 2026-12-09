@@ -87,6 +87,11 @@ ast_node!(
     /// `unsafe extern static`: an item's markers and its keyword.
     ItemHead: ITEM_HEAD
 );
+ast_node!(
+    /// `("wasi_snapshot_preview1", "fd_read")` after an `extern` marker: the
+    /// item's provider and, optionally, its foreign name.
+    ExternProvider: EXTERN_PROVIDER
+);
 ast_node!(UseItem: USE_ITEM);
 ast_node!(UseName: USE_NAME);
 ast_node!(Name: NAME);
@@ -559,6 +564,10 @@ impl ItemHead {
     pub fn extern_token(&self) -> Option<SyntaxToken> {
         token(&self.syntax, EXTERN_KW)
     }
+    /// The first `extern` marker's provider list, `("provider", "name")`.
+    pub fn extern_provider(&self) -> Option<ExternProvider> {
+        child(&self.syntax)
+    }
     /// The first `unsafe` marker: the vouch for an `extern` item's declared
     /// signature, unrelated to the safety of the underlying implementation.
     pub fn unsafe_token(&self) -> Option<SyntaxToken> {
@@ -575,6 +584,45 @@ impl ItemHead {
             .children_with_tokens()
             .filter_map(|it| it.into_token())
             .filter(|it| !it.kind().is_trivia())
+    }
+}
+
+impl ExternProvider {
+    /// The written arguments, in source order: the provider, then the
+    /// foreign name. More than two is an error validation reports.
+    pub fn args(&self) -> impl Iterator<Item = Expr> + use<> {
+        children(&self.syntax)
+    }
+    /// The `(`; missing in `extern "p"`, which validation refuses.
+    pub fn l_paren_token(&self) -> Option<SyntaxToken> {
+        token(&self.syntax, L_PAREN)
+    }
+    /// The string of Rust's spelling, `extern "p"`, written without
+    /// parentheses (validation refuses it).
+    pub fn bare_string(&self) -> Option<SyntaxToken> {
+        token(&self.syntax, STRING)
+    }
+    /// The provider: a record (`struct { lib = "c" }`) or a name for one.
+    pub fn provider(&self) -> Option<Expr> {
+        self.args().next()
+    }
+    /// The provider's name, when it is written as one plain name
+    /// (`extern(libc)`).
+    pub fn provider_name(&self) -> Option<NameRef> {
+        match self.provider()? {
+            Expr::PathExpr(path) => path.plain_name(),
+            _ => None,
+        }
+    }
+    /// The foreign name's string literal, when one is written as one.
+    pub fn foreign_name(&self) -> Option<SyntaxToken> {
+        match self.args().nth(1)? {
+            Expr::Literal(literal) => match literal.kind()? {
+                LiteralKind::Str(token) => Some(token),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 }
 
@@ -612,6 +660,10 @@ impl StaticItem {
     }
     pub fn is_extern(&self) -> bool {
         self.extern_token().is_some()
+    }
+    /// The item's provider list (see [`ItemHead::extern_provider`]).
+    pub fn extern_provider(&self) -> Option<ExternProvider> {
+        self.head()?.extern_provider()
     }
     /// The item's `unsafe` vouch (see [`ItemHead::unsafe_token`]).
     pub fn unsafe_token(&self) -> Option<SyntaxToken> {
@@ -1251,6 +1303,14 @@ impl LiteralPat {
 }
 
 impl PathExpr {
+    /// The one name this path is, when it is a plain name: no `::`
+    /// segment and no turbofish (`libc`, not `Lib::c` or `libc::<u8>`).
+    pub fn plain_name(&self) -> Option<NameRef> {
+        if self.variant_name_ref().is_some() || self.generic_arg_list().is_some() {
+            return None;
+        }
+        self.name_ref()
+    }
     /// The first (or only) segment.
     pub fn name_ref(&self) -> Option<NameRef> {
         child(&self.syntax)

@@ -11,6 +11,10 @@
 use crate::body::BindingKind;
 use crate::capability::Affine;
 
+/// Every backstop that meets an `extern` item without a provider says the
+/// syntax error's own sentence.
+pub use syntax::EXTERN_NEEDS_PROVIDER;
+
 pub fn unresolved_name(name: &str) -> String {
     format!("unresolved name `{name}`")
 }
@@ -81,6 +85,55 @@ pub fn extern_call_in_const(name: &str) -> String {
          there is no host at compile time"
     )
 }
+
+/// Two `extern` items declaring one foreign function (E6) with different
+/// types: one of them is wrong about the other side, and nothing on this
+/// side can tell which.
+pub fn extern_link_clash(link: &str, other: &str) -> String {
+    format!(
+        "`{link}` is also declared with the type `{other}`: every declaration of \
+         one foreign function must have the same type"
+    )
+}
+
+/// A provider record naming an `abi`: reserved until a second calling
+/// convention exists.
+pub const PROVIDER_ABI_UNSUPPORTED: &str = "`abi` is not supported yet: only the target's calling convention exists, so leave `abi` out of the provider";
+
+/// An `extern` item's provider names a non-`const` item.
+pub fn provider_not_a_const(name: &str) -> String {
+    format!(
+        "`{name}` is not a const: an `extern` item's provider must be known at compile time, \
+         so it is a record or a const holding one"
+    )
+}
+
+/// A provider const whose value is not written as a record literal.
+pub fn provider_not_a_record(name: &str) -> String {
+    format!(
+        "`{name}` must be written as a record literal, `struct {{ lib = \"c\" }}`, \
+         to be an `extern` item's provider"
+    )
+}
+
+/// A provider record field other than `lib` (`abi` has its own message).
+pub fn unknown_provider_field(field: &str) -> String {
+    format!("a provider has no field `{field}`: it names a `lib`")
+}
+
+/// A provider record field whose value is not a string literal.
+pub fn provider_field_not_a_string(field: &str) -> String {
+    format!("a provider's `{field}` is a string literal")
+}
+
+/// A provider record field written as `""`.
+pub fn provider_field_empty(field: &str) -> String {
+    format!("a provider's `{field}` cannot be empty")
+}
+
+/// A provider record without `lib`.
+pub const PROVIDER_NEEDS_LIB: &str =
+    "a provider names the library it comes from: `struct { lib = \"c\" }`";
 
 /// The eager const fence (C04): `alloc_array` / `dealloc_array` refuse in
 /// const contexts until interning (C06) delivers — refusing eagerly keeps

@@ -242,6 +242,18 @@ fn completions_after_the_vouch_marker_offer_extern() {
 }
 
 #[test]
+fn completing_extern_writes_the_provider_list_but_never_the_vouch() {
+    // Every `extern` item names its provider, so the marker comes with the
+    // parentheses to write it in. The `unsafe` vouch stays the user's.
+    let extern_snippet = crate::InsertText::Snippet {
+        snippet: "extern(struct { lib = \"$1\" }) static $0".to_owned(),
+        plain: "extern".to_owned(),
+    };
+    assert_eq!(completion_insert("unsafe $0", "extern"), extern_snippet);
+    assert_eq!(completion_insert("$0", "extern"), extern_snippet);
+}
+
+#[test]
 fn completions_typed_prefix_still_classifies_and_edit_covers_the_prefix() {
     let (analysis, _file, pos) = fixture(
         r#"

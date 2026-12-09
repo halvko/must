@@ -203,7 +203,9 @@ fn generic_frame_shows_const_params_as_named_locals() {
     while machine.frames().len() < 2 {
         match machine.step().expect("no crash before the call") {
             crate::StepEvent::Progress => {}
-            crate::StepEvent::Done(_) => panic!("finished without entering `rep`"),
+            crate::StepEvent::Done(_) | crate::StepEvent::Exited(_) => {
+                panic!("finished without entering `rep`")
+            }
         }
     }
     let locals = machine.frame_named_locals(1);

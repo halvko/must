@@ -283,7 +283,7 @@ fn apply_fix_among(text: &str, label: &str) -> String {
 /// A safe function, an `extern` item (`unsafe fn`), and a higher-order
 /// function that takes either — the shapes every test below draws from.
 const UNSAFE_FN_PRELUDE: &str = r#"
-unsafe extern static read: unsafe fn(u8.&raw, usize) -> isize;
+unsafe extern(struct { lib = "must" }) static read: unsafe fn(u8.&raw, usize) -> isize;
 static safe_read = fn(buf: u8.&raw, len: usize) -> isize { 0 };
 "#;
 

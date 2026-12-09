@@ -87,8 +87,8 @@ fn item(p: &mut Parser<'_>) {
         p.error(if head.is_extern {
             "expected `static` after `extern`: an `extern` item declares one name with one type"
         } else {
-            "expected `extern static` after `unsafe`: the marker vouches for an \
-             `extern` item's declared signature, and only an `extern` item declares one"
+            "expected `extern` after `unsafe`: the marker vouches for an `extern` \
+             item's declared signature, and only an `extern` item declares one"
         });
         let e = p.start();
         while !p.at(EOF) && !p.at(SEMICOLON) && !at_item_recovery(p) {
@@ -441,7 +441,20 @@ fn item_head(p: &mut Parser<'_>) -> ParsedHead {
     loop {
         match p.current() {
             UNSAFE_KW => {}
-            EXTERN_KW => head.is_extern = true,
+            EXTERN_KW => {
+                head.is_extern = true;
+                p.bump_any();
+                if p.at(L_PAREN) {
+                    extern_provider(p);
+                } else if p.at(STRING) {
+                    // `extern "p"`, Rust's spelling: kept as the provider so
+                    // validation can offer the parentheses.
+                    let m = p.start();
+                    p.bump_any();
+                    m.complete(p, EXTERN_PROVIDER);
+                }
+                continue;
+            }
             STATIC_KW | CONST_KW | TYPE_KW | TRAIT_KW => {
                 head.kind.get_or_insert(p.current());
             }
@@ -452,6 +465,41 @@ fn item_head(p: &mut Parser<'_>) -> ParsedHead {
     m.complete(p, ITEM_HEAD);
     head
 }
+
+/// `(wasi, "fd_read")`: who provides an `extern` item (a const record such
+/// as `struct { lib = "c" }`, or a name for one), and optionally the name it
+/// goes by there (E1–E3). Superset-parsed as a comma-separated list of
+/// expressions; validation judges how many and of what shape, hir what a
+/// name means.
+fn extern_provider(p: &mut Parser<'_>) {
+    let m = p.start();
+    p.bump(L_PAREN);
+    let mut first = true;
+    loop {
+        if p.at(R_PAREN) && !first {
+            // A trailing comma.
+            break;
+        } else if p.at(R_PAREN) || p.at(COMMA) {
+            p.error(EXPECTED_PROVIDER);
+        } else if p.at(EOF) || at_item_recovery(p) || p.at(STATIC_KW) || p.at(SEMICOLON) {
+            p.error(EXPECTED_PROVIDER);
+            break;
+        } else if at_expr_start(p) {
+            expr(p);
+        } else {
+            p.err_and_bump(EXPECTED_PROVIDER);
+        }
+        first = false;
+        if !p.eat(COMMA) {
+            break;
+        }
+    }
+    p.expect_after_prev(R_PAREN);
+    m.complete(p, EXTERN_PROVIDER);
+}
+
+const EXPECTED_PROVIDER: &str = "expected the provider (`struct { lib = \"c\" }`, or a const \
+     naming one), then optionally the item's foreign name as a string literal";
 
 /// Whether the current token can only mean an enclosing item continues.
 /// The one item-keyword recovery set, asked wherever a nested construct

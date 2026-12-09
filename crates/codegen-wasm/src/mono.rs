@@ -161,7 +161,10 @@ pub enum CallTarget {
     /// `compile` can declare every import before the first defined function
     /// without re-deriving anything.
     Extern {
+        /// The declaring item's name, for messages.
         name: String,
+        /// What the module imports: `(lib, foreign name)`.
+        link: std::sync::Arc<hir::ExternLink>,
         params: Vec<ValType>,
         results: Vec<ValType>,
         /// Blamed when a refusal is raised while the import section is
@@ -687,7 +690,7 @@ impl<'db> Mono<'db> {
             // the refusal names the ITEM rather than the type: a reader
             // needs to know which boundary is unavailable, not which layout
             // rule said so.
-            StaticVal::ExternFn(mir::ExternFn { decl, sig }) => {
+            StaticVal::ExternFn(mir::ExternFn { decl, link, sig }) => {
                 let name = decl.display_name().to_owned();
                 let site = ExternSite {
                     decl,
@@ -699,6 +702,8 @@ impl<'db> Mono<'db> {
                 // backend writes 8-byte slots.
                 // TODO: halvko/must#304: a foreign callee reads struct fields in
                 // definition order where this backend sorts them by name.
+                // TODO: halvko/must#312: every scalar slot below is `i64`, so a
+                // 32-bit foreign value (WASI's `u32`) is imported at the wrong width.
                 if let Some(ty) = sig
                     .params
                     .iter()
@@ -727,6 +732,7 @@ impl<'db> Mono<'db> {
                 };
                 return CallTarget::Extern {
                     name,
+                    link,
                     params,
                     results,
                     site,

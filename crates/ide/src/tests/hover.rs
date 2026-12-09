@@ -66,7 +66,7 @@ fn hover_shows_the_unsafe_marker_on_a_fn_type() {
     // about a value here, so hover shows it exactly where it is written.
     check_hover(
         r#"
-unsafe extern static read: unsafe fn(u8.&raw, usize) -> isize;
+unsafe extern(struct { lib = "must" }) static read: unsafe fn(u8.&raw, usize) -> isize;
 static main = fn { let g$0 = read; };
 "#,
         r#"```must
@@ -80,7 +80,7 @@ fn hover_on_an_extern_declaration_shows_its_type() {
     // The declaration has no value expression at all, so hover must answer
     // from the DECLARATION — which is the whole contract anyway.
     check_hover(
-        "unsafe extern static read$0: unsafe fn(u8.&raw, usize) -> isize;",
+        "unsafe extern(struct { lib = \"must\" }) static read$0: unsafe fn(u8.&raw, usize) -> isize;",
         r#"```must
 read: unsafe fn(u8.&raw, usize) -> isize
 ```"#,

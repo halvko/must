@@ -102,6 +102,8 @@ pub(crate) enum Outcome {
     },
     Done(Value),
     Crashed(EvalError),
+    /// The program called `proc_exit` with this status.
+    Exited(u32),
 }
 
 pub(crate) struct StackFrame {
@@ -376,6 +378,7 @@ impl<W: Write + Clone> Debuggee<W> {
             match self.machine.step() {
                 Ok(StepEvent::Progress) => {}
                 Ok(StepEvent::Done(value)) => return Outcome::Done(value),
+                Ok(StepEvent::Exited(status)) => return Outcome::Exited(status),
                 Err(err) => return Outcome::Crashed(err),
             }
         }

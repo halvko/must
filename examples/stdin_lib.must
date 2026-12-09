@@ -6,7 +6,7 @@
 //
 // What is a language feature here, and what is not:
 //
-//   * a language feature: `extern static` (the `extern` declaration), `read`
+//   * a language feature: `extern` (the declaration), `read`
 //     (the host's byte move), `str_from_utf8` (the validity claim), the heap
 //     builtins, the borrow rules, and the `forget` capability (`Reader` is
 //     declared `only move`, so a path that never calls `drop` is refused);
@@ -28,13 +28,15 @@
 //
 // The count is `isize` because that is what POSIX calls it (`ssize_t`, a
 // signed size) and because it is the type `offset` takes: the end of the
-// filled region is `offset(p, n)`, with nothing to convert. A compiled
-// module imports this as `must.read` — the declaration's own name.
+// filled region is `offset(p, n)`, with nothing to convert. `host` is the
+// provider, a record naming the library: a compiled module imports this as
+// `must.read`.
 //
 // A declaration, not a value: no `=`. The leading `unsafe` vouches that the
 // host's `read` has this signature; the `unsafe fn` type makes each call need
 // an `unsafe` block, since `read` writes through the pointer.
-unsafe extern static read: unsafe fn(u8.&raw, usize) -> isize;
+const host = struct { lib = "must" };
+unsafe extern(host) static read: unsafe fn(u8.&raw, usize) -> isize;
 
 // The FIRST wrapper above the boundary, and the only job it has: turn one
 // machine word into something the type system makes you handle. Everything

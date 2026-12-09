@@ -158,7 +158,7 @@ static entrypoint = (main(20));
     );
     match machine.step() {
         Ok(StepEvent::Done(value)) => assert_eq!(value, Value::Int(hir::IntValue::Usize(42))),
-        Ok(StepEvent::Progress) | Err(_) => panic!("expected Done(42)"),
+        Ok(StepEvent::Progress | StepEvent::Exited(_)) | Err(_) => panic!("expected Done(42)"),
     }
     assert!(machine.frames().is_empty());
 }

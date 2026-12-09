@@ -19,9 +19,10 @@ pub use lexer::{Token, char_literal_value, tokenize, unescape_char};
 pub use rowan::{TextRange, TextSize};
 pub use syntax_kind::{KEYWORDS, SyntaxKind};
 pub use validation::{
-    BoundHome, CAN_ONLY_ASSIGN_TO_A_VARIABLE, CAPABILITIES, Capability, ImplHome, MemberContext,
-    capability_named, impl_element_bare_head, impl_element_home, semantic_member_context,
-    type_param_bound_home,
+    BoundHome, CAN_ONLY_ASSIGN_TO_A_VARIABLE, CAPABILITIES, Capability, EXTERN_FOREIGN_NAME_EMPTY,
+    EXTERN_FOREIGN_NAME_FORM, EXTERN_NEEDS_PROVIDER, EXTERN_PROVIDER_FORM, ImplHome, MemberContext,
+    capability_named, duplicate, impl_element_bare_head, impl_element_home,
+    semantic_member_context, type_param_bound_home,
 };
 
 /// The brace rule's wording. The grammar's recovery error and validation's
@@ -55,6 +56,54 @@ pub struct Fix {
     /// Empty files the fix creates beside the fixed file, by name, before
     /// its edits; one that exists is left alone.
     pub new_files: Vec<String>,
+}
+
+impl Fix {
+    /// A fix that deletes `range`.
+    pub fn removal(label: String, range: TextRange) -> Fix {
+        Fix {
+            label,
+            edits: vec![TextEdit {
+                range,
+                insert: String::new(),
+            }],
+            new_files: Vec::new(),
+        }
+    }
+}
+
+/// What to delete to remove `element` from the comma-separated list it sits
+/// in, leaving the list well-formed: the element with the comma after it
+/// and the space after that, else with the comma before it.
+pub fn list_element_range(element: &SyntaxNode) -> TextRange {
+    let skip_space = |mut it: Option<SyntaxElement>, forward: bool| {
+        while let Some(el) = &it {
+            if el.kind() != SyntaxKind::WHITESPACE {
+                break;
+            }
+            it = if forward {
+                el.next_sibling_or_token()
+            } else {
+                el.prev_sibling_or_token()
+            };
+        }
+        it
+    };
+    let range = element.text_range();
+    let next = skip_space(element.next_sibling_or_token(), true);
+    let prev = skip_space(element.prev_sibling_or_token(), false);
+    if let Some(comma) = next.filter(|el| el.kind() == SyntaxKind::COMMA) {
+        let after = comma.next_sibling_or_token();
+        let end = match after.filter(|el| el.kind() == SyntaxKind::WHITESPACE) {
+            Some(space) => space.text_range().end(),
+            None => comma.text_range().end(),
+        };
+        TextRange::new(range.start(), end)
+    } else if let Some(comma) = prev.filter(|el| el.kind() == SyntaxKind::COMMA) {
+        TextRange::new(comma.text_range().start(), range.end())
+    } else {
+        range
+    }
 }
 
 /// Replace `range` with `insert`; an empty range is a pure insertion.

@@ -889,7 +889,10 @@ static f = fn () -> usize {{
         true,
         |_, machine, result| (result, machine.borrow_nodes_scanned()),
     );
-    assert_eq!(result, Ok(Value::Int(hir::IntValue::Usize(600))));
+    assert_eq!(
+        result,
+        Ok(crate::Finished::Done(Value::Int(hir::IntValue::Usize(600))))
+    );
     // Each iteration's mint and read scan only the live exclusive nodes.
     assert!(
         scanned <= 4 * ITERATIONS,

@@ -373,6 +373,7 @@ impl<W: Write> Session<W> {
                 }
                 self.end_run(Some(0))?;
             }
+            Outcome::Exited(status) => self.end_run(Some(i64::from(status)))?,
             // Stop-on-trap: the program is dead, but its frames stay
             // inspectable until the user resumes.
             Outcome::Crashed(err) => {

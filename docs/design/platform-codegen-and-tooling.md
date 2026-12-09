@@ -5,7 +5,7 @@
 - **P01** Three layers, and the platform owns `main`. Layer 0 is bare: no platform, no
   effects; purity is checkable by a symbol scan. Layer 1 is platform hooks: effects are
   platform imports, so a host that does not provide a hook has statically denied the
-  capability, and a program declares its own hooks with `extern static` (P05). Layer 2 is
+  capability, and a program declares its own hooks with `extern` items (P05). Layer 2 is
   batteries: day-to-day users write what they write today and never learn the word "platform";
   embedders replace layer 2, not the language. Const check's "no effects in const contexts" is
   the same judgment at a different boundary.
@@ -15,10 +15,15 @@
   errors cross a registered boundary and never unwind host frames; no raw pointers cross the
   boundary; no ambient authority. Items 1 and 3 rule out tracing GC and pervasive refcounting;
   item 4 is why traps map to a panic hook.
-- **P05** `extern` items: the declaration is the whole contract (G22). The item's name is the
-  wasm import's field name, the module is `must` (`print`'s sibling), and the annotation is
-  the one machine signature the host must provide. There is no symbol-override surface: config
-  here would be a second place for the truth to live. Calling an `unsafe fn`-typed `extern`
+- **P05** `extern` items: the declaration is the whole contract (G22). Its identity is the
+  pair it names, (provider's `lib`, foreign name): the wasm import's (module, field), a native
+  library and symbol, a key in the interpreter's host registry. Two declarations of one pair
+  are one foreign function and must have the same type, which the compiler checks across the
+  program (today one project); each
+  declaration says the truth in full, so no config names symbols. A platform serving several
+  targets declares each target's externs in its own platform module, never several providers
+  on one item, since their signatures differ (WASI `fd_read` is not libc `read`). The
+  annotation is the one machine signature the host must provide. Calling an `unsafe fn`-typed `extern`
   item requires `unsafe` wherever the call is, for the same reason a raw deref does — what it
   does is written in a language this compiler never sees; a `fn`-typed `extern` item costs
   nothing at the call, vouched for on the declaration instead. Taking one is free either way;
@@ -33,10 +38,15 @@
   type: a value-inspecting host would fill a boolean array with bytes and mint values the type
   system says cannot exist. Names the compiler already imports are reserved, and the reserved
   set is the module's own import list, so a new builtin import reserves itself. Claiming a
-  reserved name is rejected, not "unsupported": two imports of one (module, field) is a module
-  an engine resolves twice, a silent-wrong-answer class.
+  reserved pair is rejected, not "unsupported": two imports of one (module, field) is a module
+  an engine resolves twice, a silent-wrong-answer class. The interpreter provides `must.read`
+  and the WASI preview 1 subset platforms start with (`fd_read`, `fd_write`, `proc_exit`), each
+  with exactly one signature in Must types (WASI's own for WASI's; a safe one may also be
+  declared `unsafe fn`); an
+  unknown pair is refused at the call, naming the pair and what the interpreter provides, so a
+  program may declare what it never reaches.
 - **P06** The wasm backend. A compiled module's entire host dependency is one builtin import,
-  plus one per `extern` item the program itself declares (P05): no allocator, no GC, no unwinder, no
+  plus one per `extern` pair the program itself calls (P05): no allocator, no GC, no unwinder, no
   scheduler, no support library, no start function, no runtime initialization; statics are
   const-evaluated at compile time and baked in. The encoder is hand-rolled with no runtime
   dependencies. Monomorphization happens at codegen, licensed by X11, and a differential

@@ -35,12 +35,20 @@ const f = fn (n: usize) -> usize { n };
 Extern item
 ==================
 
-unsafe extern static read: unsafe fn(u8.&raw mut, usize) -> isize;
+unsafe extern(struct { lib = "must" }) static read: unsafe fn(u8.&raw mut, usize) -> isize;
+unsafe extern(struct { lib = "wasi:cli/stdin@0.2.0" }, "get-stdin") static get_stdin: fn() -> u32;
+unsafe extern(libc, "write") static write: fn() -> ();
 
 ---
 
 (source_file
   (static_item
+    (extern_provider
+      (record_expr
+        (record_expr_field
+          (identifier)
+          (string
+            (string_content)))))
     (identifier)
     (fn_type
       (param_list
@@ -53,7 +61,33 @@ unsafe extern static read: unsafe fn(u8.&raw mut, usize) -> isize;
             (identifier))))
       (ret_type
         (path_type
-          (identifier))))))
+          (identifier)))))
+  (static_item
+    (extern_provider
+      (record_expr
+        (record_expr_field
+          (identifier)
+          (string
+            (string_content))))
+      (string
+        (string_content)))
+    (identifier)
+    (fn_type
+      (param_list)
+      (ret_type
+        (path_type
+          (identifier)))))
+  (static_item
+    (extern_provider
+      (path_expr
+        (identifier))
+      (string
+        (string_content)))
+    (identifier)
+    (fn_type
+      (param_list)
+      (ret_type
+        (unit_type)))))
 
 ==================
 Trait with requires and impl

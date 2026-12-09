@@ -38,8 +38,9 @@ fn a_nullary_unsafe_fn_gets_no_run_lens() {
     let mut host = AnalysisHost::new();
     let file = host.create_file(
         "test.must".to_owned(),
-        "unsafe extern static tick: unsafe fn() -> ();\n\
-         static main = fn() -> () { };"
+        r#"
+unsafe extern(struct { lib = "must" }) static tick: unsafe fn() -> ();
+static main = fn() -> () { };"#
             .to_owned(),
     );
     let names: Vec<String> = host

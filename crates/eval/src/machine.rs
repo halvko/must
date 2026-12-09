@@ -6,13 +6,17 @@
 //! any item being forced is a const context regardless of the driving mode.
 
 use base_db::Db;
-use hir::{Builtin, ConstLegality, ExprId, IntKind, ItemLoc, Ty};
+use hir::{Builtin, ConstLegality, ExprId, ItemLoc};
 use la_arena::ArenaMap;
 use mir::{
     AggregateKind, BodyId, Const, LocalData, LocalId, MirBody, MirLowered, Operand, ProjElem,
     ReadOnly, Scope, StatementKind, TerminatorKind, ValueExpr,
 };
 use rustc_hash::FxHashMap;
+
+mod host;
+
+use host::Called;
 
 use crate::{
     AllocId, BorrowTag, EvalError, EvalErrorKind, EvalNote, FnValue, GenericArgValue, Instance,
@@ -51,6 +55,11 @@ pub trait Mode {
     /// report), not the program's; the program's errors ride the return
     /// value, where library code can see them.
     fn read(&mut self, out: &mut Vec<u8>, len: usize) -> Result<i64, EvalError>;
+
+    /// The host primitive behind WASI's `fd_write`: writes all of `bytes`
+    /// to the file descriptor `fd`, or answers `None` when this host has no
+    /// such descriptor. Bytes, not text: nothing here requires UTF-8.
+    fn write(&mut self, fd: u32, bytes: &[u8]) -> Result<Option<()>, EvalError>;
 }
 
 /// The driver behind [`crate::const_value`]: everything is a const context.
@@ -88,6 +97,16 @@ impl Mode for ConstMode {
         Err(EvalError {
             kind: EvalErrorKind::NotConst,
             message: hir::diag::extern_call_in_const("read"),
+            origin: None,
+            notes: Vec::new(),
+        })
+    }
+
+    /// Unreachable in practice, like `read` above.
+    fn write(&mut self, _fd: u32, _bytes: &[u8]) -> Result<Option<()>, EvalError> {
+        Err(EvalError {
+            kind: EvalErrorKind::NotConst,
+            message: hir::diag::extern_call_in_const("fd_write"),
             origin: None,
             notes: Vec::new(),
         })
@@ -190,6 +209,27 @@ impl<W: std::io::Write, R: std::io::BufRead> Mode for RunMode<W, R> {
             }
         }
     }
+
+    /// Descriptor 1 is `out`, where `print` writes too, so the two
+    /// interleave in program order. Descriptor 2 is the process's own
+    /// stderr: a run has no other error stream to offer.
+    fn write(&mut self, fd: u32, bytes: &[u8]) -> Result<Option<()>, EvalError> {
+        let result = match fd {
+            1 => self.out.write_all(bytes),
+            2 => {
+                // What the program printed so far comes first.
+                let _ = self.out.flush();
+                std::io::Write::write_all(&mut std::io::stderr(), bytes)
+            }
+            _ => return Ok(None),
+        };
+        result.map(Some).map_err(|err| EvalError {
+            kind: EvalErrorKind::Runtime,
+            message: format!("I/O error in the host `fd_write`: {err}"),
+            origin: None,
+            notes: Vec::new(),
+        })
+    }
 }
 
 /// Frames live on the heap, so this guards against runaway recursion, not
@@ -263,6 +303,18 @@ pub enum StepEvent {
     Progress,
     /// The bottom frame returned: the execution's result.
     Done(Value),
+    /// The program ended itself with this exit status
+    /// (`wasi_snapshot_preview1.proc_exit`). Its frames are dropped.
+    Exited(u32),
+}
+
+/// How an execution run to completion ended, when it did not fail.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Finished {
+    /// The bottom frame returned this value.
+    Done(Value),
+    /// The program called `proc_exit` with this status.
+    Exited(u32),
 }
 
 /// One abstract-memory allocation: a TYPED value with liveness and
@@ -505,7 +557,8 @@ impl<'db, M: Mode> Machine<'db, M> {
         let saved_frames = std::mem::take(&mut self.frames);
         let saved_fuel = std::mem::replace(&mut self.const_fuel, self.const_fuel_budget);
         let result = self
-            .eval_root(&loc)
+            .run_root(&loc)
+            .and_then(|finished| self.const_value_of(finished, &loc))
             .and_then(|value| self.check_const_escape(value, root_origin(self.db, &loc)));
         self.frames = saved_frames;
         self.const_fuel = saved_fuel;
@@ -587,6 +640,7 @@ impl<'db, M: Mode> Machine<'db, M> {
         let result = self
             .push_frame(loc.clone(), body, Vec::new(), const_env, None)
             .and_then(|()| self.run_to_done())
+            .and_then(|finished| self.const_value_of(finished, loc))
             .and_then(|value| self.check_const_escape(value, self.const_block_origin(loc, body)));
         self.frames = saved_frames;
         self.const_fuel = saved_fuel;
@@ -619,13 +673,49 @@ impl<'db, M: Mode> Machine<'db, M> {
         Some((loc.clone(), expr))
     }
 
-    /// Execute an item's root body to completion — for [`Self::force_item`],
-    /// and for the runner's entry item (at `const_depth` 0, where `print`
-    /// is legal).
+    /// Execute an item's root body to completion for its value (at
+    /// `const_depth` 0, where `print` is legal). A run that calls
+    /// `proc_exit` has none: use [`Self::run_root`] for a program's entry.
     pub fn eval_root(&mut self, loc: &ItemLoc) -> Result<Value, EvalError> {
+        let finished = self.run_root(loc)?;
+        self.expect_value(finished, loc)
+    }
+
+    /// Execute a program's entry item to completion: like
+    /// [`Self::eval_root`], but a run may also end by `proc_exit`.
+    pub fn run_root(&mut self, loc: &ItemLoc) -> Result<Finished, EvalError> {
         self.start(loc)?;
         // Run-to-completion callers don't inspect crash state.
         self.run_to_done()
+    }
+
+    /// The value of an execution that must produce one: the entry item
+    /// via [`Self::eval_root`], or the debug console's [`Self::call_value`].
+    /// Either can reach `proc_exit`, and then there is no value to give.
+    fn expect_value(&self, finished: Finished, loc: &ItemLoc) -> Result<Value, EvalError> {
+        match finished {
+            Finished::Done(value) => Ok(value),
+            Finished::Exited(status) => Err(EvalError {
+                kind: EvalErrorKind::Runtime,
+                message: format!(
+                    "the program exited with status {status} where a value was needed"
+                ),
+                origin: root_origin(self.db, loc),
+                notes: Vec::new(),
+            }),
+        }
+    }
+
+    /// The value of a compile-time evaluation. No host is reached at
+    /// compile time (`extern_call` refuses it), so it cannot exit.
+    fn const_value_of(&self, finished: Finished, loc: &ItemLoc) -> Result<Value, EvalError> {
+        match finished {
+            Finished::Done(value) => Ok(value),
+            Finished::Exited(_) => Err(self.internal_error(
+                "a compile-time evaluation reached `proc_exit`".to_owned(),
+                root_origin(self.db, loc),
+            )),
+        }
     }
 
     /// Push the bottom frame of an execution without running it — the
@@ -726,18 +816,21 @@ impl<'db, M: Mode> Machine<'db, M> {
     /// frame's locals.
     pub fn call_value(&mut self, f: FnValue, args: Vec<Value>) -> Result<Value, EvalError> {
         let saved = std::mem::take(&mut self.frames);
+        let item = f.item.clone();
         let result = self
             .push_frame(f.item, f.body, args, f.const_args, None)
-            .and_then(|()| self.run_to_done());
+            .and_then(|()| self.run_to_done())
+            .and_then(|finished| self.expect_value(finished, &item));
         self.frames = saved;
         result
     }
 
-    fn run_to_done(&mut self) -> Result<Value, EvalError> {
+    fn run_to_done(&mut self) -> Result<Finished, EvalError> {
         loop {
             match self.step() {
                 Ok(StepEvent::Progress) => {}
-                Ok(StepEvent::Done(value)) => return Ok(value),
+                Ok(StepEvent::Done(value)) => return Ok(Finished::Done(value)),
+                Ok(StepEvent::Exited(status)) => return Ok(Finished::Exited(status)),
                 Err(err) => {
                     self.frames.clear();
                     return Err(err);
@@ -998,9 +1091,15 @@ impl<'db, M: Mode> Machine<'db, M> {
                             Value::Builtin(builtin) => {
                                 self.builtin_call(builtin, args, &loc, origin)?
                             }
-                            Value::ExternFn(f) => {
-                                self.extern_call(f.decl.display_name(), &f.sig, args, &loc, origin)?
-                            }
+                            Value::ExternFn(f) => match self.extern_call(&f, args, &loc, origin)? {
+                                Called::Returned(value) => value,
+                                // The run ends here: every frame is dropped,
+                                // nothing after the call runs.
+                                Called::Exited(status) => {
+                                    self.frames.clear();
+                                    return Ok(StepEvent::Exited(status));
+                                }
+                            },
                             _ => unreachable!("matched just above"),
                         };
                         match target {
@@ -2449,168 +2548,6 @@ impl<'db, M: Mode> Machine<'db, M> {
             .unwrap_or_default()
     }
 
-    /// Calls an `extern` item. This interpreter provides `read` only; any
-    /// other name, or a signature it does not match, is a runtime error.
-    fn extern_call(
-        &mut self,
-        name: &str,
-        sig: &hir::FnTy,
-        args: Vec<Value>,
-        loc: &ItemLoc,
-        origin: ExprId,
-    ) -> Result<Value, EvalError> {
-        // Defense in depth, the same split `print` and `read_line` have:
-        // const-check plants the trap it can see, this is the machine's own
-        // guarantee that compile-time evaluation never reaches a host.
-        if self.const_depth > 0 {
-            return Err(EvalError {
-                kind: EvalErrorKind::NotConst,
-                message: hir::diag::extern_call_in_const(name),
-                origin: Some((loc.clone(), origin)),
-                notes: Vec::new(),
-            });
-        }
-        match name {
-            "read" => self.host_read(sig, args, loc, origin),
-            _ => Err(EvalError {
-                kind: EvalErrorKind::Runtime,
-                message: format!(
-                    "no host implementation for the `extern` item `{name}` — \
-                     the interpreter provides `read` and nothing else"
-                ),
-                origin: Some((loc.clone(), origin)),
-                notes: Vec::new(),
-            }),
-        }
-    }
-
-    /// `read(buf: u8.&raw, len: usize) -> isize` — the one host
-    /// primitive the interpreter provides, and the only place stdin enters
-    /// the language below `read_line`.
-    ///
-    /// Bytes land in the caller's buffer as `u8` values, one per element:
-    /// the interpreter's memory is typed, so "filling a buffer" is writing
-    /// elements, not moving bytes. The return value is the machine-shaped
-    /// count — nonnegative, `0` at end of input, negative `-errno` — and
-    /// lifting it into something a Must program can match on is the FIRST
-    /// WRAPPER's job, in Must, above this line.
-    fn host_read(
-        &mut self,
-        sig: &hir::FnTy,
-        args: Vec<Value>,
-        loc: &ItemLoc,
-        origin: ExprId,
-    ) -> Result<Value, EvalError> {
-        const SHAPE: &str = "unsafe fn(buf: u8.&raw, len: usize) -> isize";
-        // THE DECLARATION IS WHAT IS JUDGED, in full, before anything is
-        // read or written.
-        //
-        // Judging argument VALUES instead would be unsound here and the
-        // reason is worth stating: a fresh `alloc_array::<bool>(n)` and a
-        // fresh `alloc_array::<u8>(n)` hold the same uninitialized elements,
-        // so no inspection of the buffer can tell a byte array from an array
-        // of something else. Only the declared pointee can, and getting it
-        // wrong would fill a `bool` array with numbers that are not `bool`s
-        // — a value the type system says cannot exist, discovered much later
-        // as an internal error blaming the compiler.
-        let [buf_ty, len_ty] = sig.params.as_slice() else {
-            return Err(self.host_signature_error("read", SHAPE, loc, origin));
-        };
-        // `read` writes through its pointer, so it must be declared `unsafe fn`.
-        if !sig.unsafe_to_call() {
-            return Err(self.host_signature_error("read", SHAPE, loc, origin));
-        }
-        // A raw pointer to `u8`: a non-byte pointee or a non-pointer
-        // buffer is refused here rather than reaching the value check
-        // below (which would blame the compiler for what the declaration
-        // said). Whether the buffer may be WRITTEN is its provenance,
-        // judged by the write itself (#183).
-        let byte_buffer = matches!(
-            buf_ty,
-            Ty::RawPtr { pointee } if matches!(**pointee, Ty::Int(IntKind::U8))
-        );
-        if !byte_buffer || !matches!(len_ty, Ty::Int(IntKind::Usize)) {
-            return Err(self.host_signature_error("read", SHAPE, loc, origin));
-        }
-        // The count comes back as a SIGNED MACHINE WORD, and both Must
-        // spellings of one — `isize` (POSIX's own `ssize_t`) and `i64` — are
-        // accepted, with the answer built in whichever the declaration asked
-        // for. The declaration decides the Must-side type; the host only
-        // promises the machine shape. That is what lets a library feed the
-        // count straight to `offset(p, i: isize)`, which matters because the
-        // language has no integer conversions to bridge the gap with.
-        let count_kind = match &sig.ret {
-            Ty::Int(kind @ (IntKind::Isize | IntKind::I64)) => *kind,
-            _ => return Err(self.host_signature_error("read", SHAPE, loc, origin)),
-        };
-        // Everything below is deferred-error mode: the signature is right,
-        // so a value of the wrong shape reaching here is an invariant
-        // violation, not a user's mistake.
-        let [buf, len] = args.as_slice() else {
-            return Err(self.internal_error(
-                "the host `read` was called with the wrong number of arguments".to_owned(),
-                Some((loc.clone(), origin)),
-            ));
-        };
-        let Some(len) = (match len {
-            Value::Int(hir::IntValue::Usize(v)) => Some(u128::from(*v)),
-            _ => None,
-        }) else {
-            return Err(self.ill_typed("a `usize` length", len, loc, origin));
-        };
-        let len = usize::try_from(len).unwrap_or(usize::MAX);
-        // Judge the destination range as a WRITE, for the FULL requested
-        // length, before reading: a read that consumed input and then
-        // trapped would have eaten bytes nobody can get back. This is the
-        // complete write judgement — bounds, aliasing, and writability
-        // ([`Machine::judge_write_range`]) — not bounds alone: a live safe
-        // borrow of one of these bytes must be foreign to this write
-        // exactly as it would be foreign to `p.*[i] = v`. A zero-length
-        // request judges only that `buf` is a pointer at all (`copy`'s
-        // rule), which is what lets a caller ask for "however much room
-        // is left" without a special case when the answer is none.
-        self.judge_write_range(buf, u128::from(len as u64), "read", "buffer", loc, origin)?;
-        let mut bytes = Vec::new();
-        let count = self.mode.read(&mut bytes, len)?;
-        if bytes.is_empty() {
-            return Ok(count_value(count_kind, count));
-        }
-        // What was actually read is what is written, and a short read
-        // fills a PREFIX of the range judged above — so `write_range` here
-        // re-judges the narrower range it lands on, which the wider
-        // judgement above has already answered (bounds, aliasing, AND
-        // writability); the repeat is idempotent, since a second write
-        // through a still-valid tag finds nothing newly foreign to it.
-        let elements = bytes
-            .into_iter()
-            .map(|byte| Value::Int(hir::IntValue::U8(byte)))
-            .collect();
-        self.write_range(buf, elements, "read", "buffer", loc, origin)?;
-        Ok(count_value(count_kind, count))
-    }
-
-    /// A host primitive reached with arguments its contract does not accept.
-    /// Named as a mismatch between the DECLARATION and the host rather than
-    /// as an internal error, because that is what it is: the declaration is
-    /// the user's claim about a host they cannot see, and this host disagrees.
-    fn host_signature_error(
-        &self,
-        name: &str,
-        expected: &str,
-        loc: &ItemLoc,
-        origin: ExprId,
-    ) -> EvalError {
-        EvalError {
-            kind: EvalErrorKind::Runtime,
-            message: format!(
-                "the `extern` item `{name}` was declared with a signature this host \
-                 does not provide; it provides `{expected}`"
-            ),
-            origin: Some((loc.clone(), origin)),
-            notes: Vec::new(),
-        }
-    }
-
     fn builtin_call(
         &mut self,
         builtin: Builtin,
@@ -3875,15 +3812,6 @@ fn value_ty(value: &Value) -> hir::Ty {
         // Machine-internal poison: no surface type exists for it.
         Value::Uninit => hir::Ty::Error,
     }
-}
-
-/// The host `read`'s machine-shaped count, built in whichever Must spelling
-/// of a signed machine word the declaration asked for.
-fn count_value(kind: IntKind, count: i64) -> Value {
-    Value::Int(match kind {
-        IntKind::I64 => hir::IntValue::I64(count),
-        _ => hir::IntValue::Isize(count),
-    })
 }
 
 fn local_name(body: &MirBody, local: LocalId) -> String {
