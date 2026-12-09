@@ -204,7 +204,7 @@ pub struct Place {
 }
 
 /// How the machine follows a [`ValueExpr::PtrCast`]: only casts that land
-/// on a place it can name (TODO: halvko/must#317: follow every cast
+/// on a place it can name (TODO(#317): follow every cast
 /// through the byte layout).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CastStep {
@@ -215,8 +215,8 @@ pub enum CastStep {
     /// pointers within one array and could not walk on into the next row.
     FirstElement,
     /// Any other cast, judged by the two pointee types as the body writes
-    /// them, where a type parameter matches only itself (TODO:
-    /// halvko/must#334: decide per instance).
+    /// them, where a type parameter matches only itself (TODO(#334): decide
+    /// per instance).
     Unfollowable { from: String, to: String },
 }
 

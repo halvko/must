@@ -1434,7 +1434,7 @@ impl<'db> Solver<'db> {
         // Plans that share a variable, or are linked by a safety edge, stand
         // or fall together: each group commits if it fits, and every member
         // in a group that doesn't ties.
-        // TODO: halvko/must#234: tie only the members that conflict.
+        // TODO(#234): tie only the members that conflict.
         let sets: Vec<(Option<usize>, Vec<&Ty>)> = plans
             .iter()
             .map(|plan| {
@@ -1528,7 +1528,7 @@ impl<'db> Solver<'db> {
             } else if view.contains_error() || !all_numbers {
                 abstaining.push((b, ty));
             } else {
-                // TODO: halvko/must#233: a vote is the whole signature, so
+                // TODO(#233): a vote is the whole signature, so
                 // callers agreeing on part of it still tie on all of it.
                 votes.push(Vote {
                     b,

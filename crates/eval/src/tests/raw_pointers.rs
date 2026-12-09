@@ -793,7 +793,7 @@ static f = fn () -> usize {
 
 #[test]
 fn the_interpreter_stops_at_a_cast_between_byte_layouts() {
-    // TODO: halvko/must#317: follow this cast.
+    // TODO(#317): follow this cast.
     // It addresses places, not bytes, so a `usize` inside a `[u8; 8]` is no
     // place it can name.
     check_run(
@@ -813,7 +813,7 @@ static f = fn () -> usize {
 
 #[test]
 fn the_interpreter_stops_at_a_cast_two_array_levels_deep() {
-    // TODO: halvko/must#317: follow this cast.
+    // TODO(#317): follow this cast.
     // It steps pointers within one array, so a pointer to `m[0][0]` could
     // not walk on into `m[1]`.
     check_run(
@@ -833,7 +833,7 @@ static f = fn () -> usize {
 
 #[test]
 fn the_interpreter_stops_at_a_cast_in_a_generic_body() {
-    // TODO: halvko/must#334: follow this cast.
+    // TODO(#334): follow this cast.
     // It judges a cast by the types as written, so a cast to the same type,
     // made in a generic body, still stops it.
     check_run(

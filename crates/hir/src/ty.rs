@@ -1947,7 +1947,7 @@ pub struct DerefReceiver {
 }
 
 /// `ty`'s [`DerefReceiver`].
-// TODO: halvko/must#181: raw pointers are not walked.
+// TODO(#181): raw pointers are not walked.
 pub fn deref_receiver(ty: &Ty) -> DerefReceiver {
     let mut layers = 0;
     let mut receiver = ty;

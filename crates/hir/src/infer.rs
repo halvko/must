@@ -1690,7 +1690,7 @@ impl InferenceDiagnostic {
                 // variables also render alike; they find no pair and fall
                 // through to the plain message.
                 //
-                // TODO: halvko/must#287: two declared types that display
+                // TODO(#287): two declared types that display
                 // alike should print with module paths (`ty::display_pair`),
                 // which needs a `db` here.
                 if want_str == got_str
@@ -3257,7 +3257,7 @@ impl<'db> InferCtx<'db> {
     /// is stored in the diagnostic, so it is built from the body, never
     /// from source text. An index renders as `[_]`, "an element".
     ///
-    /// TODO: render simple index expressions (halvko/must#142).
+    /// TODO(#142): render simple index expressions.
     fn place_text(&self, place: ExprId) -> String {
         let mut text = String::new();
         self.write_place_text(place, &mut text);
@@ -5595,7 +5595,7 @@ impl<'db> InferCtx<'db> {
                     Ty::Never => Ty::Never,
                     // An undetermined receiver: the pointee can't be run
                     // backwards — ask for an annotation (the field access
-                    // message). TODO: halvko/must#161: wait for the
+                    // message). TODO(#161): wait for the
                     // receiver, as a field access does.
                     Ty::Infer(_) => {
                         self.result
@@ -6198,11 +6198,9 @@ impl<'db> InferCtx<'db> {
             Ty::Never => {
                 for &arg in args {
                     let arg_fresh = self.fresh_var();
-                    // TODO: If we cannot infer the type of something, but we can see it's
-                    // unreachable, it would be ok for it to be a warning rather than an
-                    // error (the no-defining-use error on an
-                    // unreachable literal argument stays one for the
-                    // same reason).
+                    // TODO(#323): an unreachable argument whose
+                    // type can't be inferred could be a warning rather than
+                    // an error.
                     self.infer_expr(arg, &arg_fresh);
                 }
                 Ty::Never
@@ -6548,8 +6546,8 @@ impl<'db> InferCtx<'db> {
         }
 
         // The field path: the callee is an ordinary field access, judged
-        // by the shared helper, and the call proceeds on its value. TODO:
-        // halvko/must#162: wait for an undetermined receiver.
+        // by the shared helper, and the call proceeds on its value.
+        // TODO(#162): wait for an undetermined receiver.
         let callee_ty = if name.is_empty() {
             Ty::Error
         } else {
@@ -9846,7 +9844,7 @@ impl<'db> InferCtx<'db> {
             Ty::Named(value) if enum_variants(self.db, value.decl.to_id(self.db)).is_some() => {
                 value.decl.clone()
             }
-            // TODO: halvko/must#257: wait for a scrutinee that is a deferred
+            // TODO(#257): wait for a scrutinee that is a deferred
             // projection, as the projection waits for its receiver.
             Ty::Infer(_) => {
                 self.result
@@ -11713,8 +11711,8 @@ fn non_place_what(resolution: &Resolution) -> Option<&'static str> {
         Resolution::ConstParam(_) => "a const parameter",
         Resolution::TypeItem(_) => "a type",
         Resolution::TraitItem(_) => "a trait",
-        // TODO: a builtin is a function value and should borrow
-        // (halvko/must#31).
+        // TODO(#31): a builtin is a function value and should
+        // borrow.
         Resolution::Builtin(_) => "a builtin",
         Resolution::Local(_) | Resolution::Item(_) | Resolution::Ambiguous(_) => return None,
     })

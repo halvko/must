@@ -506,7 +506,7 @@ pub fn foreign_slot(ty: &Ty) -> Layout<Option<ForeignSlot>> {
     match ty {
         Ty::Int(kind) => match kind.bits() {
             Some(bits) if bits <= 32 => narrow(kind.is_signed()),
-            // TODO: halvko/must#305: `usize`/`isize` are 64 bits in this
+            // TODO(#305): `usize`/`isize` are 64 bits in this
             // backend, so they cross wide until they follow the target.
             _ => Ok(Some(ForeignSlot::Wide)),
         },
@@ -516,7 +516,7 @@ pub fn foreign_slot(ty: &Ty) -> Layout<Option<ForeignSlot>> {
         | Ty::Borrow {
             referent: target, ..
         } => {
-            // TODO: halvko/must#16: a foreign callee reads bytes where this
+            // TODO(#16): a foreign callee reads bytes where this
             // backend writes 8-byte slots.
             if !slot_exact(target) {
                 return Err(Unsupported::new(format!(
@@ -528,7 +528,7 @@ pub fn foreign_slot(ty: &Ty) -> Layout<Option<ForeignSlot>> {
             }
             narrow(false)
         }
-        // TODO: halvko/must#304: a fixed-layout record or enum crosses by
+        // TODO(#304): a fixed-layout record or enum crosses by
         // value once it has a foreign layout.
         Ty::Unit | Ty::Never => Ok(None),
         _ => Err(Unsupported::new(format!(
@@ -572,7 +572,7 @@ impl ForeignSignature {
 
 /// Whether `ty`'s slots are byte for byte the layout a foreign callee
 /// expects: 64-bit integers and arrays of them.
-// TODO: halvko/must#304: a record or struct is refused because its fields
+// TODO(#304): a record or struct is refused because its fields
 // are name-sorted, not in definition order.
 fn slot_exact(ty: &Ty) -> bool {
     match ty {
@@ -618,7 +618,7 @@ mod tests {
 
     /// A borrow is one address slot at any depth, in an `extern` signature
     /// too.
-    // TODO: halvko/must#286: source cannot write a borrow in an `extern`
+    // TODO(#286): source cannot write a borrow in an `extern`
     // signature, so only this test reaches that layout.
     #[test]
     fn a_borrow_is_one_address_slot_at_any_depth() {
@@ -640,7 +640,7 @@ mod tests {
 
     /// A borrow crossing an `extern` signature is judged by its referent
     /// exactly as a raw pointer is.
-    // TODO: halvko/must#286: source cannot write a borrow in an `extern`
+    // TODO(#286): source cannot write a borrow in an `extern`
     // signature, so only this test reaches it.
     #[test]
     fn a_borrow_to_a_narrow_referent_cannot_cross_an_extern_signature() {

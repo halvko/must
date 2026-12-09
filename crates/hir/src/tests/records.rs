@@ -755,7 +755,7 @@ static f = fn (n: usize) -> usize {
 #[test]
 fn a_value_less_field_whose_parse_recovered_still_gets_its_error() {
     // A missing `,` and an unclosed turbofish each leave `n` and `p` an
-    // annotation with no value. TODO: halvko/must#242: the open generic list
+    // annotation with no value. TODO(#242): the open generic list
     // swallows `n: 1`, so its retired `:` goes unreported and `q` and `n`
     // are checked as type arguments.
     check_diagnostics(

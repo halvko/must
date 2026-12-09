@@ -780,7 +780,7 @@ pub(crate) fn binders_match(
         // compare in written order: the order of the dictionaries
         // [`bound_slots`] passes, which the caller pushes by the requirement
         // and the member's body reads by its own binder.
-        // TODO: halvko/must#163: accept any order by matching slots by trait.
+        // TODO(#163): accept any order by matching slots by trait.
         let resolve = |file: SourceFile, bounds: &[TypeRef]| {
             let mut traits: Vec<ItemLoc> = Vec::new();
             for trait_ in bounds
@@ -1031,7 +1031,7 @@ pub fn bound_dot_offers<'db>(
             continue;
         }
         let escape = if narrowed.len() > 1 {
-            // TODO: halvko/must#261: import a trait the file can't name.
+            // TODO(#261): import a trait the file can't name.
             let Some(qualifier) = crate::names::name_in_file(db, owner_loc.file, trait_) else {
                 continue;
             };
@@ -1151,7 +1151,7 @@ pub fn concrete_dot_offers(
             };
             // Another carrier also takes this call, so the dot-call is
             // ambiguous and the row writes its escape; a member the file
-            // can't name is left out (TODO: halvko/must#261: import it).
+            // can't name is left out (TODO(#261): import it).
             let own = usize::from(crate::ty::member_takes(db, id, written));
             let escape = if candidates.carriers(db, written) > own {
                 let Some(qualifier) = qualified_by

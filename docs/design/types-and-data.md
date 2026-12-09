@@ -30,7 +30,7 @@
   T11), and asks for an annotation only if nothing does. A deref (halvko/must#161), a
   dot-call (halvko/must#162) and elided variant patterns matching its value
   (halvko/must#257) ask on the spot. Calling such a field commits it to a safe `fn`,
-  so an `unsafe fn` field is a mismatch there (TODO: halvko/must#162).
+  so an `unsafe fn` field is a mismatch there (TODO(#162): wait for the field's type).
 - **T04** A variant is a value, never a type. A variant constructor — `Shape::Point`,
   `Option::<usize>::Some(11)`, the elided `::Some(x)` — has its enum's type, and a
   payload-carrying one is the constructor function `fn(payload...) -> Enum`; every enum value
@@ -270,7 +270,7 @@
 - **Wrap on overflow**, and **a debug/release split** — the latter makes a program's meaning
   depend on its build profile. **T02**
 - **Floored or Euclidean `%`** — `%` pairs with the truncating `/`; a non-negative remainder
-  would be a separate, named operation (TODO: halvko/must#302). **T02**
+  would be a separate, named operation (TODO(#302): add `rem_euclid`). **T02**
 - **Literal defaulting to a fallback integer type** — a literal's type is always something
   someone wrote or inference proved. **Literal suffixes** — not now. **T01**
 - **Implicit copies with copy-on-write or refcounting** — refcount traffic plus hidden

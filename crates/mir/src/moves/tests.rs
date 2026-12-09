@@ -1153,7 +1153,7 @@ trait Adds = requires { m: fn::<W>(Self, W) -> W; } with { impl usize { m = fn::
 trait Omits = requires { m: fn::<W: forget>(Self, W) -> W; } with { impl usize { m = fn::<W>(x: usize, w: W) -> W { w }; } };
 trait Agrees = requires { m: fn::<W: forget>(Self, W) -> W; } with { impl usize { m = fn::<W: forget>(x: usize, w: W) -> W { w }; } };
 "#,
-        // TODO: halvko/must#163: bounds may come in any order; the message stops naming one.
+        // TODO(#163): bounds may come in any order; the message stops naming one.
         expect![[r#"
             73..74: member `m`'s generic binder does not match `Adds`'s requirement (arity, kinds and bounds must agree, the bounds in the requirement's order) (`m` is required by `Adds` here at 25..26)
             207..208: member `m`'s generic binder does not match `Omits`'s requirement (arity, kinds and bounds must agree, the bounds in the requirement's order) (`m` is required by `Omits` here at 151..152)

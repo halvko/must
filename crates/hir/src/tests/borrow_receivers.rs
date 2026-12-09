@@ -322,7 +322,7 @@ type Cell = struct { n: usize };
 trait Dropped = requires { f: fn::<@a, @b: @a>(Self, usize.&::<@b>) -> usize; }
   with { impl Cell { f = fn::<@x, @y>(s: Self, p: usize.&::<@y>) -> usize { 1 }; } };
 "#,
-        // TODO: halvko/must#163: bounds may come in any order; the message stops naming one.
+        // TODO(#163): bounds may come in any order; the message stops naming one.
         expect![[r#"
             135..136: member `f`'s generic binder does not match `Dropped`'s requirement (arity, kinds and bounds must agree, the bounds in the requirement's order) (`f` is required by `Dropped` here at 61..62)
         "#]],

@@ -3493,7 +3493,7 @@ impl<'db, M: Mode> Machine<'db, M> {
     /// The address of the place `alloc`/`path` (#294), recording `tag` as
     /// a provenance `from_addr` may go through in `alloc`.
     fn expose_ptr(&mut self, alloc: AllocId, path: &[PathElem], tag: Provenance) -> u64 {
-        // TODO: halvko/must#317: give an array and its element 0 one address.
+        // TODO(#317): give an array and its element 0 one address.
         let key = (alloc, path.to_vec());
         let index = match self.exposed.get(&key) {
             Some(&index) => index,

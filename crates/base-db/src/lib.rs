@@ -29,7 +29,7 @@ pub struct SourceFile {
 pub enum Membership {
     /// Loaded by itself without looking for its library (tests, the
     /// editor), so it may well have one.
-    // TODO: halvko/must#149: the editor loads only open buffers, each as
+    // TODO(#149): the editor loads only open buffers, each as
     // `Unknown`; it should load each file's library.
     #[default]
     Unknown,

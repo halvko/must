@@ -584,7 +584,7 @@ static b = fn (s) { pair(true, s) };
 /// still tie on all of it.
 #[test]
 fn callers_agreeing_on_part_of_a_signature_still_tie() {
-    // TODO: halvko/must#233: the diagnostics should name the part each
+    // TODO(#233): the diagnostics should name the part each
     // caller disagrees on (`x` and `y` agree two to one).
     let src = r#"
 static pair = fn (x, y) { x };
@@ -974,7 +974,7 @@ static c = fn () -> () { f(g(h())) };
 /// which `f`'s body links to it, though both callers agree on it.
 #[test]
 fn member_linked_to_a_tied_member_stays_open() {
-    // TODO: halvko/must#233: `g` should be `fn(bool)`, which both callers
+    // TODO(#233): `g` should be `fn(bool)`, which both callers
     // agree on.
     let src = r#"
 static g = fn (w) { };
@@ -1165,7 +1165,7 @@ static g = fn (x: bool) -> _ { f(); x };
 }
 
 /// A member linked to conflicting ones ties with them.
-// TODO: halvko/must#234: `m` agrees with every use and should stay decided.
+// TODO(#234): `m` agrees with every use and should stay decided.
 #[test]
 fn member_linked_beside_a_conflict_ties_with_it() {
     let text = r#"
@@ -1204,7 +1204,7 @@ static d = fn () -> usize { m(3) };
 
 /// Two conflicts linked through one body tie as one group, with every
 /// member linked to them.
-// TODO: halvko/must#234: `o` agrees with every use and should stay decided.
+// TODO(#234): `o` agrees with every use and should stay decided.
 #[test]
 fn conflicts_linked_through_one_body_tie_as_one_group() {
     let text = r#"

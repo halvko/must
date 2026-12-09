@@ -486,7 +486,7 @@ fn export_root(
 ) -> Result<Export, CompileError> {
     let value = match mono.force_item(item) {
         Ok(eval::Value::Fn(value)) => value,
-        // TODO: halvko/must#327: export the import itself.
+        // TODO(#327): export the import itself.
         Ok(eval::Value::ExternFn(_)) => {
             return Err(CompileError::Unsupported(Refusal {
                 what: format!(

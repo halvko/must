@@ -1,0 +1,33 @@
+# Checks the tree's TODOs against the issues and PRs they name; see
+# .github/scripts/todo-check.py.
+name: TODOs
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    # `edited`: a changed description can close another issue. Linking one in
+    # the sidebar fires no event; the next push or edit catches it.
+    types: [opened, synchronize, reopened, edited]
+  workflow_dispatch:
+
+concurrency:
+  group: todos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+      - run: .github/scripts/todo-check-test.py
+      - run: .github/scripts/todo-check.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
