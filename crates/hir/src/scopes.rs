@@ -434,6 +434,12 @@ pub enum Builtin {
     /// `q.with_addr(p)`: `p`'s address with `q`'s provenance. UNSAFE: `p`
     /// must point into `q`'s allocation.
     WithAddr,
+    /// `p.cast::<U>()`: `p` as a pointer to a `U`, with `p`'s address,
+    /// provenance and reach. SAFE: making a pointer breaks nothing. A
+    /// pointer to an array cast to its element type points at element 0
+    /// and still reaches the whole array, which is how a walk with `add`
+    /// starts.
+    Cast,
 }
 
 /// The prelude's `Result::<T, E>` enum.
@@ -505,7 +511,7 @@ impl Builtin {
         match recv {
             crate::Ty::Str => &[Builtin::NextChar, Builtin::StrLen],
             crate::Ty::Int(_) | crate::Ty::Char => &[Builtin::Into, Builtin::TryInto],
-            crate::Ty::RawPtr { .. } => &[Builtin::Expose, Builtin::WithAddr],
+            crate::Ty::RawPtr { .. } => &[Builtin::Expose, Builtin::WithAddr, Builtin::Cast],
             _ => &[],
         }
     }
@@ -553,6 +559,7 @@ impl Builtin {
             Builtin::Expose => "expose",
             Builtin::FromAddr => "from_addr",
             Builtin::WithAddr => "with_addr",
+            Builtin::Cast => "cast",
         }
     }
 
@@ -598,7 +605,8 @@ impl Builtin {
             | Builtin::StrLen
             | Builtin::Into
             | Builtin::TryInto
-            | Builtin::Expose => false,
+            | Builtin::Expose
+            | Builtin::Cast => false,
         }
     }
 
@@ -637,7 +645,8 @@ impl Builtin {
             | Builtin::StrFromUtf8Unchecked
             | Builtin::Into
             | Builtin::TryInto
-            | Builtin::WithAddr => ConstLegality::Legal,
+            | Builtin::WithAddr
+            | Builtin::Cast => ConstLegality::Legal,
             // They WRITE, but only through a pointer whose target already
             // exists in const memory: nothing outside the evaluation can
             // see it, and the escape rule in `eval` guards the results.

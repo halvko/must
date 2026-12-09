@@ -616,3 +616,46 @@ static f = fn (p: u8.&raw, q: struct { a: bool }.&raw) {
         "#]],
     );
 }
+
+#[test]
+fn cast_is_a_safe_member_of_every_raw_pointer() {
+    // The new pointee comes from the turbofish or from the expected type.
+    check_infer(
+        r#"
+static f = fn (p: [u8; 4].&raw) {
+    let a = p.cast::<u8>();
+    let b: bool.&raw = a.cast();
+};
+"#,
+        expect![[r#"
+            12..97 'fn (p: [u8; 4].&r...': fn([u8; 4].&raw)
+            16..17 'p': [u8; 4].&raw
+            33..97 '{     let a = p.c...': ()
+            43..44 'a': u8.&raw
+            47..48 'p': [u8; 4].&raw
+            47..59 'p.cast::<u8>': fn([u8; 4].&raw) -> u8.&raw
+            47..61 'p.cast::<u8>()': u8.&raw
+            71..72 'b': bool.&raw
+            86..87 'a': u8.&raw
+            86..92 'a.cast': fn(u8.&raw) -> bool.&raw
+            86..94 'a.cast()': bool.&raw
+        "#]],
+    );
+}
+
+#[test]
+fn cast_is_only_a_member_of_raw_pointers() {
+    check_diagnostics(
+        r#"
+static f = fn (x: usize) {
+    let r = x.&;
+    let a = r.cast::<u8>();
+    let b = x.cast::<u8>();
+};
+"#,
+        expect![[r#"
+            57..71: no field or member `cast` on `usize`
+            85..99: no field or member `cast` on `usize`
+        "#]],
+    );
+}

@@ -1333,6 +1333,14 @@ growable vector and a typed arena).
   overlapping ranges are defined, uninitialized elements copy silently,
   out of range on either side is detected UB, and a zero-length copy is
   valid through any pointer.
+- `p.cast::<U>()` is safe and returns `p`'s address as a `U.&raw`, with
+  `p`'s provenance and reach. Reading or writing through it is defined
+  where a `U` is at that address: after a cast to the same type, or from
+  an array to its element type, which points at element 0. What any
+  other cast points at is unspecified until layout is. The interpreter
+  stops at any other cast. It judges a cast by the types as written,
+  where a type parameter matches only itself: it follows `[T; N].&raw` to
+  `T`, and stops at `T.&raw` to `U` even when called with `T = U`.
 - `dangling::<T>()` is safe: a `T.&raw` whose provenance allows no access,
   the stand-in for "no buffer yet" (there is no null). Its address is
   unspecified and may equal any other pointer's; any read or write through
@@ -1380,11 +1388,11 @@ foreign API).
 
 The same place always has the same address, and two places of nonzero
 size in live allocations that do not overlap have different addresses.
-Whether a place and a place inside it (an array and its first element, a
-record and a field) share an address is unspecified, and so are order
-and differences: there is no `size_of` to compute a correct address
-with. An allocation that is never exposed keeps every guarantee the
-compiler uses; only exposed ones pay.
+An array and its first element share an address. Whether another place
+and a place inside it (a record and a field) do is unspecified, and so
+are order and differences: there is no `size_of` to compute a correct
+address with. An allocation that is never exposed keeps every guarantee
+the compiler uses; only exposed ones pay.
 Addresses exist only at run time, so `expose` and `from_addr` are refused
 in a const context.
 

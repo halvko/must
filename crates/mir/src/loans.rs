@@ -1272,6 +1272,7 @@ impl<'a> BodyCheck<'a> {
                     ValueExpr::Use(op)
                     | ValueExpr::UnaryNeg(op)
                     | ValueExpr::Convert { op, .. }
+                    | ValueExpr::PtrCast { op, .. }
                     | ValueExpr::Fits { op, .. } => {
                         self.operand_access(op, &mut out);
                     }

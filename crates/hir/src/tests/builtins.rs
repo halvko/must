@@ -291,7 +291,7 @@ fn every_builtin_answers_its_properties() {
     // dot-call via `InferenceResult::builtin_of_call`, unsafe_check's
     // named and dot-call arms alike — ends at `Builtin::const_legality`
     // / `Builtin::requires_unsafe`, and none of them names a builtin.
-    const ALL: [Builtin; 20] = [
+    const ALL: [Builtin; 21] = [
         Builtin::Print,
         Builtin::Panic,
         Builtin::IndexOutOfBounds,
@@ -312,6 +312,7 @@ fn every_builtin_answers_its_properties() {
         Builtin::Expose,
         Builtin::FromAddr,
         Builtin::WithAddr,
+        Builtin::Cast,
     ];
 
     // `(const_legality, requires_unsafe)` per builtin.
@@ -327,14 +328,16 @@ fn every_builtin_answers_its_properties() {
             Builtin::DeallocArray => (ConstLegality::HeapFence, true),
             // Pure and safe: `panic` is the one effect const contexts
             // allow, `dangling` only names an address, and the two `str`
-            // MEMBERS read what the receiver already holds.
+            // MEMBERS read what the receiver already holds, and a cast
+            // only renames what the pointer points at.
             Builtin::Panic
             | Builtin::IndexOutOfBounds
             | Builtin::Dangling
             | Builtin::NextChar
             | Builtin::StrLen
             | Builtin::Into
-            | Builtin::TryInto => (ConstLegality::Legal, false),
+            | Builtin::TryInto
+            | Builtin::Cast => (ConstLegality::Legal, false),
             // Const-legal AND unsafe — the two properties are orthogonal:
             // pointer arithmetic and range reads and writes carry
             // preconditions nothing checks, but const evaluation detects

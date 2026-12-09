@@ -754,3 +754,100 @@ static v = {
         "#]],
     );
 }
+
+#[test]
+fn a_cast_to_the_row_type_walks_the_rows_of_a_nested_array() {
+    check_run(
+        r#"
+static f = fn () -> usize {
+    let mut m: [[usize; 2]; 2] = [[1, 2], [3, 4]];
+    let row = m.&raw.cast::<[usize; 2]>();
+    let second = unsafe { add(row, 1) };
+    unsafe { second.*[1] = 9; }
+    m[1][1]
+};
+"#,
+        "f()",
+        expect![[r#"
+            => 9
+        "#]],
+    );
+}
+
+#[test]
+fn a_generic_cast_from_an_array_to_its_element_type_is_followed() {
+    check_run(
+        r#"
+static first = fn::<T, const N: usize>(p: [T; N].&raw) -> T.&raw { p.cast::<T>() };
+static f = fn () -> usize {
+    let mut a: [usize; 2] = [1, 2];
+    unsafe { add(first::<usize, 2>(a.&raw), 1).* }
+};
+"#,
+        "f()",
+        expect![[r#"
+            => 2
+        "#]],
+    );
+}
+
+#[test]
+fn the_interpreter_stops_at_a_cast_between_byte_layouts() {
+    // TODO: halvko/must#317: follow this cast.
+    // It addresses places, not bytes, so a `usize` inside a `[u8; 8]` is no
+    // place it can name.
+    check_run(
+        r#"
+static f = fn () -> usize {
+    let mut a: [u8; 8] = [0; 8];
+    let p = a.&raw.cast::<usize>();
+    0
+};
+"#,
+        "f()",
+        expect![[r#"
+            error[Runtime]: the interpreter cannot follow a cast from `[u8; 8].&raw` to `usize.&raw`: it follows only casts to the same type or from an array to its element type, judged by the types as written
+        "#]],
+    );
+}
+
+#[test]
+fn the_interpreter_stops_at_a_cast_two_array_levels_deep() {
+    // TODO: halvko/must#317: follow this cast.
+    // It steps pointers within one array, so a pointer to `m[0][0]` could
+    // not walk on into `m[1]`.
+    check_run(
+        r#"
+static f = fn () -> usize {
+    let mut m: [[usize; 2]; 2] = [[1, 2], [3, 4]];
+    let p = m.&raw.cast::<usize>();
+    0
+};
+"#,
+        "f()",
+        expect![[r#"
+            error[Runtime]: the interpreter cannot follow a cast from `[[usize; 2]; 2].&raw` to `usize.&raw`: it follows only casts to the same type or from an array to its element type, judged by the types as written
+        "#]],
+    );
+}
+
+#[test]
+fn the_interpreter_stops_at_a_cast_in_a_generic_body() {
+    // TODO: halvko/must#334: follow this cast.
+    // It judges a cast by the types as written, so a cast to the same type,
+    // made in a generic body, still stops it.
+    check_run(
+        r#"
+static retype = fn::<T, U>(p: T.&raw) -> U.&raw { p.cast::<U>() };
+static f = fn () -> usize {
+    let mut x: usize = 1;
+    let q = retype::<usize, usize>(x.&raw);
+    unsafe { q.* }
+};
+"#,
+        "f()",
+        expect![[r#"
+            error[Runtime]: the interpreter cannot follow a cast from `T.&raw` to `U.&raw`: it follows only casts to the same type or from an array to its element type, judged by the types as written
+        "#]],
+    );
+}

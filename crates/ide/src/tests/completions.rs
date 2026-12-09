@@ -446,6 +446,7 @@ static f = fn (p: u8.&raw) {
 };
 "#,
         expect_test::expect![[r#"
+            cast Function (fn(u8.&raw) -> T.&raw)
             expose Function (fn(u8.&raw) -> usize)
             with_addr Function (unsafe fn(u8.&raw, u8.&raw) -> u8.&raw)
         "#]],

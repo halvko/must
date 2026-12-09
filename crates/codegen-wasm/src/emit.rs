@@ -515,6 +515,13 @@ impl<'a, 'db> Emitter<'a, 'db> {
                 self.push_range(ctx, &src, 0, 1, origin)?;
                 Ok(1)
             }
+            // A pointer is one address slot whatever it points at, and
+            // element 0 of an array is at the array's address.
+            ValueExpr::PtrCast { op, .. } => {
+                let (src, _) = self.operand(ctx, op, origin)?;
+                self.push_range(ctx, &src, 0, 1, origin)?;
+                Ok(1)
+            }
             ValueExpr::Fits { op, to } => {
                 self.fits(ctx, op, *to, origin)?;
                 Ok(1)

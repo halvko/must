@@ -6785,6 +6785,11 @@ impl<'db> InferCtx<'db> {
             let ty = self.infer_conversion_call(call, builtin, from, member_args);
             return self.finish_dot_call(expr, ty, expected, cause);
         }
+        if builtin == Builtin::Cast {
+            let (ty, _) =
+                self.infer_generic_builtin_member_call(call, builtin, member_recv, member_args);
+            return self.finish_dot_call(expr, ty, expected, cause);
+        }
         // Resolved, and a builtin member has no binder: one of the three
         // places the refusal is TRUE.
         self.refuse_member_args(callee, callee, |_| name.to_owned(), member_args);
@@ -6808,9 +6813,8 @@ impl<'db> InferCtx<'db> {
         self.finish_receiver_call(call, builtin_member_type(self.db, builtin, receiver))
     }
 
-    /// `x.into::<T>()` / `x.try_into::<T>()`: the builtin's one type
-    /// parameter is the target, spent from the member turbofish or left to
-    /// the expected type. Whether the pair converts is judged in
+    /// `x.into::<T>()` / `x.try_into::<T>()`: the target is the builtin's
+    /// type parameter. Whether the pair converts is judged in
     /// [`Self::finish`], once the target is known.
     fn infer_conversion_call(
         &mut self,
@@ -6819,8 +6823,30 @@ impl<'db> InferCtx<'db> {
         from: Scalar,
         member_args: &mut Option<&[GenericArgData]>,
     ) -> Ty {
+        let (ty, to) =
+            self.infer_generic_builtin_member_call(call, builtin, &from.ty(), member_args);
+        self.pending_conversions.push(PendingConversion {
+            call: call.expr,
+            callee: call.callee,
+            fallible: builtin == Builtin::TryInto,
+            from,
+            to,
+        });
+        ty
+    }
+
+    /// A builtin member with one type parameter (`into`, `try_into`,
+    /// `cast`), spent from the member turbofish or left to the expected
+    /// type: the call's type and the parameter's.
+    fn infer_generic_builtin_member_call(
+        &mut self,
+        call: &DotCall<'_>,
+        builtin: Builtin,
+        receiver: &Ty,
+        member_args: &mut Option<&[GenericArgData]>,
+    ) -> (Ty, Ty) {
         let loc = crate::scopes::prelude_loc(self.db, builtin.name());
-        let sig = builtin_member_type(self.db, builtin, &from.ty());
+        let sig = builtin_member_type(self.db, builtin, receiver);
         let subst = self.member_own_type_subst(
             call.expr,
             call.callee,
@@ -6834,19 +6860,12 @@ impl<'db> InferCtx<'db> {
                 owner_hint: None,
             },
         );
-        let to = subst.get(&0).cloned().unwrap_or(Ty::Error);
-        self.pending_conversions.push(PendingConversion {
-            call: call.expr,
-            callee: call.callee,
-            fallible: builtin == Builtin::TryInto,
-            from,
-            to,
-        });
+        let param = subst.get(&0).cloned().unwrap_or(Ty::Error);
         let inst = instantiate_scheme(&sig, &loc, &subst, &FxHashMap::default());
         self.result
             .builtin_member_of_expr
             .insert(call.expr, builtin);
-        self.finish_receiver_call(call, inst)
+        (self.finish_receiver_call(call, inst), param)
     }
 
     /// Consume a member turbofish that nothing could spend, SILENTLY —
@@ -11151,6 +11170,8 @@ pub fn builtin_member_type(db: &dyn Db, builtin: Builtin, receiver: &Ty) -> Ty {
             builtin,
             Ty::fn_type(vec![receiver.clone(), receiver.clone()], receiver.clone()),
         ),
+        // `p.cast::<T>()`: the same address, pointing at a `T`.
+        Builtin::Cast => Ty::fn_type(vec![receiver.clone()], Ty::raw_ptr(target(builtin.name()))),
         _ => builtin_type(db, builtin),
     }
 }
@@ -11204,7 +11225,7 @@ fn builtin_type_unpriced(db: &dyn Db, builtin: Builtin) -> Ty {
         | Builtin::FromAddr => Ty::Error,
         // A conversion's type, and a pointer member's, depends on its
         // receiver: `builtin_member_type` is the one way to ask it.
-        Builtin::Into | Builtin::TryInto | Builtin::Expose | Builtin::WithAddr => {
+        Builtin::Into | Builtin::TryInto | Builtin::Expose | Builtin::WithAddr | Builtin::Cast => {
             unreachable!("a conversion's type is asked through `builtin_member_type`")
         }
     }
@@ -11242,7 +11263,8 @@ fn builtin_generics(builtin: Builtin) -> Option<&'static [GenericParamData]> {
         | Builtin::Copy
         | Builtin::Into
         | Builtin::TryInto
-        | Builtin::FromAddr => Some(ONE_TYPE_PARAM.as_slice()),
+        | Builtin::FromAddr
+        | Builtin::Cast => Some(ONE_TYPE_PARAM.as_slice()),
         Builtin::Print
         | Builtin::Panic
         | Builtin::IndexOutOfBounds
@@ -11319,8 +11341,8 @@ fn builtin_scheme(db: &dyn Db, builtin: Builtin) -> (ItemLoc, Ty) {
         | Builtin::WithAddr => {
             unreachable!("not a scheme-shaped builtin")
         }
-        Builtin::Into | Builtin::TryInto => {
-            unreachable!("a conversion's scheme is built from its receiver")
+        Builtin::Into | Builtin::TryInto | Builtin::Cast => {
+            unreachable!("a conversion's or cast's scheme is built from its receiver")
         }
     };
     // Same stamp as the monomorphic path: `dealloc_array`'s SCHEME is an

@@ -12,9 +12,9 @@ use la_arena::{Arena, ArenaMap};
 use rustc_hash::FxHashMap;
 
 use crate::{
-    AggregateKind, BlockData, BlockId, BodyId, Const, DeferredBorrow, ExternFn, LocalData, LocalId,
-    MirBody, MirDiagnostic, MirLowered, Operand, Place, Scope, Statement, StatementKind,
-    Terminator, TerminatorKind, ValueExpr,
+    AggregateKind, BlockData, BlockId, BodyId, CastStep, Const, DeferredBorrow, ExternFn,
+    LocalData, LocalId, MirBody, MirDiagnostic, MirLowered, Operand, Place, Scope, Statement,
+    StatementKind, Terminator, TerminatorKind, ValueExpr,
 };
 
 /// The backstop trap of a `match` with an arm refused on a broken type:
@@ -1072,6 +1072,9 @@ impl LowerCtx<'_> {
                     let arg_ops = self.lower_call_operands(b, shape.operands());
                     if matches!(builtin, hir::Builtin::Into | hir::Builtin::TryInto) {
                         return self.lower_conversion(b, expr, *callee, arg_ops);
+                    }
+                    if builtin == hir::Builtin::Cast {
+                        return self.lower_cast(b, expr, *callee, arg_ops);
                     }
                     return self.lower_resolved_member_call(b, expr, *callee, arg_ops, |_, _| {
                         Ok(Operand::Const(Const::Builtin(builtin)))
@@ -4071,6 +4074,52 @@ impl LowerCtx<'_> {
             .flatten()
             .collect::<Vec<_>>();
         Some(self.trap(b, expr, messages))
+    }
+
+    /// `p.cast::<U>()`: a [`ValueExpr::PtrCast`] whose step is read off
+    /// the two pointee types as this body writes them.
+    fn lower_cast(
+        &mut self,
+        b: &mut BodyBuilder,
+        expr: ExprId,
+        callee: ExprId,
+        arg_ops: Vec<Operand>,
+    ) -> Operand {
+        if let Some(trap) = self.member_call_refusal(b, expr, callee) {
+            return trap;
+        }
+        let ExprData::Field { receiver, .. } = &self.body.exprs[callee] else {
+            return self.trap(
+                b,
+                expr,
+                vec!["internal error: a cast with no receiver".to_owned()],
+            );
+        };
+        let (Ty::RawPtr { pointee: from, .. }, Ty::RawPtr { pointee: to, .. }, Some(op)) = (
+            self.ty(*receiver),
+            self.ty(expr),
+            arg_ops.into_iter().next(),
+        ) else {
+            return self.trap(
+                b,
+                expr,
+                vec!["internal error: a cast of no pointer".to_owned()],
+            );
+        };
+        let step = match &*from {
+            same if *same == *to => CastStep::Same,
+            Ty::Array { elem, .. } if **elem == *to => CastStep::FirstElement,
+            _ => {
+                let (from_text, to_text) = hir::ty::display_pair(self.db, &from, &to);
+                CastStep::Unfollowable {
+                    from: from_text,
+                    to: to_text,
+                }
+            }
+        };
+        let dest = b.temp(self.ty(expr));
+        b.push_assign(dest, ValueExpr::PtrCast { op, step }, expr);
+        Operand::Copy(dest.into())
     }
 
     /// `x.into::<T>()` and `x.try_into::<T>()`: no call. `into` is a

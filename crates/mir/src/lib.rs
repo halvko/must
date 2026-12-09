@@ -203,6 +203,23 @@ pub struct Place {
     pub projection: Vec<ProjElem>,
 }
 
+/// How the machine follows a [`ValueExpr::PtrCast`]: only casts that land
+/// on a place it can name (TODO: halvko/must#317: follow every cast
+/// through the byte layout).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CastStep {
+    /// To the same type.
+    Same,
+    /// From an array to its element type: to element 0. Two levels
+    /// (`[[T; M]; N]` to `T`) are not followed, because the machine steps
+    /// pointers within one array and could not walk on into the next row.
+    FirstElement,
+    /// Any other cast, judged by the two pointee types as the body writes
+    /// them, where a type parameter matches only itself (TODO:
+    /// halvko/must#334: decide per instance).
+    Unfollowable { from: String, to: String },
+}
+
 /// One step of a [`Place`] projection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProjElem {
@@ -299,6 +316,12 @@ pub enum ValueExpr {
     Convert {
         op: Operand,
         to: Scalar,
+    },
+    /// `p.cast::<U>()`: the operand pointer, retyped; `step` says how the
+    /// machine follows it.
+    PtrCast {
+        op: Operand,
+        step: CastStep,
     },
     /// Whether the integer or `char` operand is a value of `to`: the test
     /// `x.try_into::<T>()` branches on.
