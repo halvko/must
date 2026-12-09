@@ -513,10 +513,6 @@ pub struct Machine<'db, M> {
     /// Every provenance a pointer into each allocation was exposed with: a
     /// pointer `from_addr` returns may go through any of them.
     exposed_tags: FxHashMap<AllocId, Vec<Provenance>>,
-    /// Allocations where an access through a pointer `from_addr` returned
-    /// had to guess its borrow (#294). Any aliasing failure there may come
-    /// from a wrong guess, so it stops the run instead of reporting UB.
-    guessed_in: FxHashSet<AllocId>,
 }
 
 impl<'db> Machine<'db, ConstMode> {
@@ -556,7 +552,6 @@ impl<'db, M: Mode> Machine<'db, M> {
             exposed_places: Vec::new(),
             exposed_addresses: Default::default(),
             exposed_tags: FxHashMap::default(),
-            guessed_in: FxHashSet::default(),
             next_alloc: 0,
         }
     }
@@ -4080,6 +4075,20 @@ struct BorrowNode {
 impl BorrowNode {
     /// Whether an access at `path` through this node is allowed.
     fn permits(&self, access: Access, path: &[PathElem]) -> bool {
+        self.covers(path) && self.state_permits(access, path)
+    }
+
+    /// Whether `path` lies inside the place this node was minted over
+    /// (M10, #318): a borrow's pointer reaches its own place and nothing
+    /// beside it, as in Tree Borrows' range rule. An allocation's root
+    /// (empty path) covers everything.
+    fn covers(&self, path: &[PathElem]) -> bool {
+        path.starts_with(&self.path)
+    }
+
+    /// Whether the node's state allows an access at `path`, ignoring where
+    /// the access lands.
+    fn state_permits(&self, access: Access, path: &[PathElem]) -> bool {
         match self.state {
             NodeState::Unique => true,
             NodeState::Frozen => access == Access::Read || self.spares_write_to(path),
@@ -4170,6 +4179,15 @@ enum Access {
     Write,
 }
 
+impl Access {
+    fn verb(self) -> &'static str {
+        match self {
+            Access::Read => "read",
+            Access::Write => "write",
+        }
+    }
+}
+
 impl<M: Mode> Machine<'_, M> {
     /// The root node of `alloc`, created on first use.
     fn borrow_root(&mut self, alloc: AllocId) -> BorrowTag {
@@ -4238,9 +4256,8 @@ impl<M: Mode> Machine<'_, M> {
 
     /// The node an access through a pointer `from_addr` returned goes
     /// through (#294): of the provenances exposed in `alloc` that permit
-    /// the access, the one that changes the fewest other borrows; when none
-    /// does, a guess, preferring those covering `path`. `None` when no safe
-    /// borrow ever covered `alloc`.
+    /// the access, the one that changes the fewest other borrows. `None`
+    /// when no safe borrow ever covered `alloc`.
     fn resolve_exposed(
         &mut self,
         alloc: AllocId,
@@ -4261,57 +4278,49 @@ impl<M: Mode> Machine<'_, M> {
             return Ok(Some(only));
         }
         if permitted.is_empty() {
-            // None permits it: the deepest, preferring one that covers the
-            // place, whose report is the UB.
-            let report = self.exposed_nodes(alloc, root).max_by_key(|&tag| {
-                let covers = path.starts_with(&self.borrow_nodes[tag.0 as usize].path);
-                (covers, self.depth(tag))
-            });
+            // None permits it. If one covers the place, the deepest such
+            // reports why its state refuses the access.
+            let report = self
+                .exposed_nodes(alloc, root)
+                .filter(|&tag| self.borrow_nodes[tag.0 as usize].covers(path))
+                .max_by_key(|&tag| self.depth(tag));
             return match report {
                 Some(tag) => Ok(Some(tag)),
-                None => Err(self.internal_error(
-                    "a pointer `from_addr` returned points into an allocation nothing was \
-                     exposed in"
-                        .to_owned(),
-                    Some((loc.clone(), origin)),
-                )),
+                None => Err(EvalError {
+                    kind: EvalErrorKind::UndefinedBehavior,
+                    message: format!(
+                        "{} through a pointer `from_addr` returned, but no pointer exposed in \
+                         this allocation reaches this place",
+                        access.verb()
+                    ),
+                    origin: Some((loc.clone(), origin)),
+                    notes: Vec::new(),
+                }),
             };
         }
         // Choose the node whose access changes the fewest borrows: one
         // whose changed borrows every other choice changes too, so no later
-        // access needs a different choice. Usually the nodes form one chain
-        // of reborrows and that is the deepest.
+        // access needs a different choice. One always exists: every
+        // candidate covers `path` (#318), so what each spares is a prefix
+        // of one chain of borrows, and the prefixes nest.
         let changed: Vec<FxHashSet<BorrowTag>> = permitted
             .iter()
             .map(|&tag| self.changed_by(tag, alloc, access, path))
             .collect();
-        let candidates = || permitted.iter().copied().zip(&changed);
-        let covers = |tag: BorrowTag| path.starts_with(&self.borrow_nodes[tag.0 as usize].path);
-        let best = candidates()
+        let best = permitted
+            .iter()
+            .copied()
+            .zip(&changed)
             .filter(|(_, mine)| changed.iter().all(|other| mine.is_subset(other)))
             .map(|(tag, _)| tag)
             .max_by_key(|&tag| self.depth(tag));
-        if let Some(best) = best {
-            return Ok(Some(best));
-        }
-        // No choice is best: which one keeps the program defined depends
-        // on what the program does next. Guess, preferring a borrow that
-        // covers the place (a borrow of another element permits the access
-        // too, #318, but did not name this place), then the one changing
-        // the fewest; the allocation remembers the guess (`guessed_in`).
-        let guess = candidates()
-            .max_by_key(|&(tag, mine)| {
-                (covers(tag), std::cmp::Reverse(mine.len()), self.depth(tag))
-            })
-            .map(|(tag, _)| tag);
-        let Some(guess) = guess else {
-            return Err(self.internal_error(
-                "no exposed borrow to guess among, though several permit the access".to_owned(),
+        match best {
+            Some(best) => Ok(Some(best)),
+            None => Err(self.internal_error(
+                "no exposed borrow changes the fewest borrows for this access".to_owned(),
                 Some((loc.clone(), origin)),
-            ));
-        };
-        self.guessed_in.insert(alloc);
-        Ok(Some(guess))
+            )),
+        }
     }
 
     /// The nodes of `alloc` an access may change. A read scans only the
@@ -4451,25 +4460,16 @@ impl<M: Mode> Machine<'_, M> {
             notes: notes.clone(),
         };
         let node = &self.borrow_nodes[tag.0 as usize];
-        if !node.permits(access, path) {
-            if self.guessed_in.contains(&alloc) {
-                return Err(EvalError {
-                    kind: EvalErrorKind::Runtime,
-                    message: "the interpreter cannot tell whether this access is defined: an \
-                              earlier access through a pointer `from_addr` returned into this \
-                              allocation could go through several exposed borrows, and the \
-                              interpreter had to guess which"
-                        .to_owned(),
-                    origin: Some((loc.clone(), origin)),
-                    notes,
-                });
-            }
+        let verb = access.verb();
+        if !node.covers(path) {
+            return Err(ub(&format!(
+                "{verb} outside the place this borrow covers: a pointer derived from a \
+                 borrow reaches only the place that borrow was made of"
+            )));
+        }
+        if !node.state_permits(access, path) {
             return Err(ub(&match node.state {
                 NodeState::Disabled => {
-                    let verb = match access {
-                        Access::Read => "read",
-                        Access::Write => "write",
-                    };
                     format!(
                         "{verb} through a borrow that is no longer valid: the value was \
                          borrowed again, written through another borrow, or moved away, \

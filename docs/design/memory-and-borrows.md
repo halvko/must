@@ -71,16 +71,19 @@
 - **M10** Tree Borrows' structure, strictly: the shape, not Rust's policy. Three commitments: a
   tree of provenance, not a stack; per-node, per-location permission state machines driven by
   access, which buys read-read reordering for the planned optimizer; and a raw borrow inherits
-  its parent's node, forced by M08. Posture: more UB than TB wherever Must is unsure, relaxed
-  additively. Specifically, no reservation phase at launch and `&mut` starts `Unique`; Rust
-  cannot do this because of two-phase borrows, Must can because a `.&mut` operand's access
-  begins at the call (G24), which made them unnecessary, and relaxing later is pure UB removal.
-  The licence this buys is kept: a `&mut` counts as written from its mint, so it may be written
-  spuriously (a store hoisted out of a loop that may not run, a read-modify-write made
-  unconditional), and a foreign read after the mint ends its write permission. Rust loses this
-  to the `Reserved` state. Underneath, everything lives by access. The borrow checker is what
-  makes safe references appear to live by existence, statically. The aliasing model is the
-  dynamic layer and must not know about lifetimes.
+  its parent's node, forced by M08. A borrow's node covers only the place it was minted over, as
+  in Tree Borrows' range rule: a pointer reaches the place of the innermost borrow it was taken
+  through, and an access outside it is UB. One taken through no borrow (off a local's or
+  static's name, or returned by `alloc_array`) reaches its whole allocation. Posture: more UB
+  than TB wherever Must is unsure, relaxed additively. Specifically, no reservation phase at
+  launch and `&mut` starts `Unique`; Rust cannot do this because of two-phase borrows, Must can
+  because a `.&mut` operand's access begins at the call (G24), which made them unnecessary, and
+  relaxing later is pure UB removal. The licence this buys is kept: a `&mut` counts as written
+  from its mint, so it may be written spuriously (a store hoisted out of a loop that may not
+  run, a read-modify-write made unconditional), and a foreign read after the mint ends its write
+  permission. Rust loses this to the `Reserved` state. Underneath, everything lives by access.
+  The borrow checker is what makes safe references appear to live by existence, statically. The
+  aliasing model is the dynamic layer and must not know about lifetimes.
 - **M11** The aliasing tree is path-granular and reads are path-exact. Every node carries the
   element path it was minted over, and a foreign node reacts only when the two paths overlap
   (one is a prefix of the other), so disjoint fields and elements of one allocation are
@@ -156,11 +159,12 @@
   (closing brace, `break`, `continue`), and a borrow still live there is refused at the exit.
   A `match` arm is a storage scope of its own; the scrutinee's temporary belongs to the block
   around the `match`.
-- **M20** Address-of pins the place the address was taken of and no more, except that arrays
-  are contiguous and `add` walks them: a pointer to an element pins its whole array, a pointer
-  to a field pins only the field. Materializing a temporary's root is therefore the simple
-  correct choice; copying a field-projected prefix instead is an optimization no program can
-  observe, and belongs to a MIR pass.
+- **M20** Address-of pins the place the address was taken of and no more, except that arrays are
+  contiguous and `add` walks them: a pointer to an element pins its whole array, a pointer to a
+  field pins only the field. (A pointer taken through a borrow of one element cannot walk to the
+  others, M10, but the whole array stays pinned.) Materializing a temporary's root is therefore
+  the simple correct choice; copying a field-projected prefix instead is an optimization no
+  program can observe, and belongs to a MIR pass.
 - **M21** A move leaves its storage uninitialized: the allocation stays, so a pointer into it
   is not dangling, but nothing may be read there until a whole write gives it a value again.
   Statically that is M16's one fact per binding consulted at every mention, not only at a
@@ -201,16 +205,16 @@
   `add`'s or `offset`'s job. Inside the prelude `[i]` is the element step itself, which `index`
   is written with.
 
-- **M25** Exposure (#294). `p.expose() -> usize` is safe and exposes `p`'s allocation.
-  `unsafe from_addr::<T>(a)` is valid only into a still-exposed allocation, with no more
-  permission than some pointer exposed in that allocation had. `unsafe q.with_addr(p)` is
-  `p`'s address with `q`'s provenance. Addresses keep M03's `==` rule: the same place has
-  the same address, and non-overlapping places of nonzero size in live allocations have
-  different ones; whether a place and one inside it share an address is unspecified, as are
-  order and differences. Never-exposed allocations lose no optimization. The interpreter's
-  addresses are opaque: it follows only addresses `expose` returned (#317). When no single
-  exposed borrow changes the fewest borrows for an access, it guesses one (#320); after
-  that, an aliasing failure in the allocation stops the run instead of reporting UB.
+- **M25** Exposure (#294). `p.expose() -> usize` is safe and exposes `p`'s allocation. `unsafe
+  from_addr::<T>(a)` is valid only into a still-exposed allocation, with no more permission than
+  some pointer exposed in that allocation had for the place it accesses. `unsafe q.with_addr(p)`
+  is `p`'s address with `q`'s provenance. Addresses keep M03's `==` rule: the same place has the
+  same address, and non-overlapping places of nonzero size in live allocations have different
+  ones; whether a place and one inside it share an address is unspecified, as are order and
+  differences. Never-exposed allocations lose no optimization. The interpreter's addresses are
+  opaque: it follows only addresses `expose` returned (#317). Of the exposed borrows that permit
+  an access, it goes through the one that changes the fewest others; one always exists, since
+  all of them cover the place (M10).
 
 ### Ruled, not built
 

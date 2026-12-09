@@ -1249,3 +1249,82 @@ static g = fn() -> usize {
         "#]],
     );
 }
+
+// ---- a borrow covers only its own place (M10, #318) ---------------------
+
+#[test]
+fn a_pointer_stepped_out_of_an_element_borrow_cannot_read_the_sibling() {
+    check_run(
+        r#"
+static f = fn () -> usize {
+    let a: [usize; 2] = [1, 2];
+    let r = a[0].&;
+    unsafe { add(r.*.&raw, 1).* }
+};
+"#,
+        "f()",
+        expect![[r#"
+            error[UndefinedBehavior]: read outside the place this borrow covers: a pointer derived from a borrow reaches only the place that borrow was made of
+              note: this borrow was created here
+        "#]],
+    );
+}
+
+#[test]
+fn copy_from_an_element_borrow_cannot_read_past_the_element() {
+    check_run(
+        r#"
+static f = fn () -> u8 {
+    let mut a: [u8; 2] = [1, 2];
+    let mut b: [u8; 2] = [0, 0];
+    let m = a[0].&mut;
+    unsafe { copy(m.*.&raw, b[0].&raw, 2); }
+    b[1]
+};
+"#,
+        "f()",
+        expect![[r#"
+            error[UndefinedBehavior]: read outside the place this borrow covers: a pointer derived from a borrow reaches only the place that borrow was made of
+              note: this borrow was created here
+        "#]],
+    );
+}
+
+#[test]
+fn a_pointer_into_a_borrowed_field_reaches_everything_inside_it() {
+    check_run(
+        r#"
+type S = struct { xs: [usize; 2], n: usize };
+static f = fn () -> usize {
+    let mut s = S(struct { xs = [1, 2], n = 3 });
+    let m = s.xs.&mut;
+    unsafe { add(m.*[0].&raw, 1).* = 5; }
+    s.xs[1] + s.n
+};
+"#,
+        "f()",
+        expect![[r#"
+            => 8
+        "#]],
+    );
+}
+
+#[test]
+fn a_pointer_off_a_locals_name_reaches_the_whole_local() {
+    // No borrow is involved: `a[1].&raw` has the local's own provenance.
+    check_run(
+        r#"
+static f = fn () -> usize {
+    let mut a: [usize; 2] = [1, 2];
+    let m = a.&mut;
+    m.*[1] = 3;
+    unsafe { offset(a[1].&raw, -1).* = 4; }
+    a[0] + a[1]
+};
+"#,
+        "f()",
+        expect![[r#"
+            => 7
+        "#]],
+    );
+}
