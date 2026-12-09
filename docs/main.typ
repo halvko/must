@@ -1189,6 +1189,13 @@ allocation's address with the path extended — `p.*.x.&raw` hands out the
 very place `p` points to, one field in; no copy is materialized on the
 way.
 
+A pointer reaches the place of the innermost borrow it was taken through.
+With `m = a[1].&mut`, `offset(m.*.&raw, -1)` addresses `a[0]`, but
+reading or writing through it is undefined behavior; so is a two-element
+`copy` from `r.*.&raw` with `r = a[0].&`. A pointer taken through no
+borrow (off a local's or static's name, like `a[1].&raw`, or returned by
+`alloc_array`) reaches its whole allocation.
+
 `x.&raw` on a local is the address of that frame slot, for that frame's
 lifetime — and no longer. Nothing here promises stable addresses for locals
 beyond their frame's life, nor address preservation across copies: copying a
@@ -1364,11 +1371,12 @@ foreign API).
 - `from_addr::<T>(a)` is `unsafe` and returns a `T.&raw` at address `a`.
   It is valid only if `a` lies in an allocation that is still exposed, and
   it never has more permission than some pointer exposed in that
-  allocation: in an allocation only ever exposed through `.&`, it is
-  read-only.
+  allocation had for the place it accesses: in an allocation only ever
+  exposed through `.&`, it is read-only, and a pointer exposed through
+  `a.y.&mut` lets it write `a.y` but not `a.x`.
 - `q.with_addr(p)` is `unsafe` and returns `p`'s address with `q`'s
-  provenance, so the result has `q`'s permission and may only be used
-  within `q`'s allocation. `p` must point into it.
+  provenance, so the result has `q`'s permission and reaches only what `q`
+  reaches. `p` must point into `q`'s allocation.
 
 The same place always has the same address, and two places of nonzero
 size in live allocations that do not overlap have different addresses.
@@ -1381,11 +1389,7 @@ Addresses exist only at run time, so `expose` and `from_addr` are refused
 in a const context.
 
 The interpreter follows only an address `expose` returned. At an address
-reached by arithmetic it stops with an error. When an access through
-such a pointer could go through several exposed borrows and no single
-one of them changes the fewest borrows, it guesses one. After a guess,
-an access in that allocation that breaks the borrow rules stops the run
-with an error instead of reporting undefined behavior.
+reached by arithmetic it stops with an error.
 
 ```must
 static main = fn () -> () {

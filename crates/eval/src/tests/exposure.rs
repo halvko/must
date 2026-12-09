@@ -311,12 +311,11 @@ static main = fn() -> usize {
 }
 
 #[test]
-fn from_addr_can_do_what_the_exposed_pointer_can() {
-    // `m` covers `a[1]`, and the pointer stepped out of it reaches `a[0]`
-    // the same way used directly and after a round trip.
-    // TODO: halvko/must#318: a borrow's provenance reaching only its own place.
-    for write in ["q.* = 5;", "from_addr::<usize>(q.expose()).* = 5;"] {
-        let program = format!(
+fn a_pointer_stepped_out_of_its_borrow_is_ub_directly_and_through_from_addr() {
+    // `m` covers `a[1]` only (#318), so the pointer stepped out of it
+    // reaches nothing, used directly or after a round trip.
+    let program = |write: &str| {
+        format!(
             r#"
 static main = fn() -> usize {{
     let mut a: [usize; 2] = [1, 2];
@@ -326,15 +325,49 @@ static main = fn() -> usize {{
     m.*
 }};
 "#
-        );
-        check_run(
-            &program,
-            "main()",
-            expect![[r#"
-                => 2
-            "#]],
-        );
-    }
+        )
+    };
+    check_run(
+        &program("q.* = 5;"),
+        "main()",
+        expect![[r#"
+            error[UndefinedBehavior]: write outside the place this borrow covers: a pointer derived from a borrow reaches only the place that borrow was made of
+              note: this borrow was created here
+        "#]],
+    );
+    check_run(
+        &program("from_addr::<usize>(q.expose()).* = 5;"),
+        "main()",
+        expect![[r#"
+            error[UndefinedBehavior]: write through a pointer `from_addr` returned, but no pointer exposed in this allocation reaches this place
+        "#]],
+    );
+}
+
+#[test]
+fn from_addr_cannot_write_a_field_only_a_sibling_borrow_may_write() {
+    // `a.y` is exposed through `.&mut`, `a.x` only through `.&`. The
+    // `.&mut` of `a.y` permits no write to `a.x` (#318), so the write
+    // goes through the shared borrow and is UB.
+    check_run(
+        r#"
+type P = struct { x: usize, y: usize };
+static main = fn() -> usize {
+    let mut a = P(struct { x = 1, y = 2 });
+    let r = a.x.&;
+    let ax = r.*.&raw.expose();
+    let m = a.y.&mut;
+    let _ = m.*.&raw.expose();
+    unsafe { from_addr::<usize>(ax).* = 5; }
+    a.x
+};
+"#,
+        "main()",
+        expect![[r#"
+            error[UndefinedBehavior]: write through a shared borrow — only `.&mut` may write through a borrow
+              note: this borrow was created here
+        "#]],
+    );
 }
 
 #[test]
@@ -393,10 +426,9 @@ static main = fn() -> usize {
 }
 
 #[test]
-fn from_addr_guesses_the_covering_borrow_when_no_choice_is_best() {
-    // The root, `mx` and `my` all permit the read, and each would freeze a
-    // borrow another leaves alone. `whole` comes from the root, the only
-    // borrow covering the record, so the interpreter guesses the root.
+fn from_addr_reads_a_record_through_the_only_borrow_covering_it() {
+    // `mx` and `my` cover one field each (#318), so the read of the whole
+    // record goes through the root, which `whole` came from.
     check_run(
         r#"
 type P = struct { x: usize, y: usize };
@@ -420,10 +452,33 @@ static main = fn() -> usize {
 }
 
 #[test]
-fn from_addr_asks_every_exposed_borrow_before_those_that_cover_the_place() {
-    // `ax` comes from the root, the only borrow covering `a.x`, but a
-    // write through it would invalidate `m`, which is used later. `my` also
-    // permits the write and invalidates nothing `m` needs.
+fn from_addr_to_a_place_no_exposed_borrow_covers_is_ub() {
+    // The only pointer exposed is a borrow of `a.y` carrying `a.x`'s
+    // address: `a.x` is in the allocation, but no exposed pointer reaches it.
+    check_run(
+        r#"
+type P = struct { x: usize, y: usize };
+static main = fn() -> usize {
+    let mut a = P(struct { x = 1, y = 2 });
+    let px = a.x.&raw;
+    let m = a.y.&mut;
+    let ax = unsafe { m.*.&raw.with_addr(px) }.expose();
+    unsafe { from_addr::<usize>(ax).* }
+};
+"#,
+        "main()",
+        expect![[r#"
+            error[UndefinedBehavior]: read through a pointer `from_addr` returned, but no pointer exposed in this allocation reaches this place
+        "#]],
+    );
+}
+
+#[test]
+fn a_from_addr_write_through_the_root_invalidates_a_wider_borrow() {
+    // `a.x` is covered only by the root among the exposed borrows, so the
+    // write goes through it and disables all of `m`.
+    // TODO: halvko/must#332: per-location state inside a node; this
+    // should give 8.
     check_run(
         r#"
 type P = struct { x: usize, y: usize };
@@ -433,110 +488,51 @@ static main = fn() -> usize {
     let m = a.&mut;
     let my = m.*.y.&mut;
     let _ = my.*.&raw.expose();
-    let p: usize.&raw = unsafe { from_addr(ax) };
-    unsafe { p.* = 5; }
+    unsafe { from_addr::<usize>(ax).* = 5; }
     m.*.y = 3;
     a.x + a.y
 };
 "#,
         "main()",
         expect![[r#"
-            => 8
+            error[UndefinedBehavior]: write through a borrow that is no longer valid: the value was borrowed again, written through another borrow, or moved away, while this borrow was still live
+              note: this borrow was created here
+              note: invalidated here — the value was borrowed again, written through another borrow, or moved away
         "#]],
     );
 }
 
 #[test]
-fn from_addr_goes_through_a_borrow_of_another_element_when_it_changes_nothing() {
-    // `a[0]` is covered only by the root, but a write through it would
-    // invalidate `m`, which is used later. `m1` permits the write and
-    // changes nothing, as `q` used directly does.
-    // TODO: halvko/must#318: a borrow's provenance reaching only its own
-    // place.
+fn with_addr_reaches_only_what_the_receiver_reaches() {
+    // `q` was taken through a borrow of `a[1]`, so `q.with_addr(p)` reaches
+    // `a[1]` and not `a[0]`.
+    let program = |target: &str| {
+        format!(
+            r#"
+static main = fn() -> usize {{
+    let a: [usize; 2] = [1, 2];
+    let p = {target}.&raw;
+    let r = a[1].&;
+    let q = r.*.&raw;
+    let s = unsafe {{ q.with_addr(p) }};
+    unsafe {{ s.* }}
+}};
+"#
+        )
+    };
     check_run(
-        r#"
-static main = fn() -> usize {
-    let mut a: [usize; 2] = [1, 2];
-    let _ = a.&raw.expose();
-    let m = a.&mut;
-    let m1 = m.*[1].&mut;
-    let q = unsafe { offset(m1.*.&raw, -1) };
-    unsafe { q.* = 5; }
-    unsafe { from_addr::<usize>(q.expose()).* = 5; }
-    m.*[1]
-};
-"#,
+        &program("a[1]"),
         "main()",
         expect![[r#"
             => 2
         "#]],
     );
-}
-
-#[test]
-fn a_wrong_guess_stops_the_run_instead_of_reporting_ub() {
-    // Going through `mx` would have kept it writable; the interpreter
-    // guessed the root, which froze it.
-    // TODO: halvko/must#320: the interpreter guesses the borrow; this
-    // should give 7 + 2.
     check_run(
-        r#"
-type P = struct { x: usize, y: usize };
-static main = fn() -> usize {
-    let mut a = P(struct { x = 1, y = 2 });
-    let whole = a.&raw.expose();
-    let mx = a.x.&mut;
-    let my = a.y.&mut;
-    let _ = mx.*.&raw.expose();
-    let _ = my.*.&raw.expose();
-    let p: P.&raw = unsafe { from_addr(whole) };
-    let v = unsafe { p.* };
-    mx.* = 7;
-    mx.* + v.y
-};
-"#,
+        &program("a[0]"),
         "main()",
         expect![[r#"
-            error[Runtime]: the interpreter cannot tell whether this access is defined: an earlier access through a pointer `from_addr` returned into this allocation could go through several exposed borrows, and the interpreter had to guess which
+            error[UndefinedBehavior]: read outside the place this borrow covers: a pointer derived from a borrow reaches only the place that borrow was made of
               note: this borrow was created here
-              note: suspended here — the place was read while this exclusive borrow was live
-        "#]],
-    );
-}
-
-#[test]
-fn an_access_after_a_guess_in_the_allocation_stops_the_run() {
-    // The read guesses `my`, which suspends `mx`; the write through `ax`
-    // can then only go through `my`, and disables `n`. Going through `mx`
-    // both times keeps `n` valid.
-    // TODO: halvko/must#320: the interpreter guesses the borrow; this
-    // should give 7 + 2.
-    check_run(
-        r#"
-type P = struct { x: usize, y: usize };
-static main = fn() -> usize {
-    let mut a = P(struct { x = 1, y = 2 });
-    let t = a.&mut;
-    let whole = t.*.&raw.expose();
-    let u = a.&mut;
-    let n = u.*.x.&mut;
-    let mx = n.*.&mut;
-    let k = u.*.y.&mut;
-    let k2 = k.*.&mut;
-    let my = k2.*.&mut;
-    let ax = mx.*.&raw.expose();
-    let _ = my.*.&raw.expose();
-    let v = unsafe { from_addr::<P>(whole).* };
-    unsafe { from_addr::<usize>(ax).* = 5; }
-    n.* = 7;
-    a.x + v.y
-};
-"#,
-        "main()",
-        expect![[r#"
-            error[Runtime]: the interpreter cannot tell whether this access is defined: an earlier access through a pointer `from_addr` returned into this allocation could go through several exposed borrows, and the interpreter had to guess which
-              note: this borrow was created here
-              note: invalidated here — the value was borrowed again, written through another borrow, or moved away
         "#]],
     );
 }
