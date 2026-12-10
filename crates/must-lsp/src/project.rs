@@ -207,10 +207,15 @@ name = "aoc"
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, "").unwrap();
         }
-        let files: Vec<String> = (library_files(&root).unwrap().iter())
-            .map(|path| path.strip_prefix(&root).unwrap().display().to_string())
+        // `Path` compares by component: `a/b.must` is `a\b.must` on Windows.
+        let walked = library_files(&root).unwrap();
+        let files: Vec<&Path> = (walked.iter())
+            .map(|path| path.strip_prefix(&root).unwrap())
             .collect();
-        assert_eq!(files, ["a/b.must", "a/c/d.must", "main.must"]);
+        assert_eq!(
+            files,
+            ["a/b.must", "a/c/d.must", "main.must"].map(Path::new)
+        );
         assert_eq!(find_root(&root.join("a/c/d.must")), Some(root.clone()));
         assert_eq!(
             find_root(&root.join("inner/lib.must")),
