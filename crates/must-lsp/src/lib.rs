@@ -13,6 +13,7 @@ pub mod check;
 pub mod cli;
 pub mod compile;
 pub mod dap;
+pub mod file_uri;
 mod from_proto;
 mod pool;
 pub mod project;
@@ -696,7 +697,7 @@ impl GlobalState {
     // with its library; it stays loaded by itself (`Membership::Unknown`).
     fn refresh_membership(&mut self, uri: &lsp_types::Uri, file: SourceFile) -> bool {
         let standalone =
-            from_proto::file_path(uri).is_some_and(|path| project::find_root(&path).is_none());
+            file_uri::to_path(uri).is_some_and(|path| project::find_root(&path).is_none());
         let membership = if standalone {
             base_db::Membership::Standalone
         } else {
@@ -1557,10 +1558,11 @@ mod tests {
             "a `must.toml` above {} would make every file here a project's",
             base.display()
         );
-        let doc = uri(&format!("file://{}/main.must", dir.display()));
-        let other = uri(&format!("file://{}/other.must", dir.display()));
+        let file = |path: &std::path::Path| file_uri::from_path(path).unwrap();
+        let doc = file(&dir.join("main.must"));
+        let other = file(&dir.join("other.must"));
         // Outside the manifest the test writes, so it must never be republished.
-        let elsewhere = uri(&format!("file://{}/main.must", away.display()));
+        let elsewhere = file(&away.join("main.must"));
         // What the client was sent: each document's messages and version.
         let publications = |state: &GlobalState| -> Vec<(String, Vec<String>, Option<i32>)> {
             quiesce(state);
@@ -1601,7 +1603,7 @@ mod tests {
             &mut state,
             lsp_types::CreateFilesParams {
                 files: vec![lsp_types::FileCreate {
-                    uri: format!("file://{}", manifest.display()),
+                    uri: file(&manifest).as_str().to_owned(),
                 }],
             },
         );
@@ -1612,7 +1614,7 @@ mod tests {
             &mut state,
             lsp_types::DidChangeWatchedFilesParams {
                 changes: vec![lsp_types::FileEvent {
-                    uri: uri(&format!("file://{}", manifest.display())),
+                    uri: file(&manifest),
                     typ: lsp_types::FileChangeType::DELETED,
                 }],
             },

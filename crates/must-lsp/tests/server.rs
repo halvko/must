@@ -1375,7 +1375,9 @@ fn a_standalone_file_offers_to_create_its_manifest() {
             })
             .unwrap_or_default()
     };
-    let file = uri("file:///standalone.must");
+    // Not created: only the absence of a `must.toml` above it matters.
+    let dir = std::env::temp_dir().join(format!("must-standalone-{}", std::process::id()));
+    let file = must_lsp::file_uri::from_path(&dir.join("standalone.must")).unwrap();
     let text = r#"
 use util::a;
 static main = fn {};
@@ -1432,7 +1434,7 @@ static main = fn {};
         Some(lsp_types::DocumentChanges::Operations(vec![
             lsp_types::DocumentChangeOperation::Op(lsp_types::ResourceOp::Create(
                 lsp_types::CreateFile {
-                    uri: "file:///must.toml".parse().unwrap(),
+                    uri: must_lsp::file_uri::from_path(&dir.join("must.toml")).unwrap(),
                     options: Some(lsp_types::CreateFileOptions {
                         overwrite: Some(false),
                         ignore_if_exists: Some(true),
