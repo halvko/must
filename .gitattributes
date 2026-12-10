@@ -1,0 +1,3 @@
+# LF everywhere, Windows checkouts included: tests compare exact bytes
+# (expected output, the grammar's hash), and a CRLF checkout changes them.
+* text=auto eol=lf
