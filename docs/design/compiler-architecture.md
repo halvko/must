@@ -67,6 +67,13 @@
 - **X18** Intricate checkers stay separate. A checker's whole output is diagnostics, so
   deleting it leaves the language compiling the same programs minus the rejections. That is
   what makes a checker reimplementable if its approach is wrong.
+- **X19** Layout lives above the checker. hir carries the layout rule a declaration names
+  (G32) and nothing else about bytes. The `layout` crate, above hir and below MIR, judges
+  whether a rule can give each declaration bytes (T25), per declaration and never per
+  instance, and its errors trap like hir's. It answers sizes and offsets as a query, never a
+  pass: MIR keeps a layout call as a question, and const evaluation and each backend ask it on
+  their own target. A plain type's layout can be chosen as late as the backend likes; an
+  `ordered` type's is the same whenever it is asked. A layout never feeds a type.
 
 ## Discarded
 
@@ -90,8 +97,10 @@
 - **An LIR is built** — that is where re-derived type arguments get fixed and guaranteed
   optimizations live. Rule the aliasing model first: removing UB later invalidates
   optimizations already shipped. **X06 X10 X12**
-- **Layout, tuples or FFI make field order observable** — MIR's order is name-sorted and
-  definition order does not exist at that boundary. Fix it then. **X14**
+- **Tuples make field order observable** — MIR's order is name-sorted and definition order
+  does not exist at that boundary. Fix it then. An `ordered` type's order already is
+  observable: its byte offsets come from the `layout` crate (T25, X19), which a backend must
+  use in place of MIR's order (halvko/must#307). **X14**
 - **Diagnostic codes get a customer** — a way to suppress a lint, or a way to reword without
   breaking anyone matching output. Message text is load-bearing today. **X16**
 - **Someone will pay for lifetime-aware selection** — the four costs under Discarded are the

@@ -202,6 +202,14 @@
   whole contract, so the type is written in full and nothing else is: no initializer (a
   written one makes it an ordinary item), a fn type only, no `_`, an unwritten return type
   is `()`. Calling it costs what its fn type says (T19), not more because it is `extern`.
+- **G32** A fixed layout is an argument of the type literal's keyword, before any binder:
+  `type Iovec = struct(ordered) { buf: u8.&raw, len: usize };`,
+  `type Errno = enum(ordered, u16) { Success, TooBig };` and `struct(ordered)::<T> { .. }`
+  (T25). The rule is named and required, like the enum's tag type, so a later rule gets a
+  name of its own. A layout fixes bytes, not linkage, so it is not spelled `extern`. Only a
+  `type` declaration's literal takes one, not a record value or a structural record type. A
+  tag on a struct, an enum without one, and a payload on an `ordered` enum's variant are
+  refused.
 - **G33** An `export` item is a value this side defines and the host calls by name:
   `unsafe export("_start") static start = fn () -> () { ... };`. The name is a required
   string literal, the other side's spelling, so it need not be a Must name. Unlike an
@@ -210,14 +218,14 @@
   only when the host calls it). Only a `static` takes the marker, it comes before the keyword
   and after `unsafe`, and an item is `extern` or `export`, never both. The value is one
   function: not data, not generic. Export names are library-wide (M05): two items exporting
-  one name are both an error. Which types the signature may hold is the backend's call, as
-  for an `extern` (P05). The signature is the host's contract: an argument its type does not
-  hold is the host's error, and nothing checks it. Declaring an export is a vouch, written
-  `unsafe` as for an `extern` (G22), but for the name, not the signature: an exported name
-  is global to the host, and on a native target to the linker, where it can replace a symbol
-  other code relies on (`alloc`). The author vouches that nothing relying on the name breaks.
-  A wasm export cannot replace anything, but the rule is the same on every target. The names
-  a backend exports for its own host are that backend's, refused when it compiles (P06).
+  one name are both an error. Which types the signature may hold is the backend's call (P05),
+  unlike an `extern`'s, which T25 lists. The signature is the host's contract: an argument its
+  type does not hold is the host's error, and nothing checks it. Declaring an export is a vouch,
+  written `unsafe` as for an `extern` (G22), but for the name, not the signature: an exported
+  name is global to the host, and on a native target to the linker, where it can replace a
+  symbol other code relies on (`alloc`). The author vouches that nothing relying on the name
+  breaks. A wasm export cannot replace anything, but the rule is the same on every target. The
+  names a backend exports for its own host are that backend's, refused when it compiles (P06).
 - **G30** An import is an item: `use file::name;`, `use dir::file::name;`, or a braced list
   `use file::{a, b as c};` (trailing comma tolerated, G02). Everything before the imported
   names is a file path (directories, then the file), each segment ending in `::`; the imported

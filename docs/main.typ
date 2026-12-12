@@ -529,6 +529,10 @@ value — same representation, structural equality under the hood. The type
 system alone keeps `Point` and bare records apart, so erased equality is
 only ever asked between two values of the same nominal type.
 
+A type that holds itself by value, through a field, a variant payload or
+an array element, has no size and is refused; it holds itself through a
+pointer instead (`type Node = struct { next: Node.&raw }`).
+
 == Inherent members and dot-calls
 
 A `type` declaration may carry operations of its own, in a trailing `with`
@@ -1339,12 +1343,15 @@ growable vector and a typed arena).
   valid through any pointer.
 - `p.cast::<U>()` is safe and returns `p`'s address as a `U.&raw`, with
   `p`'s provenance and reach. Reading or writing through it is defined
-  where a `U` is at that address: after a cast to the same type, or from
-  an array to its element type, which points at element 0. What any
-  other cast points at is unspecified until layout is. The interpreter
-  stops at any other cast. It judges a cast by the types as written,
-  where a type parameter matches only itself: it follows `[T; N].&raw` to
-  `T`, and stops at `T.&raw` to `U` even when called with `T = U`.
+  where a `U` is at that address: after a cast to the same type, from
+  an array to its element type, which points at element 0, or to a `U`
+  that a fixed layout places there (a field of an `ordered` value
+  at its `offset_of`, an element of an array, as Addresses below says).
+  What any other cast points at is unspecified. The interpreter follows
+  only a cast to the same type or to an array's element type, and judges
+  it by the types as written, where a type parameter matches only
+  itself: it follows `[T; N].&raw` to `T`, and stops at `T.&raw` to `U`
+  even when called with `T = U`.
 - `dangling::<T>()` is safe: a `T.&raw` whose provenance allows no access,
   the stand-in for "no buffer yet" (there is no null). Its address is
   unspecified and may equal any other pointer's; any read or write through
@@ -1394,9 +1401,16 @@ The same place always has the same address, and two places of nonzero
 size in live allocations that do not overlap have different addresses.
 An array and its first element share an address. Whether another place
 and a place inside it (a record and a field) do is unspecified, and so
-are order and differences: there is no `size_of` to compute a correct
-address with. An allocation that is never exposed keeps every guarantee
-the compiler uses; only exposed ones pay.
+are order and differences, except where a fixed layout fixes them: a
+field of an `ordered` value is at the value's address plus its
+`offset_of`, and element `i` of an array (or `alloc_array` block) whose
+element type has a fixed layout is at the array's address (or the
+block's pointer) plus `i` times that type's size. These element types
+have a fixed layout: integers (their target width), `bool` (one byte),
+raw pointers (the target's pointer width), `ordered` types
+(`size_of`) and arrays of these (`N` times the element's size). An
+allocation that is never exposed keeps every guarantee the compiler
+uses; only exposed ones pay.
 Addresses exist only at run time, so `expose` and `from_addr` are refused
 in a const context.
 
@@ -2088,19 +2102,10 @@ for it to opt out of — one `Box`, both payload kinds.
 The answer is read off the *declaration*, not off the instantiated type.
 `Box` is summarized once — nothing in its own payloads has to be consumed,
 and its `T` reaches a payload — so a `Box::<X>` has to be consumed exactly
-when an `X` does. That is what makes a declaration which mentions itself
-answerable: in
-
-```must
-type Pair = struct::<T> { l: T, r: T };
-type Nest = enum::<T> { Cons(T, Nest::<Pair::<T>>), Nil };
-```
-
-`Nest::<usize>` may be dropped and `Nest::<Res>` may not, and nothing has to
-expand the `Nest::<Pair::<T>>` beside it to say either. A parameter that
-reaches no value position at all constrains nothing: every value position of
-a `type P = struct::<T> { v: P::<W::<T>> }` is another `P`, whatever `W` is,
-so a `P` never holds a `T` and no argument can make one linear.
+when an `X` does, and nothing has to expand a nested mention to say so. A
+parameter that reaches no value position at all constrains nothing: a
+`type Node = struct::<T> { next: Node::<T>.&raw }` holds no `T` by value, so
+no argument can make one linear.
 
 Inside a generic *body* the parameter is checked as if it always had to be
 consumed — the caller may hand it one, so the body may not assume otherwise.
@@ -2604,13 +2609,15 @@ read is real and is not end of input.
 
 Each host function has exactly one signature: `must.read` is `unsafe
 fn(u8.&raw, usize) -> isize`, and the WASI functions take WASI's own types
-(`u32` descriptors and sizes, a `u16` errno, an iovec of `buf: u8.&raw` and
-`buf_len: u32`). A safe one, like `proc_exit`, may also be declared `unsafe
-fn`, which only makes its callers vouch. Declare one any other way — a buffer that is not a pointer to
-bytes, an `i64` count — and the call refuses, naming the signature this host
-does have. That check is the declaration's, not the arguments': a buffer
-of eight fresh `bool`s and a buffer of eight fresh bytes are indistinguishable
-at run time, so only the type you wrote can say which one you meant.
+(`u32` descriptors and sizes, a `u16` errno, an iovec declared
+`struct(ordered) { buf: u8.&raw, buf_len: u32 }`, in that order).
+A safe one, like `proc_exit`, may also be declared `unsafe fn`, which only
+makes its callers vouch. Declare one any other way — a buffer that is
+not a pointer to bytes, an `i64` count — and the call refuses, naming the
+signature this host does have. That check is the declaration's, not
+the arguments': a buffer of eight fresh `bool`s and a buffer of eight
+fresh bytes are indistinguishable at run time, so only the type you wrote
+can say which one you meant.
 
 An `extern` item the interpreter does not provide is refused by name when it is
 called, rather than silently doing nothing:

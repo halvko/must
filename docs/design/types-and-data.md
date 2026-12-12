@@ -256,14 +256,40 @@
   whatever its arguments are, and which of its parameters reach a value position of it — and
   `D::<args>` has the capability when the declaration does and every argument in a reaching
   position has it. A rigid parameter answers from its bound, which is where the recursion
-  bottoms out. The summary is a least fixpoint over the declaration graph, which is finite, so
-  a declaration that names itself with LARGER arguments is answered rather than bounded:
-  `type Nest = enum::<T> { Cons(T, Nest::<Pair::<T>>), Nil }` is forgettable at `usize` and
-  linear at a linear payload, and no nested mention is ever expanded to say so. A parameter
-  that reaches no value position constrains nothing — every value position of a
-  `type P = struct::<T> { v: P::<W::<T>> }` is another `P`, so a `P` holds no `T` and no
-  argument makes one linear. Nothing here needs a depth limit or a termination guess, and
-  nothing inhabited is refused for want of one.
+  bottoms out. The summary is a least fixpoint over the declaration graph, which is finite,
+  and no nested mention is ever expanded. A parameter that reaches no value position
+  constrains nothing: `type Node = struct::<T> { next: Node::<T>.&raw }` holds no `T` by
+  value, so no argument makes one linear. No type holds itself by value (T25), so nothing
+  here needs a depth limit or a termination guess.
+- **T25** A fixed layout is a contract with foreign code about a type's bytes. A declaration
+  opts in with a layout rule (G32); a type declared `struct(ordered)` or `enum(ordered, Tag)`
+  is an `ordered` type. A type has a fixed layout when it is an integer (its target width),
+  `bool` (one byte, 0 or 1), a raw pointer, an `ordered` type or an array of these (`N` times
+  the element's size); every other layout stays the backend's own (halvko/must#16). The one
+  rule, `ordered`, is declaration order, natural alignment, size rounded up to the alignment,
+  on the build target: the same declaration has different bytes per target, and a target whose
+  C compiler lays it out otherwise is unsupported. A field of an `ordered` struct has a fixed
+  layout; a type parameter appears only behind a raw pointer, or as an array length. A struct
+  or enum that holds itself by value, through fields, payloads or array elements, has no size
+  under any rule and is refused, plain or `ordered`. An `ordered` enum is fieldless, its tag
+  type written, variants numbered from 0; a foreign write of any other value is UB, and an
+  `extern` item returning one vouches for it. `size_of::<T>()`, `align_of::<T>()` and
+  `offset_of::<T, "field">()` measure only `ordered` types. They are forms, not values, and
+  measure only where called: the field is a string literal, every array length in `T` is
+  known (a type parameter sits behind a raw pointer and changes no byte), and the answer is a
+  constant of the build target (X19). Padding is poison and belongs to the value: a write
+  of the whole value may clobber it, so no enclosing type keeps anything there. Addresses
+  follow the layout: a field of an `ordered` value is at the value's address plus its
+  `offset_of`, and element `i` of an array (or `alloc_array` block) whose element type has a
+  fixed layout is at the array's address (or the block's pointer) plus `i` times that type's
+  size. This is the one exception to M25's unspecified addresses. The layout fixes where bytes
+  are; what a pointer may reach is M10's, and a cast to a type the layout places at an address
+  reads it (M03). A cast between a fixed layout and `u8` bytes it does not place is
+  unspecified. The interpreter does not follow such addresses or casts (#317), and the wasm
+  backend spaces elements and fields by 8-byte slots, fields in name order (#307). By value an
+  `extern` signature carries integers, `bool`, pointers and `ordered` enums; a struct goes by
+  pointer. The build target fixes the width of pointers and `usize`; there are no `c_int`
+  types, since platform modules are per target and write the width they mean.
 
 ## Discarded
 
@@ -318,8 +344,13 @@
   the reasoning that a bound `extern` item cannot be named at the call. The reasoning survives; the
   mechanism priced the wrong event (taking a function runs nothing), named the wrong site, and
   could not reach a function handed to a body that never mentions it. **A distinguished
-  "extern type"** — one type constructor serves `extern` items, unsafe builtins and user code, which
-  makes the call gate a single rule. **T19**
+  `extern` fn type** — one type constructor serves `extern` items, unsafe builtins and user
+  code, which makes the call gate a single rule. **T19**
+- **A `repr(C)`-style attribute, or a layout named `c` or `stable`** — layout belongs to the
+  type kind (Zig), not an annotation; we promise the `ordered` rule rather than whatever the C
+  compiler does, and it differs per target. **T25**
+- **Rust's byte-packed layout** — its unaligned fields made a field borrow UB. A bit-exact
+  layout, when one is needed, packs into a backing integer and lends no field. **T25**
 
 ## Re-evaluate when
 

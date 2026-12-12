@@ -61,9 +61,10 @@
   `static` is its baked value placed once in the static data, so every borrow of it is one
   address. A `static` holding a `shared mut` field (M18) is placed there too and read from
   that place, never baked into the code, since writes into the field change it. Wasm memory
-  has no read-only part, so this needs nothing else. A frame holds a value in its slot layout, 8 bytes per slot (not the
-  natural-alignment, packed-field byte layout ruled in halvko/must#16); nothing can observe
-  the difference. There is no runtime aliasing check: the backend compiles safe borrows only
+  has no read-only part, so this needs nothing else. A frame holds a value in its slot layout,
+  8 bytes per slot (not the natural-alignment, packed-field byte layout ruled in
+  halvko/must#16), so T25's addresses do not hold on this backend (#307).
+  There is no runtime aliasing check: the backend compiles safe borrows only
   because every loan refusal plants a trap (`mir_checked`, M14), so a change that stops
   planting one revisits P06. A borrow in an `extern` signature, parameter or result, is the same
   address; the declaration's `unsafe` vouches for its contract as for the rest of the
@@ -76,14 +77,16 @@
   an `extern`'s or an `export`'s, raw or borrow, is refused unless it points to 64-bit integers
   or arrays of them: the foreign side would read
   narrower values' slots as bytes, and record fields in definition order rather than this
-  backend's name-sorted order (X14). A scalar in an `extern` or `export` signature crosses at
-  the target's width: an integer of 32 bits or fewer, `bool`, `char` and an address as `i32`,
-  and any other integer as `i64` (`usize` and `isize` too, until they follow the target,
-  #305), so a stock WASI engine accepts the imports. A `str`, record, array, enum or function
-  value passed by value is refused: nothing foreign reads this backend's slots. An `export`
-  whose value is an `extern` item is refused too, for now (#327). Each `export` item (G33)
-  is compiled with its signature at those widths and exported under its name; the module's
-  own calls to it use the same signature. Without `-e`, a project with `export` items is
+  backend's name-sorted order (X14). A scalar in an `export` signature crosses at the
+  target's width: an integer of 32 bits or fewer, `bool`, `char` and an address as `i32`, and
+  any other integer as `i64` (`usize` and `isize` too, until they follow the target, #305), so
+  a stock WASI engine accepts the module. A `str`, record, array, enum or function value in an
+  `export` signature is refused: nothing foreign reads this backend's slots. An `extern`
+  signature carries by value what T25 lists (integers, `bool`, pointers, `ordered`
+  enums), at the same widths; this backend refuses an `ordered` enum (#307).
+  An `export` whose value is an `extern` item is refused too (#327). Each `export` item
+  (G33) is compiled with its signature at those widths and exported under its name; the
+  module's own calls to it use the same signature. Without `-e`, a project with `export` items is
   compiled from them alone (a WASI command's `_start`), and one with none takes `main()`
   when `main` names a value in the file's scope. `-e` adds an entry, exported as `main`,
   beside the exports. The entry is found in the named file but the exports in the whole
