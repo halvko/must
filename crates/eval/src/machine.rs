@@ -399,23 +399,24 @@ enum AllocKind {
     Dangling,
 }
 
-/// The address of the `index`th place exposed (#294). Multiplying by an
-/// odd constant is a bijection on 61 bits, so addresses are distinct and
-/// scattered: arithmetic from one lands near no other, and is reported
-/// rather than resolving to another place. The shift keeps them aligned.
-fn exposed_address(index: usize) -> u64 {
-    ((index as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15) & ((1 << 61) - 1)) << 3
+/// The address of the `index`th place exposed (#294), or `None` once all
+/// are taken: a non-null, 8-aligned `usize`. Scrambling the slot numbers
+/// keeps arithmetic from one address from landing on another place.
+pub(crate) fn exposed_address(index: usize) -> Option<u32> {
+    const SLOTS: u32 = 1 << (hir::POINTER_BITS - EXPOSED_ALIGN_BITS);
+    let slot = u32::try_from(index + 1).ok().filter(|&slot| slot < SLOTS)?;
+    // An odd multiplier is a bijection on the slot numbers that fixes 0.
+    Some((slot.wrapping_mul(0x9E37_79B9) % SLOTS) << EXPOSED_ALIGN_BITS)
 }
 
-/// How far from an address `expose` returned another address counts as
-/// reached by arithmetic: the interpreter cannot follow it, but it is not
-/// UB.
-const EXPOSED_NEAR: u64 = 1 << 40;
+/// Exposed addresses are aligned to `1 << EXPOSED_ALIGN_BITS` bytes.
+pub(crate) const EXPOSED_ALIGN_BITS: u32 = 3;
 
 /// A place an exposed address leads back to.
 struct ExposedPlace {
     alloc: AllocId,
     path: Vec<PathElem>,
+    address: u32,
 }
 
 pub struct Machine<'db, M> {
@@ -508,8 +509,7 @@ pub struct Machine<'db, M> {
     /// ([`exposed_address`]).
     exposed_places: Vec<ExposedPlace>,
     /// Each address `expose` returned, to its index in `exposed_places`.
-    /// Ordered, to tell an address near one from an address near none.
-    exposed_addresses: std::collections::BTreeMap<u64, usize>,
+    exposed_addresses: FxHashMap<u32, usize>,
     /// Every provenance a pointer into each allocation was exposed with: a
     /// pointer `from_addr` returns may go through any of them.
     exposed_tags: FxHashMap<AllocId, Vec<Provenance>>,
@@ -2538,8 +2538,8 @@ impl<'db, M: Mode> Machine<'db, M> {
                 Const::Unit => Value::Unit,
                 Const::Int(v) => Value::Int(*v),
                 Const::Str(s) => Value::Str(s.clone()),
-                Const::Layout(ask) => match ask.answer(self.db, layout::BUILD_DATA_MODEL) {
-                    Ok(value) => Value::Int(hir::IntValue::Usize(value)),
+                Const::Layout(ask) => match ask.usize(self.db) {
+                    Ok(value) => Value::Int(value),
                     Err(message) => {
                         return Err(self.internal_error(message, Some((loc.clone(), origin))));
                     }
@@ -2703,6 +2703,9 @@ impl<'db, M: Mode> Machine<'db, M> {
                                 text.pop();
                             }
                         }
+                        if hir::IntValue::new(hir::IntKind::Usize, text.len() as i128).is_none() {
+                            return Err(self.line_too_long(text.len(), loc, origin));
+                        }
                         builtin_variant(
                             self.db,
                             hir::READ_LINE_RESULT_NAME,
@@ -2763,7 +2766,16 @@ impl<'db, M: Mode> Machine<'db, M> {
                 let Value::Str(text) = &args[0] else {
                     return Err(self.ill_typed("a `str` argument", &args[0], loc, origin));
                 };
-                Ok(Value::Int(hir::IntValue::Usize(text.len() as u64)))
+                // Every `str` is born with offsets that fit `usize`: a line
+                // of input is refused at `read_line`, and a bless reads at
+                // most a `usize` count.
+                let Some(len) = hir::IntValue::new(hir::IntKind::Usize, text.len() as i128) else {
+                    return Err(self.internal_error(
+                        "str_len: a `str` longer than `usize`".to_owned(),
+                        Some((loc.clone(), origin)),
+                    ));
+                };
+                Ok(Value::Int(len))
             }
             Builtin::StrBytes => {
                 expect_args(self, 2)?;
@@ -2866,9 +2878,8 @@ impl<'db, M: Mode> Machine<'db, M> {
             // Unreachable: `index < len` and `index` is a boundary.
             return Ok(end);
         };
-        // The next boundary. A `usize` is 64-bit here and the index came
-        // from a `str` that fits in memory, so the only way this fails is
-        // an internal invariant break, not a program's doing.
+        // The next boundary: at most the length, which fits `usize` for
+        // every `str` (see `StrLen`).
         let Some(next) = i128::try_from(index + c.len_utf8())
             .ok()
             .and_then(|v| hir::IntValue::new(hir::IntKind::Usize, v))
@@ -3503,21 +3514,24 @@ impl<'db, M: Mode> Machine<'db, M> {
     }
 
     /// The address of the place `alloc`/`path` (#294), recording `tag` as
-    /// a provenance `from_addr` may go through in `alloc`.
-    fn expose_ptr(&mut self, alloc: AllocId, path: &[PathElem], tag: Provenance) -> u64 {
+    /// a provenance `from_addr` may go through in `alloc`, or `None` when
+    /// the place is new and every address is taken.
+    fn expose_ptr(&mut self, alloc: AllocId, path: &[PathElem], tag: Provenance) -> Option<u32> {
         // TODO(#317): give an array and its element 0 one address.
         let key = (alloc, path.to_vec());
-        let index = match self.exposed.get(&key) {
-            Some(&index) => index,
+        let address = match self.exposed.get(&key) {
+            Some(&index) => self.exposed_places[index].address,
             None => {
                 let index = self.exposed_places.len();
+                let address = exposed_address(index)?;
                 self.exposed_places.push(ExposedPlace {
                     alloc,
                     path: path.to_vec(),
+                    address,
                 });
-                self.exposed_addresses.insert(exposed_address(index), index);
+                self.exposed_addresses.insert(address, index);
                 self.exposed.insert(key, index);
-                index
+                address
             }
         };
         let tags = self.exposed_tags.entry(alloc).or_default();
@@ -3534,7 +3548,7 @@ impl<'db, M: Mode> Machine<'db, M> {
         if !matches!(tag.source, Source::Exposed) && !tags.iter().any(known) {
             tags.push(tag);
         }
-        exposed_address(index)
+        Some(address)
     }
 
     /// `p.expose()`: `p`'s address, exposing its allocation.
@@ -3547,15 +3561,25 @@ impl<'db, M: Mode> Machine<'db, M> {
         let Value::Ptr { alloc, path, tag } = p else {
             return Err(self.ill_typed("a raw pointer", p, loc, origin));
         };
-        let address = self.expose_ptr(*alloc, path, tag.clone());
+        let Some(address) = self.expose_ptr(*alloc, path, tag.clone()) else {
+            return Err(EvalError {
+                kind: EvalErrorKind::Runtime,
+                message: format!(
+                    "the interpreter has no address left to expose: every {}-byte slot of \
+                     the {}-bit address space holds an exposed place",
+                    1u32 << EXPOSED_ALIGN_BITS,
+                    hir::POINTER_BITS
+                ),
+                origin: Some((loc.clone(), origin)),
+                notes: Vec::new(),
+            });
+        };
         Ok(Value::Int(hir::IntValue::Usize(address)))
     }
 
     /// `from_addr::<T>(a)`: the place `expose` returned `a` for, through
     /// the provenances exposed in its allocation
-    /// ([`Machine::resolve_exposed`]). An address near one `expose`
-    /// returned was reached by arithmetic, which the interpreter cannot
-    /// follow; any other is UB.
+    /// ([`Machine::resolve_exposed`]). It follows no other address.
     fn builtin_from_addr(
         &mut self,
         a: &Value,
@@ -3573,23 +3597,15 @@ impl<'db, M: Mode> Machine<'db, M> {
                 tag: Provenance::new(Source::Exposed, Reach::whole()),
             });
         }
-        let near = address.saturating_sub(EXPOSED_NEAR)..=address.saturating_add(EXPOSED_NEAR);
-        let (kind, message) = if self.exposed_addresses.range(near).next().is_some() {
-            (
-                EvalErrorKind::Runtime,
-                "the interpreter cannot follow this address: `expose` never returned it, and \
-                 the interpreter's addresses do not support arithmetic"
-                    .to_owned(),
-            )
-        } else {
-            (
-                EvalErrorKind::UndefinedBehavior,
-                format!("`from_addr` of address {address:#x}, which is in no exposed allocation"),
-            )
-        };
+        // Without a byte layout the interpreter cannot tell whether the
+        // address is in an exposed allocation, so it never calls it UB.
+        // TODO(#317): follow address arithmetic, and report an
+        // address in no exposed allocation as UB.
         Err(EvalError {
-            kind,
-            message,
+            kind: EvalErrorKind::Runtime,
+            message: "the interpreter cannot follow this address: `expose` never returned it, \
+                      and the interpreter's addresses do not support arithmetic"
+                .to_owned(),
             origin: Some((loc.clone(), origin)),
             notes: Vec::new(),
         })
@@ -3697,6 +3713,21 @@ impl<'db, M: Mode> Machine<'db, M> {
                 "internal error: {detail} — this is a bug in the Must language server"
             ),
             origin,
+            notes: Vec::new(),
+        }
+    }
+
+    /// A line of input too long for a `str`, whose byte offsets are
+    /// `usize`s.
+    fn line_too_long(&self, len: usize, loc: &ItemLoc, origin: ExprId) -> EvalError {
+        EvalError {
+            kind: EvalErrorKind::Runtime,
+            message: format!(
+                "a line of {len} bytes of input does not fit in a `str`: its length is a \
+                 {}-bit `usize`",
+                hir::POINTER_BITS
+            ),
+            origin: Some((loc.clone(), origin)),
             notes: Vec::new(),
         }
     }
