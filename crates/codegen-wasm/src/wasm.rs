@@ -14,6 +14,8 @@
 //! opcodes are written as named constructors so the emitter never handles
 //! raw bytes.
 
+use crate::layout::MemScalar;
+
 /// A WebAssembly value type. This backend uses exactly two: `i64` for
 /// every Must value slot (see `layout.rs` for why storage is uniform), and
 /// `i32` for module-internal plumbing (the block dispatch counter, memory
@@ -501,19 +503,37 @@ impl FuncBody {
         uleb(&mut self.code, 0); // offset
     }
 
-    /// `i64.load` of an 8-aligned slot, `offset` bytes past the `i32`
-    /// address on the stack.
-    pub fn i64_load(&mut self, offset: u32) {
-        self.op(0x29);
-        uleb(&mut self.code, 3); // align: 2^3
-        uleb(&mut self.code, u64::from(offset));
+    /// The load of a slot held as `scalar`, `offset` bytes past the `i32`
+    /// address on the stack, widened into an `i64` as the slot holds it.
+    pub fn i64_load_as(&mut self, scalar: MemScalar, offset: u32) {
+        self.op(match scalar {
+            MemScalar::I64 => 0x29,
+            MemScalar::I8 => 0x30,
+            MemScalar::U8 => 0x31,
+            MemScalar::I16 => 0x32,
+            MemScalar::U16 => 0x33,
+            MemScalar::I32 => 0x34,
+            MemScalar::U32 => 0x35,
+        });
+        self.memarg(scalar, offset);
     }
 
-    /// `i64.store` of an 8-aligned slot, `offset` bytes past the `i32`
-    /// address below the value on the stack.
-    pub fn i64_store(&mut self, offset: u32) {
-        self.op(0x37);
-        uleb(&mut self.code, 3); // align: 2^3
+    /// The store of the `i64` slot on the stack as `scalar` (its low
+    /// bytes), `offset` bytes past the `i32` address below it.
+    pub fn i64_store_as(&mut self, scalar: MemScalar, offset: u32) {
+        self.op(match scalar {
+            MemScalar::I64 => 0x37,
+            MemScalar::I8 | MemScalar::U8 => 0x3C,
+            MemScalar::I16 | MemScalar::U16 => 0x3D,
+            MemScalar::I32 | MemScalar::U32 => 0x3E,
+        });
+        self.memarg(scalar, offset);
+    }
+
+    /// A memory immediate: natural alignment, which is a hint (an
+    /// unaligned access is still correct), and a static offset.
+    fn memarg(&mut self, scalar: MemScalar, offset: u32) {
+        uleb(&mut self.code, u64::from(scalar.bytes().trailing_zeros()));
         uleb(&mut self.code, u64::from(offset));
     }
 

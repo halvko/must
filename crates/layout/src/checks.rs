@@ -159,6 +159,14 @@ fn holds_by_value(db: &dyn Db, ty: &Ty, target: &ItemLoc) -> bool {
     )
 }
 
+/// Whether the type `decl` declares holds itself by value, whatever its
+/// arguments (the declaration is already an error).
+pub fn is_self_holding(db: &dyn Db, decl: &ItemLoc) -> bool {
+    held_summaries(db, hir::library::library_of(db, decl.file))
+        .get(decl)
+        .is_some_and(|summary| summary.decls.contains(decl))
+}
+
 /// [`holds_by_value`], read off `summaries`.
 fn holds(ty: &Ty, target: &ItemLoc, summaries: &FxHashMap<ItemLoc, Held>) -> bool {
     match ty {

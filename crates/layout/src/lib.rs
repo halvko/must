@@ -11,7 +11,7 @@ use hir::layout_rule::{declared_fields, fixed_enum_tag, fixed_layout_of};
 
 mod checks;
 
-pub use checks::{diagnostics, error_owners, field_refusal, range_traps};
+pub use checks::{diagnostics, error_owners, field_refusal, is_self_holding, range_traps};
 use hir::{ConstArgValue, IntKind, ItemLoc, Ty};
 
 /// The sizes a build target gives pointers and `usize`.

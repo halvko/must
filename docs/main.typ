@@ -2851,12 +2851,11 @@ exists so a host with no access to the compiler can still name the trap.
 This backend has no heap yet, so `examples/heap.must` refuses to compile
 rather than miscompiling. Raw pointers compile (`examples/pointers.must`
 runs compiled), with no runtime checks: what the interpreter reports as
-undefined behavior is undefined here too. An `extern` signature may pass an
-address only to 64-bit integers or arrays of them: this backend gives every
-value an 8-byte slot and orders record fields by name, so a host reading a
-`u8` buffer or a struct would misread it, and such a signature is refused.
-Every example whose `main` needs a heap-allocated buffer refuses for the
-same reason, though not always at the same call: `examples/stdin_lib.must`'s
+undefined behavior is undefined here too. Memory is in the target's byte
+layout, so an `extern` signature may pass any address: a host reading a `u8`
+buffer or an `ordered` struct finds its bytes where the language says.
+Every example whose `main` needs a heap-allocated buffer refuses for want
+of a heap, though not always at the same call: `examples/stdin_lib.must`'s
 reader stops at `alloc_array` itself, while `examples/string_lib.must`'s
 `main` calls `s.len()` directly and stops there first, before ever reaching
 its own `alloc_array` call. Safe borrows do compile: a borrowed local lives
