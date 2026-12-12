@@ -286,8 +286,7 @@
   size. This is the one exception to M25's unspecified addresses. The layout fixes where bytes
   are; what a pointer may reach is M10's, and a cast to a type the layout places at an address
   reads it (M03). A cast between a fixed layout and `u8` bytes it does not place is
-  unspecified. The interpreter does not follow such addresses or casts (#317), and the wasm
-  backend spaces elements and fields by 8-byte slots, fields in name order (#307). By value an
+  unspecified. The interpreter does not follow such addresses or casts (#317). By value an
   `extern` signature carries integers, `bool`, pointers and `ordered` enums; a struct goes by
   pointer. The build target fixes the width of pointers and `usize`; there are no `c_int`
   types, since platform modules are per target and write the width they mean.
