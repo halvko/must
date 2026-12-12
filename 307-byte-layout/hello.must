@@ -1,0 +1,10 @@
+type Iovec = struct(ordered) { buf: u8.&raw, buf_len: usize };
+unsafe extern(struct { lib = "wasi_snapshot_preview1" }) static fd_write:
+    unsafe fn(u32, Iovec.&raw, usize, usize.&raw) -> u16;
+
+unsafe export("_start") static start = fn() -> () {
+    let mut text: [u8; 6] = [104, 101, 108, 108, 111, 10];
+    let mut iov: [Iovec; 1] = [Iovec(struct { buf = text.&raw.cast::<u8>(), buf_len = 6 })];
+    let mut written: [usize; 1] = [0];
+    unsafe { fd_write(1, iov.&raw.cast::<Iovec>(), 1, written.&raw.cast::<usize>()); };
+};
