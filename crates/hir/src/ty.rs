@@ -14,10 +14,21 @@ use crate::item_tree::{
 use crate::scopes::{Resolution, type_scope};
 use crate::{ItemId, ItemLoc};
 
+/// The build target's pointer width, which `usize`/`isize` follow: wasm32's,
+/// in the checker, the interpreter and the backend alike (T26). `into`
+/// assumes only [`Scalar::MIN_POINTER_BITS`].
+// TODO(#328): a second target makes this a per-target parameter
+// (the targets listed in `must.toml`), and the `usize`/`isize` carriers of
+// `IntValue` with it.
+pub const POINTER_BITS: u32 = 32;
+
+// The `usize`/`isize` carriers of `IntValue`, `u32` and `i32`, are this wide.
+const _: () = assert!(u32::BITS == POINTER_BITS);
+
 /// One of the integer scalar types: signed/unsigned × 8/16/32/64 bits,
 /// plus the pointer-sized pair. `usize` remains the index/count type
-/// everywhere (indexing, array lengths, alloc counts); the interpreter
-/// models `usize`/`isize` as 64-bit.
+/// everywhere (indexing, array lengths, alloc counts); the pair is
+/// [`POINTER_BITS`] wide.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum IntKind {
     I8,
@@ -61,7 +72,14 @@ impl IntKind {
         }
     }
 
-    /// The width in bits, or `None` for the pointer-sized pair.
+    /// The width in bits on the build target: [`POINTER_BITS`] for the
+    /// pointer-sized pair.
+    pub fn target_bits(self) -> u32 {
+        self.bits().unwrap_or(POINTER_BITS)
+    }
+
+    /// The width in bits, or `None` for the pointer-sized pair, whose width
+    /// is the target's.
     pub fn bits(self) -> Option<u32> {
         match self {
             IntKind::I8 | IntKind::U8 => Some(8),
@@ -139,10 +157,15 @@ impl Scalar {
         to_min <= from_min && from_max <= to_max
     }
 
+    /// The least and greatest value of `self` on the build target.
+    pub fn target_bounds(self) -> (i128, i128) {
+        self.bounds(POINTER_BITS)
+    }
+
     /// The least and greatest value of `self`, with `usize`/`isize`
     /// `pointer_bits` wide. For `char` the range includes
     /// [`Self::SURROGATES`], which are not values.
-    pub fn bounds(self, pointer_bits: u32) -> (i128, i128) {
+    fn bounds(self, pointer_bits: u32) -> (i128, i128) {
         let kind = match self {
             Scalar::Char => return (0, i128::from(u32::from(char::MAX))),
             Scalar::Int(kind) => kind,
@@ -168,8 +191,8 @@ impl Scalar {
 /// the "value fits its kind" invariant can never be violated by an
 /// operation (every op is a primitive `checked_*`, and every result is a
 /// right-sized primitive again). Implemented for the Rust primitives
-/// `u8`..`i64` via the macro below; `usize`/`isize` reuse the 64-bit impls
-/// (the interpreter's pointer width is 64 bits, see `IntKind`).
+/// `u8`..`i64` via the macro below; `usize`/`isize` reuse the `u32`/`i32`
+/// impls.
 pub(crate) trait Number: Copy {
     fn checked_add(self, rhs: Self) -> Option<Self>;
     fn checked_sub(self, rhs: Self) -> Option<Self>;
@@ -228,8 +251,8 @@ macro_rules! with_int_value_variants {
             (U16, u16),
             (U32, u32),
             (U64, u64),
-            (Usize, u64),
-            (Isize, i64)
+            (Usize, u32),
+            (Isize, i32)
         }
     };
 }
@@ -242,7 +265,7 @@ macro_rules! declare_int_value {
         /// per [`IntKind`], each holding its right-sized carrier, so "the
         /// value fits its kind" is a STRUCTURAL invariant — an out-of-range
         /// value is simply unrepresentable. `usize`/`isize` map to the
-        /// 64-bit carriers (the interpreter's pointer width). All
+        /// `u32`/`i32` carriers. All
         /// construction from a wide `i128` goes through the one fallible
         /// [`IntValue::new`], and all arithmetic through the checked
         /// `Number` surface, so neither can produce an out-of-range value.

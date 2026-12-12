@@ -1,8 +1,9 @@
 //! What a declaration must be for its layout rule to give it bytes, judged
 //! per declaration and never per instance (T25): no type holds itself by
-//! value, an `ordered` struct's fields have fixed layouts, an `ordered`
-//! enum's tag numbers its variants, and an `extern` signature takes only
-//! machine words by value.
+//! value, an `ordered` struct's fields have fixed layouts and the struct
+//! fits the build target's address space, an `ordered` enum's tag numbers
+//! its variants, and an `extern` signature takes only machine words by
+//! value.
 
 use base_db::{Db, SourceFile};
 use hir::item_tree::FixedLayoutDecl;
@@ -77,7 +78,8 @@ fn holds_itself(me: &ItemLoc, through: &str) -> String {
 
 /// The struct `item`: no field holds the struct itself by value, which
 /// would leave it no size under any rule; an `ordered` struct's fields all
-/// have fixed layouts.
+/// have fixed layouts, and the struct fits the build target's address
+/// space (T26).
 fn struct_diagnostics(
     db: &dyn Db,
     item: ItemId<'_>,
@@ -87,7 +89,7 @@ fn struct_diagnostics(
     let Some(Ty::Record(fields)) = hir::type_underlying(db, item) else {
         return;
     };
-    let ordered = record.layout().is_some();
+    let ordered = record.layout();
     let me = hir::item_loc(db, item);
     for field in record.fields() {
         let (Some(name), Some(written)) = (field.name_ref(), field.ty()) else {
@@ -99,13 +101,51 @@ fn struct_diagnostics(
         };
         let range = written.syntax().text_range();
         let refusal = ordered
+            .is_some()
             .then(|| field_refusal(db, ty, &|| written.syntax().text().to_string()))
-            .flatten();
+            .flatten()
+            .or_else(|| holds_by_value(db, ty, &me).then(|| holds_itself(&me, &name)));
         if let Some(message) = refusal {
             diagnostics.push(error(range, message));
-        } else if holds_by_value(db, ty, &me) {
-            diagnostics.push(error(range, holds_itself(&me, &name)));
+            continue;
         }
+        if ordered.is_none() {
+            continue;
+        }
+        if let Err(too_large @ crate::LayoutError::TooLarge { .. }) =
+            crate::fixed_layout(db, ty, crate::BUILD_DATA_MODEL)
+            && !refused_where_declared(db, ty)
+        {
+            diagnostics.push(error(range, too_large.to_string()));
+        }
+    }
+    // The error names the struct itself only when every field fits and
+    // their sum does not; a field that does not fit is refused already,
+    // here or where its type is declared.
+    let me_ty = Ty::Named(hir::NamedTy::plain(me));
+    if let Some(layout) = ordered
+        && let Err(too_large @ crate::LayoutError::TooLarge { ty, .. }) =
+            crate::fixed_layout(db, &me_ty, crate::BUILD_DATA_MODEL)
+        && *ty == me_ty
+    {
+        diagnostics.push(error(layout.syntax().text_range(), too_large.to_string()));
+    }
+}
+
+/// Whether `ty` is too large because of an argument-free `ordered` type,
+/// which its own declaration already refuses. A generic instance is
+/// refused on the field that wrote its arguments.
+fn refused_where_declared(db: &dyn Db, ty: &Ty) -> bool {
+    match ty {
+        Ty::Array { elem, .. } => refused_where_declared(db, elem),
+        Ty::Named(named) => {
+            named.args.is_empty()
+                && matches!(
+                    crate::fixed_layout(db, ty, crate::BUILD_DATA_MODEL),
+                    Err(crate::LayoutError::TooLarge { .. })
+                )
+        }
+        _ => false,
     }
 }
 
