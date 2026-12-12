@@ -2538,6 +2538,12 @@ impl<'db, M: Mode> Machine<'db, M> {
                 Const::Unit => Value::Unit,
                 Const::Int(v) => Value::Int(*v),
                 Const::Str(s) => Value::Str(s.clone()),
+                Const::Layout(ask) => match ask.answer(self.db, layout::BUILD_DATA_MODEL) {
+                    Ok(value) => Value::Int(hir::IntValue::Usize(value)),
+                    Err(message) => {
+                        return Err(self.internal_error(message, Some((loc.clone(), origin))));
+                    }
+                },
                 Const::Bool(b) => Value::Bool(*b),
                 Const::Char(c) => Value::Char(*c),
                 Const::Builtin(b) => Value::Builtin(*b),
@@ -2639,6 +2645,12 @@ impl<'db, M: Mode> Machine<'db, M> {
             });
         }
         match builtin {
+            // Unreachable: a call lowers to its constant, and the checker
+            // refuses a mention that is not called.
+            Builtin::SizeOf | Builtin::AlignOf | Builtin::OffsetOf => Err(self.internal_error(
+                format!("`{}` called through a value", builtin.name()),
+                Some((loc.clone(), origin)),
+            )),
             Builtin::IndexOutOfBounds => {
                 expect_args(self, 2)?;
                 let usize_arg = |value: &Value| match value {

@@ -106,7 +106,7 @@ fn item(p: &mut Parser<'_>) {
     if has_eq || (node == TRAIT_ITEM && at_trait_constructor(p)) {
         if node == TRAIT_ITEM {
             trait_rhs(p, has_eq);
-        } else if node == TYPE_ITEM && p.at(STRUCT_KW) && at_type_literal_body(p) {
+        } else if node == TYPE_ITEM && p.at(STRUCT_KW) && at_type_literal_head(p) {
             record_expr(p, FieldShape::Type);
         } else {
             expr(p);
@@ -965,19 +965,19 @@ fn primary_expr(p: &mut Parser<'_>) -> Option<CompletedMarker> {
             return Some(const_block_expr(p));
         }
     }
-    // `struct` only starts an expression when immediately followed by `{` (a
-    // record literal). Unlike `const`, a dangling `struct` has no second life
-    // as an item keyword, so when `{` doesn't follow we deliberately let it
+    // `struct` only starts an expression when a record literal's head follows
+    // it ([`at_type_literal_head`]). Unlike `const`, a dangling `struct` has no
+    // second life as an item keyword, so otherwise we deliberately let it
     // fall through to the catch-all below, which consumes it as a garbage
     // token with "expected an expression" — there is nothing else useful a
     // caller could do with it.
-    if p.at(STRUCT_KW) && at_type_literal_body(p) {
+    if p.at(STRUCT_KW) && at_type_literal_head(p) {
         return Some(record_expr(p, FieldShape::Value));
     }
     // `enum { ... }` — same dispatch scheme as `struct`. Grammar-wise it is
     // an expression (a `type` item's RHS parses with `expr`); validation
     // rejects it everywhere but as a `type` declaration's value.
-    if p.at(ENUM_KW) && at_type_literal_body(p) {
+    if p.at(ENUM_KW) && at_type_literal_head(p) {
         return Some(enum_expr(p));
     }
     // The RETIRED prefix `&raw x` — kept only to emit the
@@ -1512,7 +1512,7 @@ fn at_expr_start(p: &Parser<'_>) -> bool {
         | COLON2
         | MINUS => true,
         CONST_KW => at_fn_literal(p) || p.nth(1) == L_BRACE,
-        STRUCT_KW | ENUM_KW => at_type_literal_body(p),
+        STRUCT_KW | ENUM_KW => at_type_literal_head(p),
         // `&raw ...` and the retired prefix borrows `&x` / `&mut x` both
         // start an expression now — see `primary_expr`'s AMP arms.
         AMP => true,
@@ -2102,6 +2102,12 @@ fn at_type_literal_body(p: &Parser<'_>) -> bool {
     p.nth(1) == L_BRACE || (p.nth(1) == COLON2 && p.nth(2) == L_ANGLE)
 }
 
+/// [`at_type_literal_body`], or a [`layout_clause`]'s `(` after the keyword:
+/// `struct(ordered) { .. }`.
+fn at_type_literal_head(p: &Parser<'_>) -> bool {
+    at_type_literal_body(p) || p.nth(1) == L_PAREN
+}
+
 /// What a [`record_expr`]'s fields are: a `type` declaration's shape
 /// declares types, a construction literal defines values.
 #[derive(Clone, Copy)]
@@ -2110,13 +2116,33 @@ enum FieldShape {
     Value,
 }
 
+/// `(ordered)` or `(ordered, u16)` after `struct` or `enum`: the literal's
+/// fixed layout, the layout rule's name and, for an enum, its tag type.
+/// Validation accepts it only on a `type` declaration's literal.
+fn layout_clause(p: &mut Parser<'_>) {
+    let m = p.start();
+    p.bump(L_PAREN);
+    if !p.eat(IDENT) {
+        p.error("expected a layout rule: `ordered`");
+    }
+    if p.eat(COMMA) {
+        type_(p);
+    }
+    p.expect_after_prev(R_PAREN);
+    m.complete(p, LAYOUT_CLAUSE);
+}
+
 /// `struct { field, field: expr, ... }` — a record literal, with an
-/// optional `::<T, const N: usize>` binder between the keyword and the
-/// braces (`type Pair = struct::<T> { ... }`). The caller has already
-/// confirmed `p.at(STRUCT_KW)` and [`at_type_literal_body`].
+/// optional [`layout_clause`] and an optional `::<T, const N: usize>`
+/// binder between the keyword and the braces
+/// (`type Pair = struct(ordered)::<T> { ... }`). The caller has already
+/// confirmed `p.at(STRUCT_KW)` and [`at_type_literal_head`].
 fn record_expr(p: &mut Parser<'_>, shape: FieldShape) -> CompletedMarker {
     let m = p.start();
     p.bump(STRUCT_KW);
+    if p.at(L_PAREN) {
+        layout_clause(p);
+    }
     if p.at(COLON2) && p.nth(1) == L_ANGLE {
         generic_param_list(p);
     }
@@ -2135,12 +2161,15 @@ fn record_expr(p: &mut Parser<'_>, shape: FieldShape) -> CompletedMarker {
 }
 
 /// `enum { Variant(Type, ...), Variant, ... }` — an enum literal (only
-/// meaningful as a `type` declaration's RHS), with an optional generic
-/// binder like [`record_expr`]'s. The caller has already confirmed
-/// `p.at(ENUM_KW)` and [`at_type_literal_body`].
+/// meaningful as a `type` declaration's RHS), with an optional layout
+/// clause and generic binder like [`record_expr`]'s. The caller has already
+/// confirmed `p.at(ENUM_KW)` and [`at_type_literal_head`].
 fn enum_expr(p: &mut Parser<'_>) -> CompletedMarker {
     let m = p.start();
     p.bump(ENUM_KW);
+    if p.at(L_PAREN) {
+        layout_clause(p);
+    }
     if p.at(COLON2) && p.nth(1) == L_ANGLE {
         generic_param_list(p);
     }
@@ -2940,6 +2969,10 @@ fn array_len_arg(p: &mut Parser<'_>) {
 fn record_type(p: &mut Parser<'_>) -> CompletedMarker {
     let m = p.start();
     p.bump(STRUCT_KW);
+    if p.at(L_PAREN) {
+        // Superset: validation refuses a layout on a structural type.
+        layout_clause(p);
+    }
     if p.expect(L_BRACE, "`{`") {
         comma_list(p, R_BRACE, |p| {
             if p.at(DOT3) {

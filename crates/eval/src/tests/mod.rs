@@ -7,6 +7,7 @@ mod const_eval;
 mod conversions;
 mod evaluation_order;
 mod exposure;
+mod fixed_layout;
 mod generics;
 mod heap;
 mod host;

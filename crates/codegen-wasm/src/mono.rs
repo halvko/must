@@ -598,6 +598,10 @@ impl<'db> Mono<'db> {
         match op {
             Operand::Const(Const::ConstBlock(body)) => self.const_block(key, *body),
             Operand::Const(Const::Int(v)) => Some(Value::Int(*v)),
+            Operand::Const(Const::Layout(ask)) => ask
+                .answer(self.db, ::layout::BUILD_DATA_MODEL)
+                .ok()
+                .map(|value| Value::Int(hir::IntValue::Usize(value))),
             Operand::Const(Const::Bool(b)) => Some(Value::Bool(*b)),
             Operand::Const(Const::Char(c)) => Some(Value::Char(*c)),
             Operand::Const(Const::Str(s)) => Some(Value::Str(s.clone())),
@@ -673,6 +677,9 @@ impl<'db> Mono<'db> {
                     Builtin::WithAddr => return CallTarget::Pointer(PointerOp::Pass { arg: 1 }),
                     Builtin::AllocArray
                     | Builtin::DeallocArray
+                    | Builtin::SizeOf
+                    | Builtin::AlignOf
+                    | Builtin::OffsetOf
                     | Builtin::ReadLine
                     | Builtin::NextChar
                     | Builtin::StrFromUtf8
@@ -836,6 +843,7 @@ impl<'db> Mono<'db> {
             }
             Operand::Const(Const::Unit) => Ok(Ty::Unit),
             Operand::Const(Const::Int(value)) => Ok(Ty::Int(value.kind())),
+            Operand::Const(Const::Layout(_)) => Ok(Ty::Int(hir::IntKind::Usize)),
             Operand::Const(Const::Str(_)) => Ok(Ty::Str),
             Operand::Const(Const::Bool(_)) => Ok(Ty::Bool),
             Operand::Const(Const::Char(_)) => Ok(Ty::Char),

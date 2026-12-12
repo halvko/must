@@ -21,6 +21,7 @@ fn untrapped(text: &str) -> Vec<String> {
     let file = SourceFile::new(&db, "test.must".to_owned(), text.to_owned());
     let mut errors: Vec<String> = hir::file_diagnostics(&db, file)
         .into_iter()
+        .chain(layout::diagnostics(&db, file).iter().cloned())
         .filter(|diag| diag.severity == hir::Severity::Error)
         .map(|diag| diag.message)
         .collect();
@@ -47,7 +48,11 @@ fn untrapped(text: &str) -> Vec<String> {
     }
     let owned = hir::error_owners(&db, file);
     let spelled = spelled_names(&db, file);
-    for (loc, messages) in &owned.decls {
+    let decls = owned
+        .decls
+        .iter()
+        .chain(&layout::error_owners(&db, file).decls);
+    for (loc, messages) in decls {
         if !declaration_spelled(&db, &spelled, loc) {
             traps.extend(messages.iter().cloned());
         }

@@ -126,6 +126,9 @@ pub enum SyntaxKind {
     FIELD_EXPR,
     ENUM_EXPR,
     ENUM_VARIANT,
+    /// `(ordered)` or `(ordered, u16)` after a `type` declaration's
+    /// `struct` or `enum` keyword: the literal's fixed layout.
+    LAYOUT_CLAUSE,
     MATCH_EXPR,
     MATCH_ARM,
     LOOP_EXPR,
