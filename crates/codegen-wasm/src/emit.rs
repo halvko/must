@@ -1138,6 +1138,12 @@ impl<'a, 'db> Emitter<'a, 'db> {
             // there is nothing to lay out here either.
             Const::Unit | Const::Fn(_) | Const::ExternFn(_) | Const::Builtin(_) => Ok(Vec::new()),
             Const::Int(value) => Ok(vec![value.to_i128() as i64]),
+            Const::Layout(ask) => {
+                let value = ask
+                    .answer(self.mono.db, ::layout::BUILD_DATA_MODEL)
+                    .map_err(|message| Refusal::new(message, &ctx.loc, origin))?;
+                Ok(vec![value as i64])
+            }
             Const::Bool(value) => Ok(vec![i64::from(*value)]),
             // One slot holding the scalar value, exactly as an integer
             // does — `char` IS an i32 quantity on this target (see
@@ -1271,6 +1277,10 @@ impl<'a, 'db> Emitter<'a, 'db> {
     fn const_int(&mut self, ctx: &mut Ctx<'db>, op: &Operand) -> Result<Option<u128>, Refusal> {
         let value = match op {
             Operand::Const(Const::Int(value)) => Some(*value),
+            Operand::Const(Const::Layout(ask)) => ask
+                .answer(self.mono.db, ::layout::BUILD_DATA_MODEL)
+                .ok()
+                .map(hir::IntValue::Usize),
             Operand::Const(Const::ConstBlock(body)) => {
                 match self.mono.const_block(&ctx.key, *body) {
                     Some(Value::Int(value)) => Some(value),

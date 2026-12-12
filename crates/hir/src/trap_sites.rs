@@ -38,9 +38,26 @@ pub enum TrapSite {
 #[salsa::tracked(returns(ref))]
 pub fn range_traps<'db>(db: &'db dyn Db, item: ItemId<'db>) -> Vec<(TrapSite, String)> {
     let file = item.file(db);
-    let library_errors = library_errors(db, library_of(db, file));
+    traps_in(
+        db,
+        item,
+        error_owners(db, file),
+        library_errors(db, library_of(db, file)),
+    )
+}
+
+/// The trap sites in `item` of the errors `owners` (its file's) and
+/// `library_errors` (its library's) place, as [`range_traps`] does for
+/// hir's own errors. A layer above hir with errors of its own (layouts)
+/// traps them through this.
+pub fn traps_in<'db>(
+    db: &'db dyn Db,
+    item: ItemId<'db>,
+    owners: &ErrorOwners,
+    library_errors: &LibraryErrors,
+) -> Vec<(TrapSite, String)> {
+    let file = item.file(db);
     let loc = item_loc(db, item);
-    let owners = error_owners(db, file);
     let own = owners.bodies.iter().find(|(owner, _)| *owner == loc);
     if own.is_none()
         && library_errors.decls.is_empty()
@@ -109,15 +126,24 @@ pub struct LibraryErrors {
 /// The [`LibraryErrors`] of `library`, merged over its files.
 #[salsa::tracked(returns(ref))]
 pub fn library_errors<'db>(db: &'db dyn Db, library: LibraryId<'db>) -> LibraryErrors {
-    let mut errors = LibraryErrors::default();
-    for member in library.files(db) {
-        let owners = error_owners(db, member);
-        errors.decls.extend(owners.decls.iter().cloned());
-        if !owners.outside.is_empty() {
-            errors.outside.insert(member, owners.outside.clone());
+    LibraryErrors::merged(
+        (library.files(db).into_iter()).map(|member| (member, error_owners(db, member))),
+    )
+}
+
+impl LibraryErrors {
+    /// The errors of `files`, each with the owners of its errors, that
+    /// trap in another file than their own.
+    pub fn merged<'a>(files: impl IntoIterator<Item = (SourceFile, &'a ErrorOwners)>) -> Self {
+        let mut errors = LibraryErrors::default();
+        for (member, owners) in files {
+            errors.decls.extend(owners.decls.iter().cloned());
+            if !owners.outside.is_empty() {
+                errors.outside.insert(member, owners.outside.clone());
+            }
         }
+        errors
     }
-    errors
 }
 
 /// Every parse error and [`range_diagnostics`] error of a file, by the code
@@ -167,17 +193,37 @@ pub fn error_owners(db: &dyn Db, file: SourceFile) -> ErrorOwners {
     let range_errors = (range_diagnostics(db, file).iter())
         .filter(|diag| diag.severity == Severity::Error)
         .map(|diag| (diag.range, diag.range, &diag.message));
-    let tree = parse.syntax_node();
-    let scope = file_scope(db, file);
-    let mut owners = ErrorOwners::default();
     // A clash is about this file's namespace, not any one place the name
     // comes from: its error traps where this file names it, once, and never
     // in a file importing one of the items. Each place reports it, at a
     // `use` or at an item's name, and those reports are skipped below.
+    let scope = file_scope(db, file);
     let clash_messages: Vec<(String, &crate::scopes::NameClash)> = (scope.clashes.iter())
         .map(|clash| (crate::diag::defined_multiple_times(&clash.name), clash))
         .collect();
-    for (message, clash) in &clash_messages {
+    owners_with(db, file, parse_errors.chain(range_errors), &clash_messages)
+}
+
+/// The owners of `diagnostics`' errors, errors of `file` that a layer above
+/// hir found (layouts), placed as [`error_owners`] places hir's.
+pub fn owners_of(db: &dyn Db, file: SourceFile, diagnostics: &[crate::Diagnostic]) -> ErrorOwners {
+    let errors = (diagnostics.iter())
+        .filter(|diag| diag.severity == Severity::Error)
+        .map(|diag| (diag.range, diag.range, &diag.message));
+    owners_with(db, file, errors, &[])
+}
+
+/// The owners of `errors`, each a (blamed range, trap range, message); a
+/// report of one of `clash_messages` is skipped.
+fn owners_with<'a>(
+    db: &dyn Db,
+    file: SourceFile,
+    errors: impl Iterator<Item = (TextRange, TextRange, &'a String)>,
+    clash_messages: &[(String, &crate::scopes::NameClash)],
+) -> ErrorOwners {
+    let tree = parse(db, file).syntax_node();
+    let mut owners = ErrorOwners::default();
+    for (message, clash) in clash_messages {
         owners.named.push(NamedError {
             names: vec![clash.name.clone()],
             message: message.clone(),
@@ -195,7 +241,7 @@ pub fn error_owners(db: &dyn Db, file: SourceFile) -> ErrorOwners {
                 })
         })
     };
-    for (blame, range, message) in parse_errors.chain(range_errors) {
+    for (blame, range, message) in errors {
         let element = tree.covering_element(blame);
         let node = element
             .clone()

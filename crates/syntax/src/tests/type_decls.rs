@@ -664,6 +664,141 @@ fn shared_mut_field_in_a_type_declaration() {
 }
 
 #[test]
+fn a_layout_follows_the_type_literal_keyword() {
+    check(
+        r#"
+type Iovec = struct(ordered) { buf: u8.&raw, len: usize };
+type Errno = enum(ordered, u16) { Success, TooBig };
+type Ptr = struct(ordered)::<T> { p: T.&raw };
+"#,
+        expect![[r#"
+            SOURCE_FILE@0..160
+              WHITESPACE@0..1 "\n"
+              TYPE_ITEM@1..59
+                ITEM_HEAD@1..5
+                  TYPE_KW@1..5 "type"
+                WHITESPACE@5..6 " "
+                NAME@6..11
+                  IDENT@6..11 "Iovec"
+                WHITESPACE@11..12 " "
+                EQ@12..13 "="
+                WHITESPACE@13..14 " "
+                RECORD_EXPR@14..58
+                  STRUCT_KW@14..20 "struct"
+                  LAYOUT_CLAUSE@20..29
+                    L_PAREN@20..21 "("
+                    IDENT@21..28 "ordered"
+                    R_PAREN@28..29 ")"
+                  WHITESPACE@29..30 " "
+                  L_BRACE@30..31 "{"
+                  WHITESPACE@31..32 " "
+                  RECORD_EXPR_FIELD@32..44
+                    NAME_REF@32..35
+                      IDENT@32..35 "buf"
+                    COLON@35..36 ":"
+                    WHITESPACE@36..37 " "
+                    RAW_PTR_TYPE@37..44
+                      PATH_TYPE@37..39
+                        NAME_REF@37..39
+                          IDENT@37..39 "u8"
+                      DOT@39..40 "."
+                      AMP@40..41 "&"
+                      RAW_KW@41..44 "raw"
+                  COMMA@44..45 ","
+                  WHITESPACE@45..46 " "
+                  RECORD_EXPR_FIELD@46..56
+                    NAME_REF@46..49
+                      IDENT@46..49 "len"
+                    COLON@49..50 ":"
+                    WHITESPACE@50..51 " "
+                    PATH_TYPE@51..56
+                      NAME_REF@51..56
+                        IDENT@51..56 "usize"
+                  WHITESPACE@56..57 " "
+                  R_BRACE@57..58 "}"
+                SEMICOLON@58..59 ";"
+              WHITESPACE@59..60 "\n"
+              TYPE_ITEM@60..112
+                ITEM_HEAD@60..64
+                  TYPE_KW@60..64 "type"
+                WHITESPACE@64..65 " "
+                NAME@65..70
+                  IDENT@65..70 "Errno"
+                WHITESPACE@70..71 " "
+                EQ@71..72 "="
+                WHITESPACE@72..73 " "
+                ENUM_EXPR@73..111
+                  ENUM_KW@73..77 "enum"
+                  LAYOUT_CLAUSE@77..91
+                    L_PAREN@77..78 "("
+                    IDENT@78..85 "ordered"
+                    COMMA@85..86 ","
+                    WHITESPACE@86..87 " "
+                    PATH_TYPE@87..90
+                      NAME_REF@87..90
+                        IDENT@87..90 "u16"
+                    R_PAREN@90..91 ")"
+                  WHITESPACE@91..92 " "
+                  L_BRACE@92..93 "{"
+                  WHITESPACE@93..94 " "
+                  ENUM_VARIANT@94..101
+                    NAME@94..101
+                      IDENT@94..101 "Success"
+                  COMMA@101..102 ","
+                  WHITESPACE@102..103 " "
+                  ENUM_VARIANT@103..109
+                    NAME@103..109
+                      IDENT@103..109 "TooBig"
+                  WHITESPACE@109..110 " "
+                  R_BRACE@110..111 "}"
+                SEMICOLON@111..112 ";"
+              WHITESPACE@112..113 "\n"
+              TYPE_ITEM@113..159
+                ITEM_HEAD@113..117
+                  TYPE_KW@113..117 "type"
+                WHITESPACE@117..118 " "
+                NAME@118..121
+                  IDENT@118..121 "Ptr"
+                WHITESPACE@121..122 " "
+                EQ@122..123 "="
+                WHITESPACE@123..124 " "
+                RECORD_EXPR@124..158
+                  STRUCT_KW@124..130 "struct"
+                  LAYOUT_CLAUSE@130..139
+                    L_PAREN@130..131 "("
+                    IDENT@131..138 "ordered"
+                    R_PAREN@138..139 ")"
+                  GENERIC_PARAM_LIST@139..144
+                    COLON2@139..141 "::"
+                    L_ANGLE@141..142 "<"
+                    TYPE_PARAM@142..143
+                      NAME@142..143
+                        IDENT@142..143 "T"
+                    R_ANGLE@143..144 ">"
+                  WHITESPACE@144..145 " "
+                  L_BRACE@145..146 "{"
+                  WHITESPACE@146..147 " "
+                  RECORD_EXPR_FIELD@147..156
+                    NAME_REF@147..148
+                      IDENT@147..148 "p"
+                    COLON@148..149 ":"
+                    WHITESPACE@149..150 " "
+                    RAW_PTR_TYPE@150..156
+                      PATH_TYPE@150..151
+                        NAME_REF@150..151
+                          IDENT@150..151 "T"
+                      DOT@151..152 "."
+                      AMP@152..153 "&"
+                      RAW_KW@153..156 "raw"
+                  WHITESPACE@156..157 " "
+                  R_BRACE@157..158 "}"
+                SEMICOLON@158..159 ";"
+              WHITESPACE@159..160 "\n"
+        "#]],
+    );
+}
+
+#[test]
 fn shared_mut_is_refused_outside_a_type_declaration() {
     // A construction defines values and a record type is structural, so
     // neither declares a field that could carry it.
@@ -675,6 +810,61 @@ type T = struct { inner: struct { shared mut x: usize } };
         expect![[r#"
             21..31: only a field of a `type` declaration's struct can be `shared mut`
             75..85: only a field of a `type` declaration's struct can be `shared mut`
+        "#]],
+    );
+}
+
+#[test]
+fn layout_errors() {
+    check_errors(
+        r#"
+type A = struct(packed) { a: u8 };
+type B = enum(ordered) { X, Y };
+type C = enum(ordered, u8) { X(u8), Y };
+type E = struct() { a: u8 };
+static v = struct(ordered) { a = 1 };
+type F = struct { inner: struct(ordered) { a: u8 } };
+"#,
+        expect![[r#"
+            17..23: `packed` is not a layout rule; the one rule is `ordered`
+            49..58: an `ordered` enum names its tag type: `enum(ordered, u8)`
+            100..102: a variant of an `ordered` enum carries no payload
+            126..127: expected a layout rule: `ordered`
+            156..165: a layout belongs on a `type` declaration's literal: `type T = struct(ordered) { .. }`
+            208..217: a layout belongs on a `type` declaration's literal: `type T = struct(ordered) { .. }`
+        "#]],
+    );
+}
+
+#[test]
+fn a_layout_off_a_type_declaration_is_removed_by_its_fix() {
+    check_errors_and_fixes(
+        "static v = struct(ordered) { a = 1 };",
+        expect![[r#"
+            17..26: a layout belongs on a `type` declaration's literal: `type T = struct(ordered) { .. }`
+                Remove the layout: static v = struct { a = 1 };
+        "#]],
+    );
+}
+
+#[test]
+fn a_struct_tag_type_is_removed_by_its_fix() {
+    check_errors_and_fixes(
+        "type A = struct(ordered, u16) { a: u8 };",
+        expect![[r#"
+            25..28: a `struct` has no tag type; only an `ordered` enum names one
+                Remove the tag type: type A = struct(ordered) { a: u8 };
+        "#]],
+    );
+}
+
+#[test]
+fn an_unknown_layout_rule_is_replaced_by_its_fix() {
+    check_errors_and_fixes(
+        "type A = struct(packed) { a: u8 };",
+        expect![[r#"
+            16..22: `packed` is not a layout rule; the one rule is `ordered`
+                Write `ordered`: type A = struct(ordered) { a: u8 };
         "#]],
     );
 }

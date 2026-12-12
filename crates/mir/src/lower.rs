@@ -36,6 +36,7 @@ pub(crate) fn lower_item(db: &dyn Db, item: ItemId<'_>) -> MirLowered {
         infer,
         findings: hir::body_findings(db, item),
         range_traps: hir::range_traps(db, item),
+        layout_traps: layout::range_traps(db, item),
         resolutions: hir::resolutions(db, item),
         own_generics,
         bodies: Arena::default(),
@@ -79,6 +80,8 @@ struct LowerCtx<'db> {
     infer: &'db InferenceResult,
     findings: hir::BodyFindings<'db>,
     range_traps: &'db [(hir::TrapSite, String)],
+    /// The traps of layout errors (the `layout` crate's), placed the same way.
+    layout_traps: &'db [(hir::TrapSite, String)],
     resolutions: &'db ArenaMap<ExprId, Resolution>,
     /// The item's own generic binder — the index space
     /// [`Resolution::ConstParam`] refers into, converted to the dense
@@ -393,6 +396,11 @@ impl LowerCtx<'_> {
                 InferenceDiagnostic::EmptyArrayNeedsAnnotation { expr } => {
                     push_trap(&mut self.value_traps, *expr, diag.message());
                 }
+                // A layout question with no answer: the mention has no
+                // value to call.
+                InferenceDiagnostic::LayoutQuery { expr, .. } => {
+                    push_trap(&mut self.value_traps, *expr, diag.message());
+                }
                 // A literal with no width (no defining use) or one that
                 // doesn't fit its resolved width: the value cannot be
                 // produced — a value trap right on the literal. A pattern
@@ -616,7 +624,7 @@ impl LowerCtx<'_> {
                 self.plant(site, message);
             }
         }
-        for (site, message) in self.range_traps {
+        for (site, message) in self.range_traps.iter().chain(self.layout_traps) {
             self.plant(*site, message.clone());
         }
     }
@@ -969,6 +977,48 @@ impl LowerCtx<'_> {
                 }
             }
             ExprData::Call { callee, args, .. } => {
+                // `size_of::<T>()` and its siblings: a constant of the
+                // build target, which the `layout` crate answers (T25).
+                // Asked here so a question with no answer traps at the
+                // call; the answer itself is asked again by whoever runs
+                // the code, on its own target (X19).
+                if self.is_layout_builtin(*callee) {
+                    let asked = self.infer.layout_of_call.get(expr).cloned();
+                    // Not asked: the mention or its field argument is in
+                    // error, and lowering them traps with that error.
+                    if asked.is_none() {
+                        if self.value_traps.contains_key(callee) {
+                            self.lower_expr(b, *callee);
+                        } else {
+                            self.refused_mention_args(b, *callee);
+                        }
+                    }
+                    for &arg in args {
+                        self.lower_expr(b, arg);
+                    }
+                    // A wrong argument count still traps with its error.
+                    if let Some(messages) = self.call_refusal(b, expr) {
+                        return self.trap(b, expr, messages);
+                    }
+                    let Some((question, ty)) = asked else {
+                        b.terminate(TerminatorKind::Unreachable, expr);
+                        b.current = b.new_block();
+                        return Operand::Const(Const::Int(hir::IntValue::Usize(0)));
+                    };
+                    let ask = crate::LayoutAsk { question, ty };
+                    return match ask.answer(self.db, layout::BUILD_DATA_MODEL) {
+                        Ok(_) => Operand::Const(Const::Layout(std::sync::Arc::new(ask))),
+                        Err(message) => {
+                            let diag = MirDiagnostic::Layout {
+                                expr: *callee,
+                                message,
+                            };
+                            let message = diag.message();
+                            self.diagnostics.push(diag);
+                            self.trap(b, expr, message)
+                        }
+                    };
+                }
                 let shape = call_operands(body, self.infer, expr);
                 // A construction call `Foo(arg)`. Erasure decision: nominal
                 // types exist only in the static type system — a `Foo` *is*
@@ -3548,6 +3598,21 @@ impl LowerCtx<'_> {
                 self.lower_expr(b, value);
             }
         }
+    }
+
+    /// Whether `callee` names `size_of`, `align_of` or `offset_of`, whose
+    /// calls the `layout` crate answers.
+    fn is_layout_builtin(&self, callee: ExprId) -> bool {
+        let base = match &self.body.exprs[callee] {
+            ExprData::GenericApp { base, .. } => *base,
+            _ => callee,
+        };
+        matches!(
+            self.resolutions.get(base),
+            Some(Resolution::Builtin(
+                hir::Builtin::SizeOf | hir::Builtin::AlignOf | hir::Builtin::OffsetOf
+            ))
+        )
     }
 
     /// Emit the pending value traps along a place chain whose operation is

@@ -207,6 +207,12 @@ fn operand(op: &Operand) -> String {
             Const::ExternFn(f) => format!("extern {}", f.decl.display_name()),
             Const::ConstBlock(body) => format!("const {}", body_name(*body)),
             Const::ConstParam(index) => format!("const param {index}"),
+            Const::Layout(ask) => match &ask.question {
+                hir::LayoutQuestion::Offset(field) => {
+                    format!("offset_of::<{}, {field:?}>()", ask.ty.display())
+                }
+                question => format!("{}::<{}>()", question.name(), ask.ty.display()),
+            },
         },
     }
 }

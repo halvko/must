@@ -13,6 +13,7 @@ edition = "2024"
 syntax = { path = "crates/syntax" }
 base-db = { path = "crates/base-db" }
 hir = { path = "crates/hir" }
+layout = { path = "crates/layout" }
 mir = { path = "crates/mir" }
 eval = { path = "crates/eval" }
 ide = { path = "crates/ide" }

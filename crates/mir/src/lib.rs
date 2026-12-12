@@ -512,6 +512,20 @@ impl std::hash::Hash for ExternFn {
     }
 }
 
+/// What a layout call asks, of which type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LayoutAsk {
+    pub question: hir::LayoutQuestion,
+    pub ty: hir::Ty,
+}
+
+impl LayoutAsk {
+    /// The answer on the data model `model`.
+    pub fn answer(&self, db: &dyn base_db::Db, model: layout::DataModel) -> Result<u64, String> {
+        layout::answer(db, &self.question, &self.ty, model)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Const {
     Unit,
@@ -540,6 +554,12 @@ pub enum Const {
     /// instance, when the body reads const params), never executed as
     /// runtime code.
     ConstBlock(BodyId),
+    /// A layout call (`size_of::<T>()` and its siblings), a `usize` the
+    /// build target fixes: const evaluation and each backend ask the
+    /// `layout` crate for it (X19). Lowering already asked once, so the
+    /// question has an answer. Shared, like an `extern` item's signature,
+    /// since every copy of the operand carries it.
+    Layout(std::sync::Arc<LayoutAsk>),
     /// A read of the enclosing generic binder's const parameter, resolved
     /// from the executing frame's instance (`FnValue.const_args`) — the
     /// TR06 substitution model: ONE MIR per generic item, materialized per
@@ -626,6 +646,10 @@ pub enum MirDiagnostic {
     /// captures need a designed capture story (capture lists, by-value vs
     /// by-reference); until then this is an honest "not yet".
     UnsupportedCapture { expr: ExprId, name: String },
+    /// A `size_of`, `align_of` or `offset_of` call the build target's
+    /// layout cannot answer (T25): the type has no fixed layout to
+    /// measure, or no such field. `expr` is the mention.
+    Layout { expr: ExprId, message: String },
 }
 
 impl MirDiagnostic {
@@ -637,12 +661,15 @@ impl MirDiagnostic {
                 "`{name}` is a local of an enclosing function; \
                  captures are not supported yet"
             ),
+            MirDiagnostic::Layout { message, .. } => message.clone(),
         }
     }
 
     pub fn expr(&self) -> ExprId {
         match self {
-            MirDiagnostic::UnsupportedCapture { expr, .. } => *expr,
+            MirDiagnostic::UnsupportedCapture { expr, .. } | MirDiagnostic::Layout { expr, .. } => {
+                *expr
+            }
         }
     }
 }

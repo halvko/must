@@ -181,8 +181,11 @@ impl Analysis {
     }
 
     pub fn diagnostics(&self, file: SourceFile) -> Vec<Diagnostic> {
+        // Layouts judge declarations above hir (X19); their errors read
+        // like hir's.
         let mut diagnostics: Vec<Diagnostic> = hir::file_diagnostics(&self.db, file)
             .into_iter()
+            .chain(layout::diagnostics(&self.db, file).iter().cloned())
             .map(|d| Diagnostic {
                 range: d.range,
                 severity: match d.severity {

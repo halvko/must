@@ -12,16 +12,19 @@
 //! taken; then it lives in its function's shadow-stack frame (see
 //! `emit.rs`), laid out in exactly the same slots, 8 bytes apiece.
 //!
-//! **Uniform `i64` is deliberate, and unobservable.** Storage width is not
+//! **Uniform `i64` is deliberate.** Storage width is not
 //! semantics: what the language pins is the *operations* (`u8 + u8` traps
 //! outside `0..=255`, `i32 / i32` traps on `MIN / -1`), and those are
 //! right-sized in `emit.rs` regardless of how wide the slot holding them
 //! is. A `u8` lives zero-extended in an `i64` slot, an `i8`
-//! sign-extended. Nothing can observe the difference: no pointer turns
-//! into an integer, there is no `size_of`, `add`/`offset`/`copy` count
-//! elements rather than bytes, and an `extern` signature may carry an
-//! address only to 64-bit integers or arrays of them (see
-//! [`foreign_slot`]).
+//! sign-extended. Only `expose` observes the difference (an address as
+//! an integer): `size_of` answers only an `ordered` type's layout
+//! (computed by the `layout` crate, never read off this backend),
+//! `add`/`offset`/`copy` count elements rather than bytes, and an
+//! `extern` signature may carry an address only to 64-bit integers or
+//! arrays of them (see [`foreign_slot`]).
+//! TODO(#307): lay memory out in bytes, so T25's addresses
+//! hold on this backend.
 //!
 //! **Field order is MIR's canonical order — which for records means
 //! NAME-SORTED, not definition order (X14).** The definition-ordering
@@ -29,11 +32,10 @@
 //! name-sorted canonicalization must never leak; at the MIR boundary the
 //! canonical order is the only one that exists (`Ty::Record` sorts, and
 //! `ProjElem::Field` indices are already resolved against that sort), so
-//! the backend inherits it. Since layout is unobservable here, nothing
-//! leaks (a raw pointer into a record can only be compared for equality,
-//! and `add` off a field is undefined behavior). The moment layout
-//! *becomes* observable — FFI, pointer ordering, `size_of` — definition
-//! order has to be plumbed down to the backend.
+//! the backend inherits it. For a plain record nothing leaks (its field
+//! addresses are unspecified, M25). An `ordered` record's fields
+//! are at their `offset_of` (T25), which `expose` can see: definition
+//! order has to be plumbed down to the backend (#307, above).
 
 use base_db::Db;
 use hir::{ConstArgValue, GenericArg, IntKind, Ty};
@@ -528,9 +530,11 @@ pub fn foreign_slot(ty: &Ty) -> Layout<Option<ForeignSlot>> {
             }
             narrow(false)
         }
-        // TODO(#304): a fixed-layout record or enum crosses by
-        // value once it has a foreign layout.
+        // TODO(#307): an `ordered` enum crosses by value
+        // as its tag; a struct never does (T25).
         Ty::Unit | Ty::Never => Ok(None),
+        // The checker refuses these first in an `extern` signature (T25);
+        // an `export` signature is this backend's call (G33).
         _ => Err(Unsupported::new(format!(
             "a value of type `{}` passed by value (a foreign signature takes scalars and \
              addresses: this backend lays `str`, records, arrays, enums and function values \
@@ -572,7 +576,7 @@ impl ForeignSignature {
 
 /// Whether `ty`'s slots are byte for byte the layout a foreign callee
 /// expects: 64-bit integers and arrays of them.
-// TODO(#304): a record or struct is refused because its fields
+// TODO(#307): a record or struct is refused because its fields
 // are name-sorted, not in definition order.
 fn slot_exact(ty: &Ty) -> bool {
     match ty {

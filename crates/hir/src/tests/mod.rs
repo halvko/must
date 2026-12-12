@@ -13,6 +13,7 @@ mod enums;
 mod expectations;
 mod export_items;
 mod extern_items;
+mod fixed_layout;
 mod generic_fns;
 mod generic_types;
 mod heap;
