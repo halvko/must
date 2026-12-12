@@ -616,10 +616,9 @@ static main = fn () -> usize {
 
 #[test]
 fn the_blesses_are_refused_by_name() {
-    // Turning bytes into a `str` needs bytes, and this backend lays a `u8`
-    // out in an 8-byte slot, not the byte a `str` is made of. Refused BY NAME
-    // through the same per-builtin path `read_line` and `next_char` take —
-    // never folded into a vaguer "strings are limited" excuse.
+    // Not compiled yet. Refused BY NAME through the same per-builtin path
+    // `read_line` and `next_char` take — never folded into a vaguer
+    // "strings are limited" excuse.
     for spelling in ["str_from_utf8", "str_from_utf8_unchecked"] {
         let message = harness::refusal(
             &format!(
@@ -1942,7 +1941,7 @@ static main = fn () -> usize {
 #[test]
 fn element_arithmetic_walks_an_array_both_ways() {
     // `add` and `offset` count elements, so the stride is the element's
-    // width: one slot for `usize`, three for the record.
+    // size: 4 bytes for `usize`, 12 for the record.
     check(
         r#"
 type P = struct { x: usize, y: usize, z: usize };
@@ -2236,5 +2235,104 @@ static go = fn() -> usize {
 };
 "#,
         "go()",
+    );
+}
+
+// --- memory in the target's byte layout (#307) ----------------------------
+
+#[test]
+fn wasi_fd_write_reads_ordered_iovecs_from_memory() {
+    // The host reads each iovec as WASI lays it out (a 4-byte `buf`, then a
+    // 4-byte `buf_len`) and stores the 4-byte count, so the module's frame
+    // has to hold them exactly there.
+    check_results(
+        r#"
+type Iovec = struct(ordered) { buf: u8.&raw, buf_len: usize };
+unsafe extern(struct { lib = "wasi_snapshot_preview1" }) static fd_write:
+    unsafe fn(u32, Iovec.&raw, usize, usize.&raw) -> u16;
+
+static go = fn() -> usize {
+    let mut text: [u8; 3] = [104, 105, 10];
+    let p = text.&raw.cast::<u8>();
+    let mut iov: [Iovec; 2] = [
+        Iovec(struct { buf = p, buf_len = 2 }),
+        Iovec(struct { buf = unsafe { add(p, 2) }, buf_len = 1 }),
+    ];
+    let mut count: [usize; 1] = [0];
+    let errno = unsafe { fd_write(1, iov.&raw.cast::<Iovec>(), 2, count.&raw.cast::<usize>()) };
+    if errno == 0 { count[0] } else { 1000 }
+};
+"#,
+        &[("go()", "3")],
+    );
+}
+
+#[test]
+fn values_of_every_width_survive_memory() {
+    // Narrow and signed scalars, a record of mixed widths, enums whose
+    // variants put different types in one payload column (loaded and
+    // stored by their tag), payload borrows, baked statics, an `ordered`
+    // struct through a raw pointer, and `copy` of mixed records.
+    check_results(
+        r#"
+type Mix = struct { a: u8, b: i64, c: i16, d: bool, e: char };
+type E = enum { A(u8), B(i64, i8), C(Mix), D };
+type O = struct(ordered) { tag: u8, wide: u32, half: i16 };
+
+static S: E = E::B(-5, -3);
+static T: [E; 3] = [E::A(250), E::C(Mix(struct { a = 1, b = -2, c = -300, d = true, e = 'z' })), E::D];
+
+static score = fn(e: E) -> i64 {
+    match e {
+        ::A(x) => x.into::<i64>(),
+        ::B(w, n) => w * 100 + n.into::<i64>(),
+        ::C(m) => m.b * 1000 + m.c.into::<i64>() + (if m.d { 7 } else { 0 }) + m.a.into::<i64>(),
+        ::D => 42,
+    }
+};
+
+static bump = fn::<@a>(e: E.&mut::<@a>) -> () {
+    match e {
+        ::A(x) => { x.* = x.* + 5; },
+        ::B(w, n) => { w.* = w.* - 1; n.* = n.* + 100; },
+        ::C(m) => { m.*.c = m.*.c - 1; m.*.a = 255; },
+        ::D => {},
+    }
+};
+
+static go = fn() -> i64 {
+    let mut es: [E; 4] = [E::A(1), E::B(1000, -128), E::C(Mix(struct { a = 9, b = 3, c = -7, d = false, e = 'q' })), E::D];
+    bump(es[0].&mut);
+    bump(es[1].&mut);
+    bump(es[2].&mut);
+    bump(es[3].&mut);
+    let mut total: i64 = 0;
+    let mut i: usize = 0;
+    loop {
+        if i == 4 { break; }
+        total = total + score(es[i]);
+        i = i + 1;
+    };
+    let s = S.&;
+    let t = T.&;
+    total = total + score(s.*) + score(t.*[0]) + score(t.*[1]) + score(t.*[2]);
+    let mut bytes: [i8; 4] = [-1, -2, 127, -128];
+    let p = bytes.&raw.cast::<i8>();
+    let p1 = unsafe { add(p, 1) };
+    unsafe { p1.* = -50; };
+    let mut o = O(struct { tag = 200, wide = 4000000000, half = -2 });
+    let q = o.&raw;
+    unsafe { q.*.half = q.*.half - 1; q.*.wide = q.*.wide + 1; };
+    let mut m2: [Mix; 2] = [Mix(struct { a = 1, b = 2, c = 3, d = true, e = 'a' }); 2];
+    unsafe { copy(m2.&raw.cast::<Mix>(), add(m2.&raw.cast::<Mix>(), 1), 1); };
+    m2[1].c = -9;
+    print(if m2[1].e == 'a' { "e\n" } else { "x\n" });
+    total * 1000
+      + bytes[0].into::<i64>() + bytes[1].into::<i64>() * 3 + bytes[3].into::<i64>()
+      + o.half.into::<i64>() + o.wide.into::<i64>() - 4000000000 + o.tag.into::<i64>()
+      + m2[0].c.into::<i64>() + m2[1].c.into::<i64>() * 10
+};
+"#,
+        &[("go()", "100663832")],
     );
 }

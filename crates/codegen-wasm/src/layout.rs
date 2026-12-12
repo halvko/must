@@ -1,44 +1,49 @@
 //! Value layout: how a Must type occupies WebAssembly storage.
 //!
-//! **The slot model.** Every value is a flat sequence of `i64` *slots*.
-//! A record is its fields' slots end to end, an array is its elements'
-//! slots end to end, an enum is one tag slot followed by its payload
-//! columns. Function values occupy ZERO slots — monomorphization resolves
-//! every callee statically, so a fn value has nothing left to carry at
-//! runtime (that is what "dictionaries die into direct calls" means
-//! concretely). A safe borrow is ONE slot: the byte address of its
-//! referent in linear memory, and a raw pointer is the same one slot. A
-//! value lives in wasm locals unless its place is borrowed or its address
-//! taken; then it lives in its function's shadow-stack frame (see
-//! `emit.rs`), laid out in exactly the same slots, 8 bytes apiece.
+//! **Locals: the slot model.** In wasm locals every value is a flat
+//! sequence of `i64` *slots*. A record is its fields' slots end to end, in
+//! MIR's field order, an array is its elements' slots end to end, an enum
+//! is one tag slot followed by its payload columns. Function values occupy
+//! ZERO slots: monomorphization resolves every callee statically, so a fn
+//! value has nothing left to carry at runtime. A safe borrow is ONE slot,
+//! the byte address of its referent in linear memory, and a raw pointer is
+//! the same one slot. Storage width is not semantics: what the language
+//! pins is the *operations* (`u8 + u8` traps outside `0..=255`), and those
+//! are right-sized in `emit.rs` whatever holds them. A `u8` lives
+//! zero-extended in its slot, an `i8` sign-extended.
 //!
-//! **Uniform `i64` is deliberate.** Storage width is not
-//! semantics: what the language pins is the *operations* (`u8 + u8` traps
-//! outside `0..=255`, `i32 / i32` traps on `MIN / -1`), and those are
-//! right-sized in `emit.rs` regardless of how wide the slot holding them
-//! is. A `u8` lives zero-extended in an `i64` slot, an `i8`
-//! sign-extended. Only `expose` observes the difference (an address as
-//! an integer): `size_of` answers only an `ordered` type's layout
-//! (computed by the `layout` crate, never read off this backend),
-//! `add`/`offset`/`copy` count elements rather than bytes, and an
-//! `extern` signature may carry an address only to 64-bit integers or
-//! arrays of them (see [`foreign_slot`]).
-//! TODO(#307): lay memory out in bytes, so T25's addresses
-//! hold on this backend.
+//! **Memory: the target's byte layout (#16).** A value lives in wasm
+//! locals unless its place is borrowed or its address taken; then it lives
+//! in its function's shadow-stack frame (see `emit.rs`) or the static
+//! data, laid out as [`memory`] says: each scalar at its natural width and
+//! alignment (`bool` one byte, `char` four, a pointer, `usize` and each
+//! half of a `str` four), fields at the next offset their alignment
+//! allows, array elements `size` apart, which is the stride
+//! `add`/`offset`/`copy` count in. A load widens each scalar back into its
+//! slot; a store writes its low bytes and never touches padding (T24,
+//! T25). Since memory is what a foreign callee reads, any address may cross
+//! an `extern` or `export` signature ([`foreign_slot`]).
 //!
-//! **Field order is MIR's canonical order — which for records means
-//! NAME-SORTED, not definition order (X14).** The definition-ordering
-//! doctrine says user-visible order is definition order and the internal
-//! name-sorted canonicalization must never leak; at the MIR boundary the
-//! canonical order is the only one that exists (`Ty::Record` sorts, and
-//! `ProjElem::Field` indices are already resolved against that sort), so
-//! the backend inherits it. For a plain record nothing leaks (its field
-//! addresses are unspecified, M25). An `ordered` record's fields
-//! are at their `offset_of` (T25), which `expose` can see: definition
-//! order has to be plumbed down to the backend (#307, above).
+//! **Field order.** MIR's canonical order is NAME-SORTED, not definition
+//! order (X14): `Ty::Record` sorts, and `ProjElem::Field` indices are
+//! resolved against that sort, so slots inherit it. In memory a plain
+//! record's fields go most aligned first, which leaves the least padding
+//! (their addresses are unspecified, M25). An `ordered` struct's fields go
+//! at the offsets the `layout` crate's [`::layout::fixed_layout`] computes (T25),
+//! so `offset_of` and the bytes agree by construction.
+//!
+//! **Enums in memory.** The tag comes first, at an `ordered` enum's
+//! declared width or the narrowest unsigned integer numbering the
+//! variants; payload column `j` follows at the alignment of the most
+//! aligned element any variant puts there. Variants put different types
+//! in one column, so loading or storing a whole enum branches on its tag,
+//! and a load zeroes the slots its variant leaves empty, as a variant
+//! built in locals has them.
 
 use base_db::Db;
-use hir::{ConstArgValue, GenericArg, Ty};
+use std::sync::Arc;
+
+use hir::{ConstArgValue, GenericArg, IntKind, Ty};
 
 use crate::wasm::{FuncBody, ValType};
 
@@ -500,44 +505,45 @@ impl ForeignSlot {
 
 /// The boundary slot of one parameter or result of type `ty`.
 ///
-/// A scalar or an address is one slot; `()` and `!` cross as none.
-/// Anything else passed by value is refused: this backend's slots are not
-/// the layout a foreign side reads it in.
-pub fn foreign_slot(ty: &Ty) -> Layout<Option<ForeignSlot>> {
-    let narrow = |signed| Ok(Some(ForeignSlot::Narrow { signed }));
-    match ty {
-        Ty::Int(kind) if kind.target_bits() <= 32 => narrow(kind.is_signed()),
-        Ty::Int(_) => Ok(Some(ForeignSlot::Wide)),
-        Ty::Bool | Ty::Char => narrow(false),
-        // A wasm32 address: the slot holds it zero-extended.
-        Ty::RawPtr { pointee: target }
-        | Ty::Borrow {
-            referent: target, ..
-        } => {
-            // TODO(#307): a foreign callee reads bytes where this
-            // backend writes 8-byte slots.
-            if !slot_exact(target) {
-                return Err(Unsupported::new(format!(
-                    "an address of type `{}` (its pointee is not in the byte layout the \
-                     foreign side reads: values take 8-byte slots and record fields are \
-                     ordered by name)",
-                    ty.display()
-                )));
+/// A scalar, an address or an `ordered` enum (its tag) is one slot; `()`
+/// and `!` cross as none. Anything else passed by value is refused: it
+/// is not one value a foreign callee takes.
+pub fn foreign_slot(db: &dyn Db, ty: &Ty) -> Layout<Option<ForeignSlot>> {
+    let int = |kind: IntKind| {
+        Ok(Some(if kind.target_bits() <= 32 {
+            ForeignSlot::Narrow {
+                signed: kind.is_signed(),
             }
-            narrow(false)
+        } else {
+            ForeignSlot::Wide
+        }))
+    };
+    match ty {
+        Ty::Int(kind) => int(*kind),
+        Ty::Bool | Ty::Char => Ok(Some(ForeignSlot::Narrow { signed: false })),
+        // A wasm32 address, to memory in the target's byte layout. What the
+        // foreign side may read there is the language's question (T25), not
+        // this backend's.
+        Ty::RawPtr { .. } | Ty::Borrow { .. } => int(IntKind::Usize),
+        Ty::Named(named) if hir::layout_rule::fixed_layout_of(db, ty).is_some() => {
+            match hir::layout_rule::fixed_enum_tag(db, named.decl.to_id(db)) {
+                Some(Ty::Int(kind)) => int(kind),
+                _ => Err(by_value(ty)),
+            }
         }
-        // TODO(#307): an `ordered` enum crosses by value
-        // as its tag; a struct never does (T25).
         Ty::Unit | Ty::Never => Ok(None),
         // The checker refuses these first in an `extern` signature (T25);
         // an `export` signature is this backend's call (G33).
-        _ => Err(Unsupported::new(format!(
-            "a value of type `{}` passed by value (a foreign signature takes scalars and \
-             addresses: this backend lays `str`, records, arrays, enums and function values \
-             out in slots the foreign side does not read)",
-            ty.display()
-        ))),
+        _ => Err(by_value(ty)),
     }
+}
+
+fn by_value(ty: &Ty) -> Unsupported {
+    Unsupported::new(format!(
+        "a value of type `{}` passed by value (a foreign signature takes scalars, \
+         addresses and `ordered` enums: pass anything else by pointer)",
+        ty.display()
+    ))
 }
 
 /// A signature as it crosses the module's boundary, as an `extern` import
@@ -550,10 +556,12 @@ pub struct ForeignSignature {
 }
 
 impl ForeignSignature {
-    pub fn new(params: &[Ty], ret: &Ty) -> Layout<Self> {
+    pub fn new(db: &dyn Db, params: &[Ty], ret: &Ty) -> Layout<Self> {
         Ok(ForeignSignature {
-            params: params.iter().map(foreign_slot).collect::<Layout<_>>()?,
-            result: foreign_slot(ret)?,
+            params: (params.iter())
+                .map(|ty| foreign_slot(db, ty))
+                .collect::<Layout<_>>()?,
+            result: foreign_slot(db, ret)?,
         })
     }
 
@@ -570,29 +578,432 @@ impl ForeignSignature {
     }
 }
 
-/// Whether `ty`'s slots are byte for byte the layout a foreign callee
-/// expects: 64-bit integers and arrays of them.
-// TODO(#307): a record or struct is refused because its fields
-// are name-sorted, not in definition order.
-fn slot_exact(ty: &Ty) -> bool {
-    match ty {
-        Ty::Unit => true,
-        Ty::Int(kind) => kind.target_bits() == 64,
-        Ty::Array { elem, .. } => slot_exact(elem),
-        _ => false,
+/// How many bytes one element of `pointee` spans in memory: the stride
+/// `add`, `offset` and `copy` count in, and the distance between array
+/// elements.
+pub fn stride(db: &dyn Db, pointee: &Ty) -> Layout<u32> {
+    Ok(memory(db, pointee)?.size)
+}
+
+/// The alignment of every shadow-stack frame: the largest any value
+/// needs, a 64-bit integer's.
+pub const STACK_ALIGN: u32 = 8;
+
+/// How one slot is held in memory: its width, and how a load widens it
+/// back into its `i64` slot (a signed value sign-extended, anything else
+/// zero-extended, which is how the slot holds it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MemScalar {
+    I8,
+    U8,
+    I16,
+    U16,
+    I32,
+    U32,
+    /// Both 64-bit integers: the slot is the bit pattern.
+    I64,
+}
+
+impl MemScalar {
+    pub fn bytes(self) -> u32 {
+        match self {
+            MemScalar::I8 | MemScalar::U8 => 1,
+            MemScalar::I16 | MemScalar::U16 => 2,
+            MemScalar::I32 | MemScalar::U32 => 4,
+            MemScalar::I64 => 8,
+        }
+    }
+
+    pub fn of_int(kind: IntKind) -> MemScalar {
+        match (kind.target_bits(), kind.is_signed()) {
+            (8, true) => MemScalar::I8,
+            (8, false) => MemScalar::U8,
+            (16, true) => MemScalar::I16,
+            (16, false) => MemScalar::U16,
+            (32, true) => MemScalar::I32,
+            (32, false) => MemScalar::U32,
+            _ => MemScalar::I64,
+        }
+    }
+
+    /// The memory bytes of a slot holding `slot`: its low bytes, little
+    /// endian, as a store writes them.
+    fn encode(self, slot: i64, out: &mut [u8]) {
+        let width = self.bytes() as usize;
+        out[..width].copy_from_slice(&slot.to_le_bytes()[..width]);
+    }
+
+    fn scalar(self) -> MemLayout {
+        MemLayout {
+            size: self.bytes(),
+            align: self.bytes(),
+            pieces: vec![Piece::Scalar {
+                offset: 0,
+                scalar: self,
+            }],
+        }
     }
 }
 
-/// How many bytes one element of `pointee` spans in memory: the stride
-/// `add`, `offset` and `copy` count in.
-pub fn stride(db: &dyn Db, pointee: &Ty) -> Layout<u32> {
-    slots(db, pointee)?
-        .checked_mul(SLOT_BYTES)
-        .ok_or_else(|| Unsupported::new("a pointee of more than 4GiB"))
+/// Where a value of some type sits in memory: the target's byte layout
+/// (#16), which is what a foreign callee reads.
+///
+/// Each scalar takes its natural width at its natural alignment; a
+/// record's fields go at the next offset their alignment allows, an
+/// `ordered` struct's at the `layout` crate's [`::layout::fixed_layout`] offsets
+/// (T25); an array's elements are `size` apart. Padding is never written:
+/// it is poison (T24), and belongs to the value (T25).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemLayout {
+    pub size: u32,
+    pub align: u32,
+    /// What fills the value's slots, in slot order, each with its byte
+    /// offset from the value's address.
+    pub pieces: Vec<Piece>,
 }
 
-/// Bytes per slot in memory.
-pub const SLOT_BYTES: u32 = 8;
+/// One run of a value's slots as memory holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Piece {
+    /// One slot, `offset` bytes in.
+    Scalar { offset: u32, scalar: MemScalar },
+    /// An enum with payloads: its tag and payload columns. Variants put
+    /// different types in one column, so a load or store follows the tag.
+    Enum {
+        offset: u32,
+        layout: Arc<EnumMemory>,
+    },
+}
+
+impl Piece {
+    /// How many slots this piece fills.
+    pub fn slots(&self) -> u32 {
+        match self {
+            Piece::Scalar { .. } => 1,
+            Piece::Enum { layout, .. } => layout.slots,
+        }
+    }
+
+    fn shifted(&self, by: u32) -> Piece {
+        match self {
+            Piece::Scalar { offset, scalar } => Piece::Scalar {
+                offset: offset + by,
+                scalar: *scalar,
+            },
+            Piece::Enum { offset, layout } => Piece::Enum {
+                offset: offset + by,
+                layout: layout.clone(),
+            },
+        }
+    }
+}
+
+/// An enum with payloads in memory: the tag at offset 0, then payload
+/// column `j` at `columns[j]`, as wide and as aligned as the widest and
+/// most aligned of the variants' elements there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnumMemory {
+    pub tag: MemScalar,
+    /// The enum's slots ([`EnumLayout::slots`]).
+    pub slots: u32,
+    /// Byte offset of each payload column.
+    pub columns: Vec<u32>,
+    /// Per variant, each payload element: the slot it starts at within
+    /// the enum (its column, [`EnumLayout::columns`]), and its pieces at
+    /// their offsets from the enum's address.
+    pub variants: Vec<Vec<(u32, Vec<Piece>)>>,
+}
+
+/// The memory layout of `ty`.
+pub fn memory(db: &dyn Db, ty: &Ty) -> Layout<MemLayout> {
+    memory_at(db, ty, 0)
+}
+
+fn too_large() -> Unsupported {
+    Unsupported::new("a value of more than 4GiB")
+}
+
+fn align_up(offset: u32, align: u32) -> Layout<u32> {
+    offset.checked_next_multiple_of(align).ok_or_else(too_large)
+}
+
+fn memory_at(db: &dyn Db, ty: &Ty, depth: u32) -> Layout<MemLayout> {
+    if depth > MAX_TYPE_DEPTH {
+        return Err(Unsupported::new("a recursive type"));
+    }
+    match ty {
+        Ty::Unit | Ty::Never | Ty::Fn(_) => Ok(MemLayout {
+            size: 0,
+            align: 1,
+            pieces: Vec::new(),
+        }),
+        Ty::Bool => Ok(MemScalar::U8.scalar()),
+        Ty::Int(kind) => Ok(MemScalar::of_int(*kind).scalar()),
+        // A Unicode scalar value.
+        Ty::Char => Ok(MemScalar::U32.scalar()),
+        // A wasm32 address.
+        Ty::RawPtr { .. } | Ty::Borrow { .. } => Ok(address().scalar()),
+        // (offset, length), each a `usize`.
+        Ty::Str => Ok(MemLayout {
+            size: 2 * address().bytes(),
+            align: address().bytes(),
+            pieces: vec![
+                Piece::Scalar {
+                    offset: 0,
+                    scalar: address(),
+                },
+                Piece::Scalar {
+                    offset: address().bytes(),
+                    scalar: address(),
+                },
+            ],
+        }),
+        Ty::Record(record) => record_memory(db, &record.fields, None, depth),
+        Ty::Array { elem, len } => {
+            let len = array_len(len)?;
+            let elem = memory_at(db, elem, depth + 1)?;
+            let size = elem.size.checked_mul(len).ok_or_else(too_large)?;
+            let mut pieces = Vec::with_capacity(elem.pieces.len() * len as usize);
+            for i in 0..len {
+                pieces.extend(elem.pieces.iter().map(|piece| piece.shifted(i * elem.size)));
+            }
+            Ok(MemLayout {
+                size,
+                align: elem.align,
+                pieces,
+            })
+        }
+        Ty::Named(_) => match nominal(db, ty)? {
+            Nominal::Struct(fields) => {
+                let fixed = match hir::layout_rule::fixed_layout_of(db, ty) {
+                    Some(_) => Some(ordered_layout(db, ty)?),
+                    None => None,
+                };
+                record_memory(db, &fields, fixed.as_ref(), depth)
+            }
+            Nominal::Enum(variants) => enum_memory(db, ty, &variants, depth),
+        },
+        // `slots` refuses the rest first, with the same words.
+        other => slots_at(db, other, depth).and(Err(Unsupported::new(format!(
+            "a value of type `{}` in memory",
+            other.display()
+        )))),
+    }
+}
+
+/// How memory holds an address, a `usize` and an `isize`'s bits.
+fn address() -> MemScalar {
+    MemScalar::of_int(IntKind::Usize)
+}
+
+/// The `layout` crate's layout of the `ordered` type `ty` on the build target.
+fn ordered_layout(db: &dyn Db, ty: &Ty) -> Layout<::layout::FixedLayout> {
+    ::layout::fixed_layout(db, ty, ::layout::BUILD_DATA_MODEL).map_err(Unsupported::new)
+}
+
+/// Each field's byte offset, in MIR's (name-sorted) field order, and the
+/// record's size and alignment. An `ordered` struct's offsets are `fixed`'s;
+/// any other record's fields are placed most aligned first, which leaves
+/// the least padding (their order is unspecified, M25).
+fn field_offsets(
+    db: &dyn Db,
+    fields: &[(String, Ty)],
+    fixed: Option<&::layout::FixedLayout>,
+    depth: u32,
+) -> Layout<(Vec<u32>, Vec<MemLayout>, u32, u32)> {
+    let layouts = fields
+        .iter()
+        .map(|(_, ty)| memory_at(db, ty, depth + 1))
+        .collect::<Layout<Vec<_>>>()?;
+    if let Some(fixed) = fixed {
+        let offsets = fields
+            .iter()
+            .map(|(name, _)| {
+                let (_, offset) = fixed
+                    .offsets
+                    .iter()
+                    .find(|(field, _)| field == name)
+                    .ok_or_else(|| Unsupported::new(format!("the field `{name}`'s offset")))?;
+                u32::try_from(*offset).map_err(|_| too_large())
+            })
+            .collect::<Layout<Vec<_>>>()?;
+        let size = u32::try_from(fixed.size).map_err(|_| too_large())?;
+        let align = u32::try_from(fixed.align).map_err(|_| too_large())?;
+        return Ok((offsets, layouts, size, align));
+    }
+    let mut order: Vec<usize> = (0..fields.len()).collect();
+    order.sort_by_key(|&index| std::cmp::Reverse(layouts[index].align));
+    let mut offsets = vec![0; fields.len()];
+    let mut size = 0;
+    let mut align = 1;
+    for index in order {
+        let field = &layouts[index];
+        size = align_up(size, field.align)?;
+        offsets[index] = size;
+        size = size.checked_add(field.size).ok_or_else(too_large)?;
+        align = align.max(field.align);
+    }
+    Ok((offsets, layouts, align_up(size, align)?, align))
+}
+
+fn record_memory(
+    db: &dyn Db,
+    fields: &[(String, Ty)],
+    fixed: Option<&::layout::FixedLayout>,
+    depth: u32,
+) -> Layout<MemLayout> {
+    let (offsets, layouts, size, align) = field_offsets(db, fields, fixed, depth)?;
+    let pieces = (offsets.iter().zip(&layouts))
+        .flat_map(|(&offset, field)| field.pieces.iter().map(move |piece| piece.shifted(offset)))
+        .collect();
+    Ok(MemLayout {
+        size,
+        align,
+        pieces,
+    })
+}
+
+/// The tag of an enum in memory: an `ordered` enum's declared integer, or
+/// the narrowest unsigned integer that numbers the variants.
+fn enum_tag(db: &dyn Db, ty: &Ty, variants: usize) -> MemScalar {
+    if let Ty::Named(named) = ty
+        && let Some(Ty::Int(kind)) = hir::layout_rule::fixed_enum_tag(db, named.decl.to_id(db))
+    {
+        return MemScalar::of_int(kind);
+    }
+    match variants {
+        0..=0x100 => MemScalar::U8,
+        0x101..=0x1_0000 => MemScalar::U16,
+        _ => MemScalar::U32,
+    }
+}
+
+fn enum_memory(
+    db: &dyn Db,
+    ty: &Ty,
+    variants: &[(String, Vec<Ty>)],
+    depth: u32,
+) -> Layout<MemLayout> {
+    let tag = enum_tag(db, ty, variants.len());
+    let slots = enum_layout_at(db, variants, depth)?;
+    if slots.columns.is_empty() {
+        return Ok(tag.scalar());
+    }
+    let elements = variants
+        .iter()
+        .map(|(_, payload)| {
+            payload
+                .iter()
+                .map(|ty| memory_at(db, ty, depth + 1))
+                .collect::<Layout<Vec<_>>>()
+        })
+        .collect::<Layout<Vec<_>>>()?;
+    let mut size = tag.bytes();
+    let mut align = tag.bytes();
+    let mut columns = Vec::with_capacity(slots.columns.len());
+    for position in 0..slots.columns.len() {
+        let in_column = elements.iter().filter_map(|payload| payload.get(position));
+        let column_align = in_column.clone().map(|e| e.align).max().unwrap_or(1);
+        let column_size = in_column.map(|e| e.size).max().unwrap_or(0);
+        size = align_up(size, column_align)?;
+        columns.push(size);
+        size = size.checked_add(column_size).ok_or_else(too_large)?;
+        align = align.max(column_align);
+    }
+    let variants = elements
+        .iter()
+        .map(|payload| {
+            (payload.iter().enumerate())
+                .map(|(position, element)| {
+                    let pieces = (element.pieces.iter())
+                        .map(|piece| piece.shifted(columns[position]))
+                        .collect();
+                    (slots.columns[position], pieces)
+                })
+                .collect()
+        })
+        .collect();
+    Ok(MemLayout {
+        size: align_up(size, align)?,
+        align,
+        pieces: vec![Piece::Enum {
+            offset: 0,
+            layout: Arc::new(EnumMemory {
+                tag,
+                slots: slots.slots,
+                columns,
+                variants,
+            }),
+        }],
+    })
+}
+
+/// The byte offset of field `index` (MIR's index) of a value of type `ty`
+/// in memory. For an enum, payload column `index`, whichever variant it
+/// holds.
+pub fn memory_field(db: &dyn Db, ty: &Ty, index: u32) -> Layout<u32> {
+    let missing = || Unsupported::new(format!("field {index} of a value without one"));
+    let offsets = |fields: &[(String, Ty)], fixed| -> Layout<u32> {
+        let (offsets, ..) = field_offsets(db, fields, fixed, 0)?;
+        offsets.get(index as usize).copied().ok_or_else(missing)
+    };
+    match ty {
+        Ty::Record(record) => offsets(&record.fields, None),
+        Ty::Named(_) => match nominal(db, ty)? {
+            Nominal::Struct(fields) => {
+                let fixed = match hir::layout_rule::fixed_layout_of(db, ty) {
+                    Some(_) => Some(ordered_layout(db, ty)?),
+                    None => None,
+                };
+                offsets(&fields, fixed.as_ref())
+            }
+            Nominal::Enum(_) => match memory(db, ty)?.pieces.as_slice() {
+                [Piece::Enum { layout, .. }] => layout
+                    .columns
+                    .get(index as usize)
+                    .copied()
+                    .ok_or_else(missing),
+                _ => Err(missing()),
+            },
+        },
+        other => Err(Unsupported::new(format!(
+            "a field of `{}`",
+            other.display()
+        ))),
+    }
+}
+
+/// The bytes a value's slots are in memory, as stores would write them;
+/// padding is zero. What bakes a `static` into the module's data.
+pub fn encode(layout: &MemLayout, slots: &[i64]) -> Vec<u8> {
+    let mut out = vec![0; layout.size as usize];
+    encode_pieces(&layout.pieces, slots, 0, &mut out);
+    out
+}
+
+fn encode_pieces(pieces: &[Piece], slots: &[i64], at: u32, out: &mut [u8]) {
+    let mut slot = 0;
+    for piece in pieces {
+        match piece {
+            Piece::Scalar { offset, scalar } => {
+                let value = slots.get(slot as usize).copied().unwrap_or_default();
+                scalar.encode(value, &mut out[(at + offset) as usize..]);
+            }
+            Piece::Enum { offset, layout } => {
+                let tag = slots.get(slot as usize).copied().unwrap_or_default();
+                layout.tag.encode(tag, &mut out[(at + offset) as usize..]);
+                let variant = usize::try_from(tag).ok();
+                if let Some(elements) = variant.and_then(|v| layout.variants.get(v)) {
+                    for (start, pieces) in elements {
+                        let rest = slots.get((slot + start) as usize..).unwrap_or_default();
+                        encode_pieces(pieces, rest, at + offset, out);
+                    }
+                }
+            }
+        }
+        slot += piece.slots();
+    }
+}
 
 /// Substitute an instance's generic arguments through a type — the step
 /// that turns MIR's decl-keyed (erased) types into the concrete types a
@@ -635,12 +1046,14 @@ mod tests {
         assert_eq!(slots(&db, &in_array), Ok(2));
     }
 
-    /// A borrow crossing an `extern` signature is judged by its referent
-    /// exactly as a raw pointer is.
+    /// A borrow crossing an `extern` signature is one `i32` address, as a
+    /// raw pointer is, whatever it points to: memory is in the target's
+    /// byte layout.
     // TODO(#286): source cannot write a borrow in an `extern`
     // signature, so only this test reaches it.
     #[test]
-    fn a_borrow_to_a_narrow_referent_cannot_cross_an_extern_signature() {
+    fn a_borrow_crosses_an_extern_signature_as_an_address() {
+        let db = RootDatabase::default();
         let borrow = |referent: Ty| Ty::Borrow {
             mutable: true,
             region: Region::Erased,
@@ -650,11 +1063,36 @@ mod tests {
             elem: Arc::new(Ty::Int(IntKind::U8)),
             len: ConstArgValue::Int(4),
         });
-        assert!(foreign_slot(&bytes).is_err());
-        let words = borrow(Ty::Int(IntKind::U64));
-        assert_eq!(
-            foreign_slot(&words),
-            Ok(Some(ForeignSlot::Narrow { signed: false }))
-        );
+        let address = Ok(Some(ForeignSlot::Narrow { signed: false }));
+        assert_eq!(foreign_slot(&db, &bytes), address);
+        assert_eq!(foreign_slot(&db, &borrow(Ty::Int(IntKind::U64))), address);
+    }
+
+    /// Scalars take their natural width and alignment; a plain record
+    /// puts its most aligned fields first.
+    #[test]
+    fn memory_holds_scalars_at_their_natural_width() {
+        let db = RootDatabase::default();
+        let size = |ty: &Ty| memory(&db, ty).map(|memory| (memory.size, memory.align));
+        assert_eq!(size(&Ty::Bool), Ok((1, 1)));
+        assert_eq!(size(&Ty::Int(IntKind::I16)), Ok((2, 2)));
+        assert_eq!(size(&Ty::Int(IntKind::Usize)), Ok((4, 4)));
+        assert_eq!(size(&Ty::Int(IntKind::U64)), Ok((8, 8)));
+        assert_eq!(size(&Ty::Str), Ok((8, 4)));
+        let bytes = Ty::Array {
+            elem: Arc::new(Ty::Int(IntKind::U8)),
+            len: ConstArgValue::Int(3),
+        };
+        assert_eq!(size(&bytes), Ok((3, 1)));
+        // `a: u8, b: u64, c: u16` would take 24 bytes in declared order.
+        let record = Ty::record(vec![
+            ("a".to_owned(), Ty::Int(IntKind::U8)),
+            ("b".to_owned(), Ty::Int(IntKind::U64)),
+            ("c".to_owned(), Ty::Int(IntKind::U16)),
+        ]);
+        assert_eq!(size(&record), Ok((16, 8)));
+        assert_eq!(memory_field(&db, &record, 0), Ok(10));
+        assert_eq!(memory_field(&db, &record, 1), Ok(0));
+        assert_eq!(memory_field(&db, &record, 2), Ok(8));
     }
 }
