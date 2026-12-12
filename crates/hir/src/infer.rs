@@ -96,6 +96,10 @@ pub struct InferenceResult {
     /// only *type-checks* the values against their declared const-param
     /// types; evaluation and instance identity consume this later.
     pub const_args_of_expr: ArenaMap<ExprId, Vec<(u32, ExprId)>>,
+    /// What each `size_of`, `align_of` and `offset_of` call asks, and of
+    /// which type, keyed by the CALL. The `layout` crate answers it on the
+    /// build target (T25); the type is resolved and written in full.
+    pub layout_of_call: ArenaMap<ExprId, (LayoutQuestion, Ty)>,
     /// Every dot-call (`recv.name(a, b)`) that resolved STRUCTURALLY to an
     /// inherent member (TR01: `name` is a member fn of recv's type whose
     /// FIRST parameter is Self-typed) — or to a trait-impl member
@@ -976,6 +980,14 @@ pub enum InferenceDiagnostic {
         /// The empty array literal.
         expr: ExprId,
     },
+    /// A `size_of`, `align_of` or `offset_of` mention that measures
+    /// nothing: no type written, not called, or a type without a fixed
+    /// layout (T25).
+    LayoutQuery {
+        /// The mention.
+        expr: ExprId,
+        message: String,
+    },
     /// A const argument in a position whose declared type mentions an
     /// array: array VALUES stay outside the const-arg domain for now (the
     /// ruled domain is builtins + records + variants). The mention-side
@@ -1538,6 +1550,7 @@ impl InferenceDiagnostic {
             | InferenceDiagnostic::IndexNonArray { expr, .. }
             | InferenceDiagnostic::IndexOutOfBounds { expr, .. }
             | InferenceDiagnostic::EmptyArrayNeedsAnnotation { expr }
+            | InferenceDiagnostic::LayoutQuery { expr, .. }
             | InferenceDiagnostic::ArrayConstArg { expr }
             | InferenceDiagnostic::NoSuchMember { expr, .. }
             | InferenceDiagnostic::NotDotCallable { expr, .. }
@@ -2217,6 +2230,7 @@ impl InferenceDiagnostic {
             InferenceDiagnostic::EmptyArrayNeedsAnnotation { .. } => {
                 "cannot infer the element type of an empty array; add a type annotation".to_owned()
             }
+            InferenceDiagnostic::LayoutQuery { message, .. } => message.clone(),
             InferenceDiagnostic::ArrayConstArg { .. } => crate::diag::ARRAY_CONST_ARG.to_owned(),
             InferenceDiagnostic::DotThroughBorrow {
                 name, receiver_ty, ..
@@ -2699,6 +2713,25 @@ enum ReturnTarget {
     ConstBlock,
 }
 
+/// What a layout call asks of the type it measures; the `layout` crate
+/// answers it on the build target (T25).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum LayoutQuestion {
+    Size,
+    Align,
+    Offset(std::sync::Arc<str>),
+}
+
+impl LayoutQuestion {
+    pub fn name(&self) -> &'static str {
+        match self {
+            LayoutQuestion::Size => "size_of",
+            LayoutQuestion::Align => "align_of",
+            LayoutQuestion::Offset(_) => "offset_of",
+        }
+    }
+}
+
 pub(crate) struct InferCtx<'db> {
     db: &'db dyn Db,
     /// The file the body's annotations resolve type names in.
@@ -2801,6 +2834,10 @@ pub(crate) struct InferCtx<'db> {
     /// it, [`Self::finish`] reports
     /// [`InferenceDiagnostic::EmptyArrayNeedsAnnotation`].
     pending_empty_arrays: Vec<(ExprId, Ty)>,
+    /// `size_of`, `align_of` and `offset_of` mentions, the type each
+    /// measures and `offset_of`'s field, answered in [`Self::finish`] once
+    /// that type is known.
+    pending_layouts: Vec<(ExprId, LayoutQuestion, Ty)>,
     /// Every integer literal, with its NUMBER-CLASS variable: after the
     /// whole traversal (joins included), [`Self::finish`] range-checks each
     /// against its resolved type — or reports the no-defining-use
@@ -3144,6 +3181,7 @@ impl<'db> InferCtx<'db> {
             open_bound_vars: rustc_hash::FxHashSet::default(),
             pending_instantiations: Vec::new(),
             pending_empty_arrays: Vec::new(),
+            pending_layouts: Vec::new(),
             deferred_projections: Vec::new(),
             pending_conversions: Vec::new(),
             pending_number_literals: Vec::new(),
@@ -3914,6 +3952,7 @@ impl<'db> InferCtx<'db> {
     pub(crate) fn finish(mut self) -> InferenceResult {
         self.solve();
         self.report_undetermined_projections(false);
+        self.finish_layouts();
         // Bound obligations, after every join and axiom has spoken: each
         // resolves into a dictionary entry — a concrete impl's member set,
         // a forward of the enclosing binder's own dictionary, or an error
@@ -4383,6 +4422,7 @@ impl<'db> InferCtx<'db> {
                 | InferenceDiagnostic::BorrowMutItem { .. }
                 | InferenceDiagnostic::IndexOutOfBounds { .. }
                 | InferenceDiagnostic::EmptyArrayNeedsAnnotation { .. }
+                | InferenceDiagnostic::LayoutQuery { .. }
                 | InferenceDiagnostic::ArrayConstArg { .. }
                 | InferenceDiagnostic::CannotInferNumberType { .. }
                 | InferenceDiagnostic::IntLiteralOutOfRange { .. }
@@ -9229,6 +9269,12 @@ impl<'db> InferCtx<'db> {
         builtin: Builtin,
         args: Option<&[GenericArgData]>,
     ) -> Ty {
+        if matches!(
+            builtin,
+            Builtin::SizeOf | Builtin::AlignOf | Builtin::OffsetOf
+        ) {
+            return self.infer_layout_mention(expr, builtin, args);
+        }
         if builtin_generics(builtin).is_some() {
             let (loc, sig) = builtin_scheme(self.db, builtin);
             let owner = SiteName::Builtin(builtin);
@@ -9239,6 +9285,117 @@ impl<'db> InferCtx<'db> {
             return builtin_type(self.db, builtin);
         }
         builtin_type(self.db, builtin)
+    }
+
+    /// A `size_of::<T>`, `align_of::<T>` or `offset_of::<T, "field">`
+    /// mention: `T` is written, since the call's result never says it. A
+    /// refused mention is `Ty::Error`, so its call adds no error of its own.
+    fn infer_layout_mention(
+        &mut self,
+        expr: ExprId,
+        builtin: Builtin,
+        args: Option<&[GenericArgData]>,
+    ) -> Ty {
+        let literal = || Some("`offset_of` names its field with a string literal".to_owned());
+        let question = match (builtin, args) {
+            (Builtin::OffsetOf, Some([GenericArgData::Type(type_ref), field])) => {
+                let ty = self.lower_type_ref(type_ref);
+                match field {
+                    GenericArgData::Const(field) => match self.try_type_const_arg_value(*field) {
+                        Ok(ConstArgValue::Str(name)) => {
+                            self.infer_expr(*field, &Ty::Str);
+                            Ok((LayoutQuestion::Offset(name), ty))
+                        }
+                        // The field's own diagnostic is the whole story.
+                        Ok(ConstArgValue::Error) => Err(None),
+                        _ => Err(literal()),
+                    },
+                    // A bare name parses as a type; the field is never one.
+                    _ => Err(literal()),
+                }
+            }
+            (Builtin::OffsetOf, _) => Err(Some(
+                "`offset_of` names the type it measures and the field: `offset_of::<T, \"field\">()`"
+                    .to_owned(),
+            )),
+            (_, Some([GenericArgData::Type(type_ref)])) => {
+                let question = match builtin {
+                    Builtin::SizeOf => LayoutQuestion::Size,
+                    _ => LayoutQuestion::Align,
+                };
+                Ok((question, self.lower_type_ref(type_ref)))
+            }
+            _ => Err(Some(format!(
+                "`{0}` names the one type it measures: `{0}::<T>()`",
+                builtin.name()
+            ))),
+        };
+        match question {
+            Ok((question, ty)) => {
+                self.pending_layouts.push((expr, question, ty));
+                builtin_type(self.db, builtin)
+            }
+            Err(message) => {
+                if let Some(args) = args {
+                    self.infer_const_args_free_quiet(args);
+                }
+                if let Some(message) = message {
+                    self.result
+                        .diagnostics
+                        .push(InferenceDiagnostic::LayoutQuery { expr, message });
+                }
+                Ty::Error
+            }
+        }
+    }
+
+    /// Answer each `size_of`, `align_of` and `offset_of` mention once the
+    /// types they measure are resolved.
+    fn finish_layouts(&mut self) {
+        let pending = std::mem::take(&mut self.pending_layouts);
+        if pending.is_empty() {
+            return;
+        }
+        let calls: FxHashMap<ExprId, ExprId> = (self.body.exprs.iter())
+            .filter_map(|(call, data)| match data {
+                ExprData::Call { callee, .. } => Some((*callee, call)),
+                _ => None,
+            })
+            .collect();
+        for (expr, question, ty) in pending {
+            let ty = resolve_fully(&mut self.table, &ty);
+            // The written type's own error is the whole story.
+            if matches!(ty, Ty::Error) {
+                continue;
+            }
+            if ty.contains_infer() {
+                self.result
+                    .diagnostics
+                    .push(InferenceDiagnostic::LayoutQuery {
+                        expr,
+                        message: format!(
+                            "`{}` measures a type written in full; `_` leaves it open",
+                            question.name()
+                        ),
+                    });
+                continue;
+            }
+            match calls.get(&expr) {
+                Some(&call) => {
+                    self.result.layout_of_call.insert(call, (question, ty));
+                }
+                None => self
+                    .result
+                    .diagnostics
+                    .push(InferenceDiagnostic::LayoutQuery {
+                        expr,
+                        message: format!(
+                            "`{}` answers where it is called; it is not a value",
+                            question.name()
+                        ),
+                    }),
+            }
+        }
     }
 
     /// Infer every const-argument value freely — the error paths, where no
@@ -11178,6 +11335,11 @@ fn builtin_type_unpriced(db: &dyn Db, builtin: Builtin) -> Ty {
     match builtin {
         Builtin::Print => Ty::fn_type(vec![Ty::Str], Ty::Unit),
         Builtin::Panic => Ty::fn_type(vec![Ty::Str], Ty::Never),
+        // The measured type is the turbofish's alone: nothing a call
+        // passes or receives says which it is.
+        Builtin::SizeOf | Builtin::AlignOf | Builtin::OffsetOf => {
+            Ty::fn_type(Vec::new(), Ty::Int(IntKind::Usize))
+        }
         Builtin::IndexOutOfBounds => Ty::fn_type(
             vec![Ty::Int(IntKind::Usize), Ty::Int(IntKind::Usize)],
             Ty::Never,
@@ -11266,6 +11428,9 @@ fn builtin_generics(builtin: Builtin) -> Option<&'static [GenericParamData]> {
         Builtin::Print
         | Builtin::Panic
         | Builtin::IndexOutOfBounds
+        | Builtin::SizeOf
+        | Builtin::AlignOf
+        | Builtin::OffsetOf
         | Builtin::ReadLine
         | Builtin::NextChar
         | Builtin::StrLen
@@ -11329,6 +11494,9 @@ fn builtin_scheme(db: &dyn Db, builtin: Builtin) -> (ItemLoc, Ty) {
         Builtin::Print
         | Builtin::Panic
         | Builtin::IndexOutOfBounds
+        | Builtin::SizeOf
+        | Builtin::AlignOf
+        | Builtin::OffsetOf
         | Builtin::ReadLine
         | Builtin::NextChar
         | Builtin::StrLen

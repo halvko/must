@@ -6,6 +6,7 @@ edition.workspace = true
 [dependencies]
 base-db.workspace = true
 hir.workspace = true
+layout.workspace = true
 mir.workspace = true
 salsa.workspace = true
 la-arena.workspace = true

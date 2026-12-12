@@ -291,7 +291,7 @@ fn every_builtin_answers_its_properties() {
     // dot-call via `InferenceResult::builtin_of_call`, unsafe_check's
     // named and dot-call arms alike — ends at `Builtin::const_legality`
     // / `Builtin::requires_unsafe`, and none of them names a builtin.
-    const ALL: [Builtin; 21] = [
+    const ALL: [Builtin; 24] = [
         Builtin::Print,
         Builtin::Panic,
         Builtin::IndexOutOfBounds,
@@ -301,6 +301,9 @@ fn every_builtin_answers_its_properties() {
         Builtin::Offset,
         Builtin::Copy,
         Builtin::Dangling,
+        Builtin::SizeOf,
+        Builtin::AlignOf,
+        Builtin::OffsetOf,
         Builtin::ReadLine,
         Builtin::NextChar,
         Builtin::StrFromUtf8,
@@ -328,11 +331,15 @@ fn every_builtin_answers_its_properties() {
             Builtin::DeallocArray => (ConstLegality::HeapFence, true),
             // Pure and safe: `panic` is the one effect const contexts
             // allow, `dangling` only names an address, and the two `str`
-            // MEMBERS read what the receiver already holds, and a cast
-            // only renames what the pointer points at.
+            // MEMBERS read what the receiver already holds, a cast only
+            // renames what the pointer points at, and the layout
+            // questions are constants.
             Builtin::Panic
             | Builtin::IndexOutOfBounds
             | Builtin::Dangling
+            | Builtin::SizeOf
+            | Builtin::AlignOf
+            | Builtin::OffsetOf
             | Builtin::NextChar
             | Builtin::StrLen
             | Builtin::Into
