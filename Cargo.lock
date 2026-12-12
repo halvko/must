@@ -90,6 +90,7 @@ dependencies = [
  "eval",
  "hir",
  "la-arena",
+ "layout",
  "mir",
  "rustc-hash 2.1.2",
  "wasmi",
@@ -208,6 +209,7 @@ dependencies = [
  "expect-test",
  "hir",
  "la-arena",
+ "layout",
  "mir",
  "rustc-hash 2.1.2",
  "salsa",
@@ -325,6 +327,7 @@ dependencies = [
  "eval",
  "expect-test",
  "hir",
+ "layout",
  "line-index",
  "mir",
  "salsa",
@@ -370,6 +373,17 @@ name = "la-arena"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3752f229dcc5a481d60f385fa479ff46818033d881d2d801aa27dffcfb5e8306"
+
+[[package]]
+name = "layout"
+version = "0.1.0"
+dependencies = [
+ "base-db",
+ "expect-test",
+ "hir",
+ "salsa",
+ "syntax",
+]
 
 [[package]]
 name = "lazy_static"
@@ -478,6 +492,7 @@ dependencies = [
  "expect-test",
  "hir",
  "la-arena",
+ "layout",
  "rustc-hash 2.1.2",
  "salsa",
  "syntax",

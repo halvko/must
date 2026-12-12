@@ -17,8 +17,9 @@
 - **M03** The operations, all element-counted: allocate, free, `add(p, usize)`,
   `offset(p, isize)`, `copy` (memmove semantics), `dangling`, and `p.cast::<U>()`, the same
   address as a `U.&raw`; an access through it is defined where a `U` is at that address (the
-  same type, or an array's element 0), and what any other cast points at is unspecified until
-  layout is (#317). `unsafe` is required for a raw deref, pointer arithmetic, freeing and
+  same type, an array's element 0, or a `U` that T25 places there: a field of an
+  `ordered` value, an element of a fixed-layout array), and what any other cast points
+  at is unspecified (#317). `unsafe` is required for a raw deref, pointer arithmetic, freeing and
   copying; taking a raw borrow, casting, comparing pointers, `dangling` and allocating are safe.
   Each has an ordinary fn type over the raw pointer type (M23), so all of them are first-class.
   Pointer `==` promises only this: two pointers to places in live allocations are equal when
@@ -215,11 +216,12 @@
   is `p`'s address with `q`'s provenance. Addresses keep M03's `==` rule: the same place has the
   same address, and non-overlapping places of nonzero size in live allocations have different
   ones; an array and its element 0 share an address (which `cast` relies on), but whether
-  another place and one inside it do is unspecified, as are order and differences. Never-exposed
-  allocations lose no optimization. The interpreter's addresses are opaque: it follows only
-  addresses `expose` returned (#317). Of the exposed borrows that permit an access, it goes
-  through the one that changes the fewest others; one always exists, since all of them cover the
-  place (M10).
+  another place and one inside it do is unspecified, as are order and differences, except where
+  T25 fixes them (fields of `ordered` values, elements of arrays whose element type has a
+  fixed layout). Never-exposed allocations lose no optimization. The interpreter's addresses
+  are opaque: it follows only addresses `expose` returned (#317). Of the exposed borrows that
+  permit an access, it goes through the one that changes the fewest others; one always exists,
+  since all of them cover the place (M10).
 
 ### Ruled, not built
 

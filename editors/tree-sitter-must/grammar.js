@@ -155,6 +155,15 @@ module.exports = grammar({
       optional(';'),
     ),
 
+    // `(ordered)` or `(ordered, u16)` after `struct` or `enum`: a fixed
+    // layout. The checker accepts it only on a `type` declaration's literal.
+    layout_clause: $ => seq(
+      '(',
+      field('rule', $.identifier),
+      optional(seq(',', field('tag', $._type))),
+      ')',
+    ),
+
     trait_item: $ => seq(
       optional($._item_markers),
       'trait',
@@ -328,6 +337,7 @@ module.exports = grammar({
 
     record_type: $ => seq(
       'struct',
+      optional($.layout_clause),
       optional($.generic_param_list),
       '{',
       commaSep(choice($.record_type_field, '...')),
@@ -350,6 +360,7 @@ module.exports = grammar({
 
     enum_type: $ => seq(
       'enum',
+      optional($.layout_clause),
       optional($.generic_param_list),
       '{',
       commaSep($.enum_variant),

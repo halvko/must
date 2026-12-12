@@ -16,6 +16,7 @@ pub mod groups;
 pub mod infer;
 pub mod inferred_signature;
 pub mod item_tree;
+pub mod layout_rule;
 pub mod library;
 pub mod linear_check;
 pub mod links;
@@ -43,13 +44,13 @@ pub use const_check::ConstCheckDiagnostic;
 pub use constraint::Cause;
 pub use constraint::{RegionConstraint, RegionConstraintReason};
 pub use conversion_check::ConversionCheckDiagnostic;
-pub use infer::{InferenceDiagnostic, InferenceResult, Missing, TurbofishList};
+pub use infer::{InferenceDiagnostic, InferenceResult, LayoutQuestion, Missing, TurbofishList};
 pub use inferred_signature::{
     InferredSignature, SignaturePart, inferred_signature, insert_inferred_signature,
 };
 pub use item_tree::{
-    Constness, ExternLink, ItemKind, ItemTree, MemberHome, TypeDeclData, TypeRef, item_source,
-    trait_requirements, type_decl,
+    Constness, ExternLink, FixedLayoutDecl, ItemKind, ItemTree, MemberHome, TypeDeclData, TypeRef,
+    fixed_layout_decl, item_source, trait_requirements, type_decl,
 };
 pub use outlives::{OutlivesDiagnostic, outlives_check};
 pub use scopes::{
@@ -66,7 +67,8 @@ pub use traits::{
     trait_can_be_implemented, type_item_can_implement,
 };
 pub use trap_sites::{
-    BodyError, ErrorOwners, TrapSite, error_owners, range_traps, trap_sites_for_pats,
+    BodyError, ErrorOwners, LibraryErrors, TrapSite, error_owners, owners_of, range_traps,
+    trap_sites_for_pats, traps_in,
 };
 pub use ty::{
     ConstArgValue, DerefReceiver, DotOffer, DotReach, Fit, FnTy, GenericArg, IntKind, IntValue,
@@ -373,8 +375,9 @@ pub fn export_name_clashes<'db>(
 
 /// What is wrong with `item` as an `export`, on any host: the host calls
 /// one function, so the value must be a function and not generic. Which
-/// types its signature may hold is the backend's call, as for an `extern`
-/// (P05).
+/// types its signature may hold is the backend's call (P05), unlike an
+/// `extern`'s (T25).
+// TODO(#330): check export signatures by T25's by-value rule.
 fn export_problem(db: &dyn Db, item: ItemId<'_>) -> Option<String> {
     if is_generic_body(db, item) {
         return Some(diag::EXPORT_NOT_GENERIC.to_owned());

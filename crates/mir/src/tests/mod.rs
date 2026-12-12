@@ -3,6 +3,7 @@ mod borrows;
 mod enums_and_match;
 mod escapes;
 mod generics;
+mod layout;
 mod loans;
 mod loops_and_return;
 mod places;
@@ -50,7 +51,10 @@ fn check_loans(text: &str, expect: Expect) {
     let db = RootDatabase::default();
     let file = SourceFile::new(&db, "test.must".to_owned(), text.to_owned());
     let mut rendered = String::new();
-    for diag in hir::file_diagnostics(&db, file) {
+    for diag in hir::file_diagnostics(&db, file)
+        .into_iter()
+        .chain(::layout::diagnostics(&db, file).iter().cloned())
+    {
         rendered.push_str(&format!("{:?}: {}\n", diag.range, diag.message));
     }
     for item in hir::all_checkable_items(&db, file) {

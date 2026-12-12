@@ -43,10 +43,10 @@ enum Shape {
     Int(IntKind),
     /// `T.&raw`.
     Raw(&'static Shape),
-    /// A record of exactly these fields, named so in messages: WASI's
-    /// `iovec` (`fd_read`) and `ciovec` (`fd_write`).
-    // TODO(#304): an `extern(ordered) struct` with `buf` first
-    // once fixed layout lands; a plain record has no field order to check.
+    /// An `ordered` struct of exactly these fields, in this order,
+    /// named so in messages: WASI's `iovec` (`fd_read`) and `ciovec`
+    /// (`fd_write`). The other side reads its bytes, so the declared order
+    /// is part of the signature (T25).
     Record {
         name: &'static str,
         fields: &'static [(&'static str, Shape)],
@@ -153,7 +153,7 @@ impl HostSig {
                 .map(|(field, shape)| format!("{field}: {}", shape.display()))
                 .collect();
             text.push_str(&format!(
-                " where `{name}` is `struct {{ {} }}`",
+                " where `{name}` is `struct(ordered) {{ {} }}`",
                 fields.join(", ")
             ));
         }
@@ -191,20 +191,14 @@ impl Shape {
     }
 }
 
-/// Whether `ty` is a record of exactly `fields`, by name.
+/// Whether `ty` names an `ordered` struct of exactly `fields`, in
+/// their order.
 fn record_accepts(db: &dyn base_db::Db, fields: &[(&str, Shape)], ty: &Ty) -> bool {
-    let record = match ty {
-        Ty::Record(record) => record.clone(),
-        Ty::Named(named) => match hir::type_underlying_for(db, named) {
-            Some(Ty::Record(record)) => record,
-            _ => return false,
-        },
-        _ => return false,
-    };
-    record.fields.len() == fields.len()
-        && fields.iter().all(|(name, shape)| {
-            (record.fields.iter()).any(|(field, ty)| field == name && shape.accepts(db, ty))
-        })
+    hir::layout_rule::declared_fields(db, ty).is_some_and(|declared| {
+        declared.len() == fields.len()
+            && (fields.iter().zip(&declared))
+                .all(|((name, shape), (field, ty))| field == name && shape.accepts(db, ty))
+    })
 }
 
 /// WASI's `errno` values the host answers with.

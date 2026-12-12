@@ -15,6 +15,7 @@ fn diagnostics(text: &str) -> Vec<Rendered> {
     let file = SourceFile::new(&db, "test.must".to_owned(), text.to_owned());
     let mut found: Vec<_> = hir::file_diagnostics(&db, file)
         .into_iter()
+        .chain(layout::diagnostics(&db, file).iter().cloned())
         .map(|diag| {
             let notes = diag.related.iter().map(|r| (r.range, r.message.clone()));
             (diag.range, diag.message, notes.collect())
@@ -926,7 +927,8 @@ fn a_self_referential_declaration_does_not_hang_the_copy_walk() {
     // declaration that mentions itself is a cycle. It contributes
     // nothing — a declaration reached twice adds no component the walk has
     // not judged — and the non-recursive parts decide, which for both of
-    // these is "copyable".
+    // these is "copyable". Both are refused by `layout` for holding
+    // themselves; the walk still has to end on them.
     check_diagnostics(
         r#"
 type S = struct { next: S };
@@ -934,7 +936,10 @@ type L = enum { C(L), N };
 static s = fn::<@a>(r: S.&::<@a>) -> S { r.* };
 static l = fn::<@a>(r: L.&::<@a>) -> L { r.* };
 "#,
-        expect![[r#""#]],
+        expect![[r#"
+            25..26: `S` holds itself by value through `next`, so it has no size
+            48..49: `L` holds itself by value through `C`, so it has no size
+        "#]],
     );
 }
 
@@ -971,8 +976,11 @@ fn a_declaration_that_names_itself_is_summarized_not_expanded() {
     // The summary is a property of the DECLARATION graph, which is finite,
     // so a declaration that mentions itself with LARGER arguments is
     // answered rather than bounded: nothing limits how deep or how large a
-    // type the check will read, and no inhabited type is refused for want of
-    // such a limit.
+    // type the check will read.
+    //
+    // Every declaration below holds itself by value, which `layout` refuses
+    // (T25). The capability check still runs on them, and this pins that it
+    // ends with the exact answer for each.
     //
     // `Nest` is the classic nested datatype. Its `T` reaches a value
     // position (a `::Cons` holds one), so `Nest::<usize>` may be forgotten
@@ -984,7 +992,7 @@ fn a_declaration_that_names_itself_is_summarized_not_expanded() {
     // ever held. No finite value inhabits `P` at all; `Pe` has a base
     // variant, so `Pe::<Res>` IS inhabited — by `::N`, and by `::S` of a
     // `Pe` of something bigger — and not one of its inhabitants holds a
-    // `Res`. Both are clean, which is the exact answer, and it is the least
+    // `Res`. Neither needs consuming, which is the exact answer, and it is the least
     // fixpoint that gives it: assume a parameter flows and it flows
     // forever, taking every argument any `Pe` was ever given with it.
     //
@@ -1013,6 +1021,11 @@ static swapped = fn(x: L::<usize, Res>) -> usize { 1 };
 static unswapped = fn(x: L::<Res, usize>) -> usize { 1 };
 "#,
         expect![[r#"
+            233..250: `Nest` holds itself by value through `Cons`, so it has no size
+            286..297: `P` holds itself by value through `v`, so it has no size
+            325..337: `Pe` holds itself by value through `S`, so it has no size
+            374..383: `L` holds itself by value through `C`, so it has no size
+            420..429: `M` holds itself by value through `C`, so it has no size
             609..614: `n` is not consumed on this path; its type has no `forget` capability, so every path must consume it (`n` is born here and must be consumed at 584..585)
             839..844: `x` is not consumed on this path; its type has no `forget` capability, so every path must consume it (`x` is born here and must be consumed at 810..811)
         "#]],
