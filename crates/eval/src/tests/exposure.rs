@@ -40,7 +40,9 @@ static main = fn() -> bool {
 }
 
 #[test]
-fn from_addr_of_an_address_in_no_exposed_allocation_is_ub() {
+fn the_interpreter_does_not_follow_an_address_expose_never_returned() {
+    // TODO(#317): with a byte layout, this address is in no
+    // exposed allocation, which is UB.
     check_run(
         r#"
 static main = fn() -> usize {
@@ -50,7 +52,7 @@ static main = fn() -> usize {
 "#,
         "main()",
         expect![[r#"
-            error[UndefinedBehavior]: `from_addr` of address 0x1000, which is in no exposed allocation
+            error[Runtime]: the interpreter cannot follow this address: `expose` never returned it, and the interpreter's addresses do not support arithmetic
         "#]],
     );
 }
@@ -574,4 +576,20 @@ static p = {
             p = error[Trap]: cannot call `from_addr` during compile-time evaluation: addresses exist only when the program runs
         "#]],
     );
+}
+
+#[test]
+fn exposed_addresses_are_distinct_aligned_usizes() {
+    // Every address `expose` answers is a non-null, 8-aligned 32-bit
+    // `usize`, one per place, until they run out.
+    use crate::machine::{EXPOSED_ALIGN_BITS, exposed_address};
+    let slots = 1usize << (hir::POINTER_BITS - EXPOSED_ALIGN_BITS);
+    let mut seen = std::collections::HashSet::new();
+    for index in (0..100_000).chain(slots - 100_000..slots - 1) {
+        let address = exposed_address(index).expect("a slot is left");
+        assert_ne!(address, 0, "the null slot is never handed out");
+        assert_eq!(address % (1 << EXPOSED_ALIGN_BITS), 0);
+        assert!(seen.insert(address), "index {index} reuses {address:#x}");
+    }
+    assert_eq!(exposed_address(slots - 1), None);
 }

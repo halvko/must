@@ -126,6 +126,46 @@ static widen = fn (a: u8, b: i16, c: char) -> i64 {
 }
 
 #[test]
+fn usize_and_isize_are_32_bits_in_the_interpreter_and_the_module() {
+    // wasm32's pointer width: overflow and `try_into` stop at 32
+    // bits, under the interpreter as in the module.
+    check_results(
+        r#"
+static to_usize = fn (x: u64) -> bool {
+    match x.try_into::<usize>() { ::Ok(_) => true, ::Err(_) => false }
+};
+static to_isize = fn (x: i64) -> bool {
+    match x.try_into::<isize>() { ::Ok(_) => true, ::Err(_) => false }
+};
+static from_usize = fn (x: usize) -> u32 {
+    match x.try_into::<u32>() { ::Ok(v) => v, ::Err(_) => 7 }
+};
+static add_usize = fn (a: usize, b: usize) -> usize { a + b };
+static mul_isize = fn (a: isize, b: isize) -> isize { a * b };
+"#,
+        &[
+            ("to_usize(4294967295)", "true"),
+            ("to_usize(4294967296)", "false"),
+            ("to_isize(2147483647)", "true"),
+            ("to_isize(2147483648)", "false"),
+            ("to_isize(-2147483648)", "true"),
+            ("to_isize(-2147483649)", "false"),
+            ("from_usize(4294967295)", "4294967295"),
+            ("add_usize(4294967294, 1)", "4294967295"),
+            (
+                "add_usize(4294967295, 1)",
+                "trap: arithmetic overflow: `4294967295 + 1` does not fit in `usize`",
+            ),
+            ("mul_isize(65536, 32767)", "2147418112"),
+            (
+                "mul_isize(65536, 32768)",
+                "trap: arithmetic overflow: `65536 * 32768` does not fit in `isize`",
+            ),
+        ],
+    );
+}
+
+#[test]
 fn the_trap_kinds_are_distinguishable() {
     use codegen_wasm::TrapKind;
     assert_eq!(

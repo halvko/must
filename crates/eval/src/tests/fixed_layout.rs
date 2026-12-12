@@ -26,11 +26,11 @@ static outer = [size_of::<Outer>(), offset_of::<Outer, "inner">()];
 static in_const = const { size_of::<Iovec>() * 2 };
 "#,
         expect![[r#"
-            iovec = [16, 8, 0, 8]
+            iovec = [8, 4, 0, 4]
             errno = [2, 2]
             mixed = [16, 4, 0, 2, 4, 8, 10]
             outer = [20, 4]
-            in_const = 32
+            in_const = 16
         "#]],
     );
 }

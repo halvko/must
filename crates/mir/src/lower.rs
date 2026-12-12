@@ -1006,7 +1006,7 @@ impl LowerCtx<'_> {
                         return Operand::Const(Const::Int(hir::IntValue::Usize(0)));
                     };
                     let ask = crate::LayoutAsk { question, ty };
-                    return match ask.answer(self.db, layout::BUILD_DATA_MODEL) {
+                    return match ask.usize(self.db) {
                         Ok(_) => Operand::Const(Const::Layout(std::sync::Arc::new(ask))),
                         Err(message) => {
                             let diag = MirDiagnostic::Layout {
