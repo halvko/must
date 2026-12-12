@@ -520,9 +520,12 @@ pub struct LayoutAsk {
 }
 
 impl LayoutAsk {
-    /// The answer on the data model `model`.
-    pub fn answer(&self, db: &dyn base_db::Db, model: layout::DataModel) -> Result<u64, String> {
-        layout::answer(db, &self.question, &self.ty, model)
+    /// The answer on the build target, as the `usize` the call returns:
+    /// `layout` refuses a type past the target's address space, so it fits.
+    pub fn usize(&self, db: &dyn base_db::Db) -> Result<hir::IntValue, String> {
+        let value = layout::answer(db, &self.question, &self.ty, layout::BUILD_DATA_MODEL)?;
+        Ok(hir::IntValue::new(hir::IntKind::Usize, i128::from(value))
+            .expect("a fixed layout fits the target's `usize`"))
     }
 }
 

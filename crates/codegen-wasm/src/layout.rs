@@ -38,7 +38,7 @@
 //! order has to be plumbed down to the backend (#307, above).
 
 use base_db::Db;
-use hir::{ConstArgValue, GenericArg, IntKind, Ty};
+use hir::{ConstArgValue, GenericArg, Ty};
 
 use crate::wasm::{FuncBody, ValType};
 
@@ -506,19 +506,15 @@ impl ForeignSlot {
 pub fn foreign_slot(ty: &Ty) -> Layout<Option<ForeignSlot>> {
     let narrow = |signed| Ok(Some(ForeignSlot::Narrow { signed }));
     match ty {
-        Ty::Int(kind) => match kind.bits() {
-            Some(bits) if bits <= 32 => narrow(kind.is_signed()),
-            // TODO(#305): `usize`/`isize` are 64 bits in this
-            // backend, so they cross wide until they follow the target.
-            _ => Ok(Some(ForeignSlot::Wide)),
-        },
+        Ty::Int(kind) if kind.target_bits() <= 32 => narrow(kind.is_signed()),
+        Ty::Int(_) => Ok(Some(ForeignSlot::Wide)),
         Ty::Bool | Ty::Char => narrow(false),
         // A wasm32 address: the slot holds it zero-extended.
         Ty::RawPtr { pointee: target }
         | Ty::Borrow {
             referent: target, ..
         } => {
-            // TODO(#16): a foreign callee reads bytes where this
+            // TODO(#307): a foreign callee reads bytes where this
             // backend writes 8-byte slots.
             if !slot_exact(target) {
                 return Err(Unsupported::new(format!(
@@ -581,10 +577,7 @@ impl ForeignSignature {
 fn slot_exact(ty: &Ty) -> bool {
     match ty {
         Ty::Unit => true,
-        Ty::Int(kind) => matches!(
-            kind,
-            IntKind::I64 | IntKind::U64 | IntKind::Usize | IntKind::Isize
-        ),
+        Ty::Int(kind) => kind.target_bits() == 64,
         Ty::Array { elem, .. } => slot_exact(elem),
         _ => false,
     }

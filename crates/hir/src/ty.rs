@@ -14,10 +14,21 @@ use crate::item_tree::{
 use crate::scopes::{Resolution, type_scope};
 use crate::{ItemId, ItemLoc};
 
+/// The build target's pointer width, which `usize`/`isize` follow: wasm32's,
+/// in the checker, the interpreter and the backend alike (T26). `into`
+/// assumes only [`Scalar::MIN_POINTER_BITS`].
+// TODO(#328): a second target makes this a per-target parameter
+// (the targets listed in `must.toml`), and the `usize`/`isize` carriers of
+// `IntValue` with it.
+pub const POINTER_BITS: u32 = 32;
+
+// The `usize`/`isize` carriers of `IntValue`, `u32` and `i32`, are this wide.
+const _: () = assert!(u32::BITS == POINTER_BITS);
+
 /// One of the integer scalar types: signed/unsigned × 8/16/32/64 bits,
 /// plus the pointer-sized pair. `usize` remains the index/count type
-/// everywhere (indexing, array lengths, alloc counts); the interpreter
-/// models `usize`/`isize` as 64-bit.
+/// everywhere (indexing, array lengths, alloc counts); the pair is
+/// [`POINTER_BITS`] wide.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum IntKind {
     I8,
@@ -61,7 +72,14 @@ impl IntKind {
         }
     }
 
-    /// The width in bits, or `None` for the pointer-sized pair.
+    /// The width in bits on the build target: [`POINTER_BITS`] for the
+    /// pointer-sized pair.
+    pub fn target_bits(self) -> u32 {
+        self.bits().unwrap_or(POINTER_BITS)
+    }
+
+    /// The width in bits, or `None` for the pointer-sized pair, whose width
+    /// is the target's.
     pub fn bits(self) -> Option<u32> {
         match self {
             IntKind::I8 | IntKind::U8 => Some(8),
@@ -131,23 +149,23 @@ impl Scalar {
         if matches!(self, Scalar::Int(IntKind::Usize | IntKind::Isize)) {
             return false;
         }
-        let (from_min, from_max) = self.bounds(Self::MIN_POINTER_BITS);
+        let (from_min, from_max) = self.portable_bounds();
         let (to_min, to_max) = match to {
             Scalar::Char => (0, i128::from(*Self::SURROGATES.start()) - 1),
-            Scalar::Int(_) => to.bounds(Self::MIN_POINTER_BITS),
+            Scalar::Int(_) => to.portable_bounds(),
         };
         to_min <= from_min && from_max <= to_max
     }
 
-    /// The least and greatest value of `self`, with `usize`/`isize`
-    /// `pointer_bits` wide. For `char` the range includes
-    /// [`Self::SURROGATES`], which are not values.
-    pub fn bounds(self, pointer_bits: u32) -> (i128, i128) {
+    /// The least and greatest value of `self` on every target: `usize` and
+    /// `isize` count as [`Self::MIN_POINTER_BITS`] wide. For `char` the
+    /// range includes [`Self::SURROGATES`], which are not values.
+    fn portable_bounds(self) -> (i128, i128) {
         let kind = match self {
             Scalar::Char => return (0, i128::from(u32::from(char::MAX))),
             Scalar::Int(kind) => kind,
         };
-        let bits = kind.bits().unwrap_or(pointer_bits);
+        let bits = kind.bits().unwrap_or(Self::MIN_POINTER_BITS);
         if kind.is_signed() {
             (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
         } else {
@@ -168,8 +186,8 @@ impl Scalar {
 /// the "value fits its kind" invariant can never be violated by an
 /// operation (every op is a primitive `checked_*`, and every result is a
 /// right-sized primitive again). Implemented for the Rust primitives
-/// `u8`..`i64` via the macro below; `usize`/`isize` reuse the 64-bit impls
-/// (the interpreter's pointer width is 64 bits, see `IntKind`).
+/// `u8`..`i64` via the macro below; `usize`/`isize` reuse the `u32`/`i32`
+/// impls.
 pub(crate) trait Number: Copy {
     fn checked_add(self, rhs: Self) -> Option<Self>;
     fn checked_sub(self, rhs: Self) -> Option<Self>;
@@ -182,6 +200,9 @@ pub(crate) trait Number: Copy {
     /// every implementor (all fit in `i128`), used for display and for the
     /// same-kind comparison the machine runs.
     fn to_i128(self) -> i128;
+    /// The value's two's-complement bits, extended to 64 by its own
+    /// signedness.
+    fn to_i64_bits(self) -> i64;
     /// The value narrowed from the `i128` carrier, or `None` when it does
     /// not fit — the range check that makes an out-of-range [`IntValue`]
     /// unrepresentable.
@@ -200,6 +221,7 @@ macro_rules! impl_number {
             }
             fn checked_neg(self) -> Option<Self> { <$t>::checked_neg(self) }
             fn to_i128(self) -> i128 { self as i128 }
+            fn to_i64_bits(self) -> i64 { self as i64 }
             fn from_i128(value: i128) -> Option<Self> { <$t>::try_from(value).ok() }
         }
     )*};
@@ -228,8 +250,8 @@ macro_rules! with_int_value_variants {
             (U16, u16),
             (U32, u32),
             (U64, u64),
-            (Usize, u64),
-            (Isize, i64)
+            (Usize, u32),
+            (Isize, i32)
         }
     };
 }
@@ -242,7 +264,7 @@ macro_rules! declare_int_value {
         /// per [`IntKind`], each holding its right-sized carrier, so "the
         /// value fits its kind" is a STRUCTURAL invariant — an out-of-range
         /// value is simply unrepresentable. `usize`/`isize` map to the
-        /// 64-bit carriers (the interpreter's pointer width). All
+        /// `u32`/`i32` carriers. All
         /// construction from a wide `i128` goes through the one fallible
         /// [`IntValue::new`], and all arithmetic through the checked
         /// `Number` surface, so neither can produce an out-of-range value.
@@ -266,6 +288,29 @@ macro_rules! declare_int_value {
             pub fn to_i128(self) -> i128 {
                 match self {
                     $(IntValue::$variant(v) => Number::to_i128(v),)*
+                }
+            }
+
+            /// The value's bits in a 64-bit register: sign-extended for a
+            /// signed kind, zero-extended for an unsigned one, so
+            /// `u64::MAX` reads as -1.
+            pub fn to_i64_bits(self) -> i64 {
+                match self {
+                    $(IntValue::$variant(v) => Number::to_i64_bits(v),)*
+                }
+            }
+
+            /// The least value of `kind` on the build target.
+            pub fn min_of(kind: IntKind) -> IntValue {
+                match kind {
+                    $(IntKind::$variant => IntValue::$variant(<$carrier>::MIN),)*
+                }
+            }
+
+            /// The greatest value of `kind` on the build target.
+            pub fn max_of(kind: IntKind) -> IntValue {
+                match kind {
+                    $(IntKind::$variant => IntValue::$variant(<$carrier>::MAX),)*
                 }
             }
 

@@ -27,7 +27,7 @@
 use base_db::Db;
 use eval::Value;
 use hir::body::BinOp;
-use hir::{ExprId, IntKind, ItemLoc, Scalar, Ty};
+use hir::{ExprId, IntKind, IntValue, ItemLoc, Scalar, Ty};
 use mir::{
     AggregateKind, BlockId, Const, LocalId, MirBody, Operand, Place, ProjElem, StatementKind,
     TerminatorKind, ValueExpr,
@@ -95,9 +95,9 @@ fn in_memory(ctx: &Ctx<'_>, place: &Place) -> bool {
             .any(|elem| matches!(elem, ProjElem::Deref))
 }
 
-/// What `dangling()` answers. Any address would do (nothing may be read or
-/// written through it); this one is past every address a 32-bit memory has.
-const DANGLING: i64 = 1 << 32;
+/// What `dangling()` answers: nothing may be read or written through it,
+/// so any `usize` address will do (M03 lets it equal a live one).
+const DANGLING: i64 = 0xFFFF_FFF8;
 
 /// Bytes per wasm memory page.
 const PAGE_BYTES: i64 = 65_536;
@@ -1137,12 +1137,12 @@ impl<'a, 'db> Emitter<'a, 'db> {
             // An `extern` item is one too — its name is resolved at link time, so
             // there is nothing to lay out here either.
             Const::Unit | Const::Fn(_) | Const::ExternFn(_) | Const::Builtin(_) => Ok(Vec::new()),
-            Const::Int(value) => Ok(vec![value.to_i128() as i64]),
+            Const::Int(value) => Ok(vec![value.to_i64_bits()]),
             Const::Layout(ask) => {
                 let value = ask
-                    .answer(self.mono.db, ::layout::BUILD_DATA_MODEL)
+                    .usize(self.mono.db)
                     .map_err(|message| Refusal::new(message, &ctx.loc, origin))?;
-                Ok(vec![value as i64])
+                Ok(vec![value.to_i64_bits()])
             }
             Const::Bool(value) => Ok(vec![i64::from(*value)]),
             // One slot holding the scalar value, exactly as an integer
@@ -1219,7 +1219,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
         };
         match value {
             Value::Unit | Value::Fn(_) | Value::ExternFn(_) | Value::Builtin(_) => Ok(Vec::new()),
-            Value::Int(int) => Ok(vec![int.to_i128() as i64]),
+            Value::Int(int) => Ok(vec![int.to_i64_bits()]),
             Value::Bool(b) => Ok(vec![i64::from(*b)]),
             Value::Char(c) => Ok(vec![i64::from(u32::from(*c))]),
             Value::Str(text) => {
@@ -1277,10 +1277,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
     fn const_int(&mut self, ctx: &mut Ctx<'db>, op: &Operand) -> Result<Option<u128>, Refusal> {
         let value = match op {
             Operand::Const(Const::Int(value)) => Some(*value),
-            Operand::Const(Const::Layout(ask)) => ask
-                .answer(self.mono.db, ::layout::BUILD_DATA_MODEL)
-                .ok()
-                .map(hir::IntValue::Usize),
+            Operand::Const(Const::Layout(ask)) => ask.usize(self.mono.db).ok(),
             Operand::Const(Const::ConstBlock(body)) => {
                 match self.mono.const_block(&ctx.key, *body) {
                     Some(Value::Int(value)) => Some(value),
@@ -1358,7 +1355,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
                     // with no reason attached, so it is caught here first.
                     let overflow = self.overflow_trap(kind, "/");
                     ctx.body.local_get(lhs);
-                    ctx.body.i64_const(min_of(kind));
+                    ctx.body.i64_const(IntValue::min_of(kind).to_i64_bits());
                     ctx.body.i64_eq();
                     ctx.body.i64_extend_i32_u();
                     ctx.body.local_get(rhs);
@@ -1400,7 +1397,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
             }
             BinOp::Add | BinOp::Sub | BinOp::Mul => {
                 let symbol = op_symbol(op);
-                if width_of(kind) == 64 {
+                if kind.target_bits() == 64 {
                     self.wide_arith(ctx, kind, op, lhs, rhs);
                 } else {
                     ctx.body.local_get(lhs);
@@ -1545,17 +1542,17 @@ impl<'a, 'db> Emitter<'a, 'db> {
     /// narrow type it must fit — the shape every `i/u 8/16/32` operation
     /// takes.
     fn range_check(&mut self, ctx: &mut Ctx<'db>, kind: IntKind, symbol: &'static str) {
-        if width_of(kind) == 64 {
+        if kind.target_bits() == 64 {
             return;
         }
         let trap = self.overflow_trap(kind, symbol);
         let result = ctx.claim_scratch(1);
         ctx.body.local_set(result);
         ctx.body.local_get(result);
-        ctx.body.i64_const(max_of(kind));
+        ctx.body.i64_const(IntValue::max_of(kind).to_i64_bits());
         ctx.body.i64_gt_s();
         ctx.body.local_get(result);
-        ctx.body.i64_const(min_of(kind));
+        ctx.body.i64_const(IntValue::min_of(kind).to_i64_bits());
         ctx.body.i64_lt_s();
         ctx.body.i32_add();
         ctx.body.if_void();
@@ -1598,7 +1595,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
             return Ok(());
         }
         ctx.body.local_get(value);
-        ctx.body.i64_const(min_of(kind));
+        ctx.body.i64_const(IntValue::min_of(kind).to_i64_bits());
         ctx.body.i64_eq();
         ctx.body.if_void();
         ctx.depth += 1;
@@ -1612,8 +1609,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
     }
 
     /// Whether the integer or `char` `op` is a value of `to`, as a `bool`
-    /// slot. The bounds are [`Scalar`]'s; what is this backend's own is
-    /// how a slot reads (unsigned for 64-bit unsigned sources).
+    /// slot. A slot of a 64-bit unsigned source reads unsigned.
     fn fits(
         &mut self,
         ctx: &mut Ctx<'db>,
@@ -1625,7 +1621,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
         // Whether the slot reads unsigned: a `u64`-wide value above
         // `i64::MAX` is negative as an `i64`.
         let from_unsigned_64 = match ty {
-            Ty::Int(kind) => !kind.is_signed() && width_of(kind) == 64,
+            Ty::Int(kind) => !kind.is_signed() && kind.target_bits() == 64,
             Ty::Char => false,
             _ => {
                 return Err(Refusal::new(
@@ -1639,7 +1635,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
         self.push_range(ctx, &src, 0, 1, origin)?;
         ctx.body.local_set(value);
         if let Scalar::Int(kind) = to
-            && width_of(kind) == 64
+            && kind.target_bits() == 64
         {
             // Equal to the source's signedness, every value fits; across
             // it, the values in `0..=i64::MAX` do.
@@ -1654,8 +1650,13 @@ impl<'a, 'db> Emitter<'a, 'db> {
             return Ok(());
         }
         // Below 64 bits every bound is an `i64`.
-        let (min, max) = to.bounds(64);
-        let (min, max) = (min as i64, max as i64);
+        let (min, max) = match to {
+            Scalar::Int(kind) => (
+                IntValue::min_of(kind).to_i64_bits(),
+                IntValue::max_of(kind).to_i64_bits(),
+            ),
+            Scalar::Char => (0, i64::from(u32::from(char::MAX))),
+        };
         // `min..=max` with `max <= i64::MAX`: an unsigned source is in it
         // when it is at most `max` read unsigned (`min` is then at most 0).
         if from_unsigned_64 {
@@ -2107,6 +2108,9 @@ impl<'a, 'db> Emitter<'a, 'db> {
                 ctx.body.i64_const(i64::from(stride));
                 ctx.body.i64_mul();
                 ctx.body.i64_add();
+                // An address is a `usize`: stepping wraps at 32 bits.
+                ctx.body.i64_const(i64::from(u32::MAX));
+                ctx.body.i64_and();
                 self.store_results(ctx, dest, 1);
             }
             // A zero-length copy is defined through any pointer, and
@@ -2334,39 +2338,6 @@ fn op_symbol(op: BinOp) -> &'static str {
         BinOp::Ge => ">=",
         BinOp::Eq => "==",
         BinOp::Ne => "!=",
-    }
-}
-
-fn width_of(kind: IntKind) -> u32 {
-    // The usize fork (P07): this backend pins `usize`/`isize` to 64 bits,
-    // matching the interpreter's platform — sound only while the compiled
-    // subset has no pointers.
-    kind.bits().unwrap_or(64)
-}
-
-fn min_of(kind: IntKind) -> i64 {
-    if !kind.is_signed() {
-        return 0;
-    }
-    match width_of(kind) {
-        8 => i64::from(i8::MIN),
-        16 => i64::from(i16::MIN),
-        32 => i64::from(i32::MIN),
-        _ => i64::MIN,
-    }
-}
-
-fn max_of(kind: IntKind) -> i64 {
-    match (width_of(kind), kind.is_signed()) {
-        (8, true) => i64::from(i8::MAX),
-        (8, false) => i64::from(u8::MAX),
-        (16, true) => i64::from(i16::MAX),
-        (16, false) => i64::from(u16::MAX),
-        (32, true) => i64::from(i32::MAX),
-        (32, false) => i64::from(u32::MAX),
-        (_, true) => i64::MAX,
-        (_, false) => -1, // u64::MAX as a bit pattern; unused (64-bit
-                          // types take the wide-arithmetic path, never a range check).
     }
 }
 
