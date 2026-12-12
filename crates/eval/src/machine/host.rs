@@ -62,8 +62,8 @@ const USIZE: Shape = Shape::Int(IntKind::Usize);
 const ISIZE: Shape = Shape::Int(IntKind::Isize);
 
 /// The fields of WASI's `iovec` and `ciovec`, which `iovecs` reads.
-// TODO(#305): WASI's `size` is pointer-width; take `usize` once it is 32-bit on wasm.
-const IOVEC_FIELDS: &[(&str, Shape)] = &[("buf", Shape::Raw(&U8)), ("buf_len", U32)];
+/// WASI's `size` is pointer-width, so `usize`.
+const IOVEC_FIELDS: &[(&str, Shape)] = &[("buf", Shape::Raw(&U8)), ("buf_len", USIZE)];
 
 /// `fd_read`: `(fd, iovs, iovs_len, nread) -> errno`.
 const FD_READ: HostSig = HostSig {
@@ -74,9 +74,8 @@ const FD_READ: HostSig = HostSig {
             name: "Iovec",
             fields: IOVEC_FIELDS,
         }),
-        // TODO(#305): `iovs_len` and the count are WASI's `size`, so `usize`.
-        U32,
-        Shape::Raw(&U32),
+        USIZE,
+        Shape::Raw(&USIZE),
     ],
     ret: U16,
 };
@@ -91,9 +90,8 @@ const FD_WRITE: HostSig = HostSig {
             name: "Ciovec",
             fields: IOVEC_FIELDS,
         }),
-        // TODO(#305): `iovs_len` and the count are WASI's `size`, so `usize`.
-        U32,
-        Shape::Raw(&U32),
+        USIZE,
+        Shape::Raw(&USIZE),
     ],
     ret: U16,
 };
@@ -308,7 +306,10 @@ impl<M: Mode> Machine<'_, M> {
         // drawn: a read that consumed input and then trapped would have
         // eaten bytes nobody can get back.
         self.judge_write_range(buf, len, call.what(), "buffer", call.loc, call.origin)?;
-        let count = self.fill(buf, len, "buffer", call)?;
+        // The count answers as an `isize`, so one read moves at most
+        // `isize::MAX` bytes, as POSIX `read` moves at most `SSIZE_MAX`.
+        let (_, isize_max) = hir::Scalar::Int(IntKind::Isize).target_bounds();
+        let count = self.fill(buf, len.min(isize_max.unsigned_abs()), "buffer", call)?;
         Ok(Called::Returned(int_value(
             IntKind::Isize,
             i128::from(count),
@@ -449,7 +450,7 @@ impl<M: Mode> Machine<'_, M> {
         Ok(count)
     }
 
-    /// Stores `count` through the `u32` pointer `dst`.
+    /// Stores `count` through the `usize` pointer `dst`.
     fn store_count(
         &mut self,
         dst: &Value,
@@ -457,11 +458,11 @@ impl<M: Mode> Machine<'_, M> {
         role: &str,
         call: &Call<'_>,
     ) -> Result<(), EvalError> {
-        let Some(value) = hir::IntValue::new(IntKind::U32, count) else {
+        let Some(value) = hir::IntValue::new(IntKind::Usize, count) else {
             return Err(EvalError {
                 kind: EvalErrorKind::Runtime,
                 message: format!(
-                    "the host `{}` moved {count} bytes, which does not fit a `u32`",
+                    "the host `{}` moved {count} bytes, which does not fit a `usize`",
                     call.link
                 ),
                 origin: call.at(),

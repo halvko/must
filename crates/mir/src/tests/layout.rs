@@ -56,6 +56,25 @@ static looped = fn () -> usize { size_of::<Loop>() };
     );
 }
 
+#[test]
+fn a_layout_answer_fits_the_targets_usize() {
+    // wasm32's `usize` is 32 bits: a type of 4GiB has no size there.
+    check_layout_answers(
+        r#"
+type Huge = struct(ordered) { a: [[u8; 65536]; 65536], b: u8 };
+type Edge = struct(ordered) { a: [[u8; 65535]; 65536], b: u8 };
+static huge = fn () -> usize { offset_of::<Huge, "b">() };
+static huge_a = fn () -> usize { offset_of::<Huge, "a">() + align_of::<Huge>() };
+static edge = fn () -> usize { offset_of::<Edge, "b">() };
+"#,
+        expect![[r#"
+            160..182: `[[u8; 65536]; 65536]` does not fit the 32-bit target's address space
+            221..243: `[[u8; 65536]; 65536]` does not fit the 32-bit target's address space
+            248..264: `[[u8; 65536]; 65536]` does not fit the 32-bit target's address space
+        "#]],
+    );
+}
+
 /// MIR keeps the question, not a number: whoever runs the code answers it
 /// on its own target (X19).
 #[test]

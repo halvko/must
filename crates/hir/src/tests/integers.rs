@@ -213,6 +213,29 @@ fn literal_out_of_range_for_its_resolved_type() {
 }
 
 #[test]
+fn usize_and_isize_literals_are_checked_at_the_targets_32_bits() {
+    check_diagnostics(
+        r#"
+static a: usize = 4294967296;
+static b: isize = -2147483649;
+type S = struct { a: [u8; 4294967296] };
+"#,
+        expect![[r#"
+            19..29: `4294967296` does not fit in `usize`
+            50..60: `-2147483649` does not fit in `isize`
+            88..98: `4294967296` does not fit in `usize`
+        "#]],
+    );
+    check_diagnostics(
+        r#"
+static a: usize = 4294967295;
+static b: isize = -2147483648;
+"#,
+        expect![[r#""#]],
+    );
+}
+
+#[test]
 fn negative_literal_in_an_unsigned_type_is_a_range_error() {
     check_diagnostics(
         "static a: u32 = -1;",

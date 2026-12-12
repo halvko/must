@@ -5,7 +5,8 @@
 - **T01** Integers are `i`/`u` × 8/16/32/64 plus `usize`/`isize`. Literal typing is inferred:
   an unresolved literal renders `{number}` and is never defaulted, and one with no defining
   use is a diagnostic asking for an annotation. No suffixes, no implicit conversions, no
-  mixed-width arithmetic.
+  mixed-width arithmetic. `usize`/`isize` are the target's pointer width (halvko/must#16,
+  T26).
 - **T02** Overflow traps everywhere, runtime included. One semantics, no debug/release split,
   so a program's meaning never depends on its build profile. Wrapping is spelled explicitly.
   `/` and `%` truncate toward zero, so `-7 % 2 == -1` and, wherever `a / b` does not trap,
@@ -290,6 +291,9 @@
   `extern` signature carries integers, `bool`, pointers and `ordered` enums; a struct goes by
   pointer. The build target fixes the width of pointers and `usize`; there are no `c_int`
   types, since platform modules are per target and write the width they mean.
+- **T26** A program is checked, evaluated at compile time and interpreted as the build target:
+  `usize`/`isize`, fixed layouts and overflow take the target's widths. Must has one target,
+  wasm32, so `usize` is 32 bits everywhere.
 
 ## Discarded
 

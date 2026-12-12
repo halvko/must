@@ -25,12 +25,17 @@ impl DataModel {
     pub const ILP32: DataModel = DataModel { pointer_bytes: 4 };
     /// x86-64 and aarch64: 8-byte pointers and `usize`.
     pub const LP64: DataModel = DataModel { pointer_bytes: 8 };
+
+    /// The largest size a type may have: the greatest `usize`.
+    fn max_size(self) -> u64 {
+        u64::MAX >> (64 - 8 * self.pointer_bytes)
+    }
 }
 
-/// The data model of the program being built.
-// TODO(#305): the build target picks it; the wasm backend is
-// wasm32, whose `usize` and pointers are 4 bytes.
-pub const BUILD_DATA_MODEL: DataModel = DataModel::LP64;
+/// The data model of the program being built (T26).
+pub const BUILD_DATA_MODEL: DataModel = DataModel {
+    pointer_bytes: hir::POINTER_BITS as u64 / 8,
+};
 
 /// Where the bytes of an `ordered` type go.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,8 +95,20 @@ fn scalar(bytes: u64) -> FixedLayout {
     }
 }
 
-fn too_large(ty: &Ty) -> String {
-    format!("`{}` is too large to measure", ty.display())
+fn too_large(ty: &Ty, model: DataModel) -> String {
+    format!(
+        "`{}` does not fit the {}-bit target's address space",
+        ty.display(),
+        8 * model.pointer_bytes
+    )
+}
+
+/// `layout`, if its size fits `model`'s address space.
+fn fitting(layout: FixedLayout, ty: &Ty, model: DataModel) -> Result<FixedLayout, String> {
+    if layout.size > model.max_size() {
+        return Err(too_large(ty, model));
+    }
+    Ok(layout)
 }
 
 /// [`fixed_layout`], with the structs being measured on `outer`: one met
@@ -115,12 +132,16 @@ fn layout_in(
                 ));
             };
             let elem = layout_in(db, elem, model, outer)?;
-            let count = u64::try_from(*count).map_err(|_| too_large(ty))?;
-            Ok(FixedLayout {
-                size: elem.size.checked_mul(count).ok_or_else(|| too_large(ty))?,
+            let size = u64::try_from(*count)
+                .ok()
+                .and_then(|count| elem.size.checked_mul(count))
+                .ok_or_else(|| too_large(ty, model))?;
+            let layout = FixedLayout {
+                size,
                 align: elem.align,
                 offsets: Vec::new(),
-            })
+            };
+            fitting(layout, ty, model)
         }
         Ty::Named(named) => match fixed_layout_of(db, ty) {
             Some(FixedLayoutDecl::Enum { .. }) => match fixed_enum_tag(db, named.decl.to_id(db)) {
@@ -137,7 +158,7 @@ fn layout_in(
                 outer.push(named.decl.clone());
                 let layout = struct_layout(db, ty, model, outer);
                 outer.pop();
-                layout
+                fitting(layout?, ty, model)
             }
             None => Err(refusal(db, ty)),
         },
@@ -163,15 +184,17 @@ fn struct_layout(
         let field = layout_in(db, &field_ty, model, outer)?;
         size = size
             .checked_next_multiple_of(field.align)
-            .ok_or_else(|| too_large(ty))?;
+            .ok_or_else(|| too_large(ty, model))?;
         offsets.push((name, size));
-        size = size.checked_add(field.size).ok_or_else(|| too_large(ty))?;
+        size = size
+            .checked_add(field.size)
+            .ok_or_else(|| too_large(ty, model))?;
         align = align.max(field.align);
     }
     Ok(FixedLayout {
         size: size
             .checked_next_multiple_of(align)
-            .ok_or_else(|| too_large(ty))?,
+            .ok_or_else(|| too_large(ty, model))?,
         align,
         offsets,
     })

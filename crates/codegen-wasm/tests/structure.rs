@@ -455,6 +455,43 @@ static main = fn () -> i64 {
 }
 
 #[test]
+fn usize_and_isize_cross_as_i32() {
+    // wasm32's pointer width: WASI's `size` is a `usize`, so it
+    // crosses as `i32` and comes back extended by its signedness.
+    let source = r#"
+unsafe extern(struct { lib = "env" }, "size") static size: fn(usize, isize) -> usize;
+unsafe extern(struct { lib = "env" }, "offset") static offset: fn() -> isize;
+static main = fn () -> bool {
+    let s: usize = size(4000000000, -2);
+    let o: isize = offset();
+    if s == 4294967295 { o == -1 } else { false }
+};
+"#;
+    let artifact = compile(source, "main()");
+    let engine = wasmi::Engine::default();
+    let module = wasmi::Module::new(&engine, &artifact.wasm[..]).expect("validates");
+    let mut store = wasmi::Store::new(&engine, ());
+    let mut linker = wasmi::Linker::new(&engine);
+    linker
+        .func_wrap("env", "size", |a: i32, b: i32| -> i32 {
+            assert_eq!(a as u32, 4_000_000_000, "a `usize` crosses as its bits");
+            assert_eq!(b, -2, "an `isize` crosses sign-extended");
+            -1
+        })
+        .expect("size");
+    linker
+        .func_wrap("env", "offset", || -> i32 { -1 })
+        .expect("offset");
+    let instance = linker
+        .instantiate_and_start(&mut store, &module)
+        .expect("instantiates against i32 imports");
+    let entry = instance
+        .get_typed_func::<(), i64>(&store, "main")
+        .expect("entry");
+    assert_eq!(entry.call(&mut store, ()).expect("runs"), 1);
+}
+
+#[test]
 fn a_provider_const_names_the_import_module() {
     let source = r#"
 const env = struct { lib = "env" };
@@ -510,8 +547,8 @@ static main = fn () -> i64 {
 #[test]
 fn an_extern_address_is_judged_by_its_pointee() {
     // A result is refused like a raw parameter, and so is a record pointee
-    // (its slots are name-sorted) even of 64-bit fields; 64-bit integers and
-    // arrays of them cross.
+    // (its slots are name-sorted) even of 64-bit fields, and so is a 32-bit
+    // `usize` in its 8-byte slot; 64-bit integers and arrays of them cross.
     // (Borrows: `layout.rs`'s unit tests.)
     let refused = [
         (
@@ -534,6 +571,15 @@ static main = fn () -> () {
 "#,
             "`Vec.&raw`",
         ),
+        (
+            r#"
+unsafe extern(struct { lib = "must" }) static f: unsafe fn() -> usize.&raw;
+static main = fn () -> () {
+    unsafe { f(); }
+};
+"#,
+            "`usize.&raw`",
+        ),
     ];
     for (source, names) in refused {
         let outcome = compile_outcome(source);
@@ -544,7 +590,7 @@ static main = fn () -> () {
         );
     }
     let crosses = r#"
-unsafe extern(struct { lib = "must" }) static f: unsafe fn([u64; 2].&raw) -> usize.&raw;
+unsafe extern(struct { lib = "must" }) static f: unsafe fn([u64; 2].&raw) -> i64.&raw;
 static main = fn () -> () {
     let mut a: [u64; 2] = [1, 2];
     unsafe { f(a.&raw); }

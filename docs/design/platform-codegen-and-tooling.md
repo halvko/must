@@ -71,16 +71,16 @@
   signature: an address passed in is not kept past the call, and one returned is a live
   referent for the region its type names. A raw pointer is the same address, and `.&raw` makes
   a local live in its frame exactly as a borrow does; `add`/`offset` step by the pointee's size
-  in bytes (8 per slot), `copy` is `memory.copy` (skipped at length 0), `dangling()` is an
-  address past 4GiB, and `==` compares addresses (M03 leaves the rest unspecified). Nothing the
+  in bytes (8 per slot), `copy` is `memory.copy` (skipped at length 0), `dangling()` is
+  `0xFFFF_FFF8`, the last 8-aligned `usize`, and `==` compares addresses (M03 leaves the rest unspecified). Nothing the
   interpreter detects as UB is checked. An address in a signature that crosses the boundary,
   an `extern`'s or an `export`'s, raw or borrow, is refused unless it points to 64-bit integers
   or arrays of them: the foreign side would read
   narrower values' slots as bytes, and record fields in definition order rather than this
   backend's name-sorted order (X14). A scalar in an `export` signature crosses at the
-  target's width: an integer of 32 bits or fewer, `bool`, `char` and an address as `i32`, and
-  any other integer as `i64` (`usize` and `isize` too, until they follow the target, #305), so
-  a stock WASI engine accepts the module. A `str`, record, array, enum or function value in an
+  target's width: an integer of 32 bits or fewer (`usize` and `isize` included), `bool`, `char`
+  and an address as `i32`, and any other integer as `i64`, so a stock WASI engine accepts the
+  module. A `str`, record, array, enum or function value in an
   `export` signature is refused: nothing foreign reads this backend's slots. An `extern`
   signature carries by value what T25 lists (integers, `bool`, pointers, `ordered`
   enums), at the same widths; this backend refuses an `ordered` enum (#307).
@@ -267,10 +267,6 @@
 
 ## Re-evaluate when
 
-- **P07** The module is wasm32 while `usize` stays 64-bit; a borrow's address is 32 bits
-  carried in an `i64` slot. Sound while safe code cannot turn a pointer into an integer. The
-  ruling is already made (halvko/must#16): pointer width is platform-specific and `usize`
-  follows it. Implement it before a pointer can become an integer in compiled code.
 - **Closures land** — the backend needs a table, indirect calls and a real calling
   convention, and "dictionaries resolve away completely" ends. **P06**
 - **Name-only bound ambiguity bites in practice** — shape narrowing (picking the one bound

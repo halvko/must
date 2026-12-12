@@ -598,10 +598,7 @@ impl<'db> Mono<'db> {
         match op {
             Operand::Const(Const::ConstBlock(body)) => self.const_block(key, *body),
             Operand::Const(Const::Int(v)) => Some(Value::Int(*v)),
-            Operand::Const(Const::Layout(ask)) => ask
-                .answer(self.db, ::layout::BUILD_DATA_MODEL)
-                .ok()
-                .map(|value| Value::Int(hir::IntValue::Usize(value))),
+            Operand::Const(Const::Layout(ask)) => ask.usize(self.db).ok().map(Value::Int),
             Operand::Const(Const::Bool(b)) => Some(Value::Bool(*b)),
             Operand::Const(Const::Char(c)) => Some(Value::Char(*c)),
             Operand::Const(Const::Str(s)) => Some(Value::Str(s.clone())),

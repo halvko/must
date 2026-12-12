@@ -487,11 +487,11 @@ static f = fn() -> i64 {
 
 /// WASI's iovec, and the three calls a WASI platform module needs first.
 const WASI_DECLS: &str = r#"
-type Iovec = struct(ordered) { buf: u8.&raw, buf_len: u32 };
+type Iovec = struct(ordered) { buf: u8.&raw, buf_len: usize };
 unsafe extern(struct { lib = "wasi_snapshot_preview1" }) static fd_read:
-    unsafe fn(u32, Iovec.&raw, u32, u32.&raw) -> u16;
+    unsafe fn(u32, Iovec.&raw, usize, usize.&raw) -> u16;
 unsafe extern(struct { lib = "wasi_snapshot_preview1" }) static fd_write:
-    unsafe fn(u32, Iovec.&raw, u32, u32.&raw) -> u16;
+    unsafe fn(u32, Iovec.&raw, usize, usize.&raw) -> u16;
 unsafe extern(struct { lib = "wasi_snapshot_preview1" }) static proc_exit: fn(u32) -> !;
 static alloc = fn::<T>(n: usize) -> T.&raw {
     match alloc_array::<T>(n) { ::Ok(p) => p, ::Err => panic("oom") }
@@ -504,10 +504,10 @@ fn wasi_fd_write_writes_each_buffer_to_standard_output() {
         &format!(
             "{WASI_DECLS}{}",
             r#"
-static f = fn() -> u32 {
+static f = fn() -> usize {
     let text = alloc::<u8>(3);
     let iov = alloc::<Iovec>(2);
-    let count = alloc::<u32>(1);
+    let count = alloc::<usize>(1);
     unsafe {
         text.* = 104;
         offset(text, 1).* = 105;
@@ -536,10 +536,10 @@ fn wasi_fd_read_fills_buffers_in_turn_and_stores_the_total() {
         &format!(
             "{WASI_DECLS}{}",
             r#"
-static f = fn() -> u32 {
+static f = fn() -> usize {
     let buf = alloc::<u8>(4);
     let iov = alloc::<Iovec>(2);
-    let count = alloc::<u32>(1);
+    let count = alloc::<usize>(1);
     unsafe {
         iov.* = Iovec(struct { buf = buf, buf_len = 2 });
         offset(iov, 1).* = Iovec(struct { buf = offset(buf, 2), buf_len = 2 });
@@ -568,7 +568,7 @@ fn wasi_fd_read_answers_badf_for_a_descriptor_it_does_not_have() {
             r#"
 static f = fn() -> u16 {
     let iov = alloc::<Iovec>(1);
-    let count = alloc::<u32>(1);
+    let count = alloc::<usize>(1);
     let errno = unsafe { fd_read(7, iov, 0, count) };
     unsafe { dealloc_array(iov, 1); dealloc_array(count, 1); };
     errno
@@ -607,21 +607,21 @@ static f = fn() -> () {
 fn a_wasi_call_declared_with_the_wrong_iovec_is_refused() {
     check_run(
         r#"
-type Iovec = struct(ordered) { buf: u8.&raw, buf_len: u32, extra: u32 };
+type Iovec = struct(ordered) { buf: u8.&raw, buf_len: usize, extra: u32 };
 unsafe extern(struct { lib = "wasi_snapshot_preview1" }) static fd_write:
-    unsafe fn(u32, Iovec.&raw, u32, u32.&raw) -> u16;
+    unsafe fn(u32, Iovec.&raw, usize, usize.&raw) -> u16;
 static alloc = fn::<T>(n: usize) -> T.&raw {
     match alloc_array::<T>(n) { ::Ok(p) => p, ::Err => panic("oom") }
 };
 static f = fn() -> u16 {
     let iov = alloc::<Iovec>(1);
-    let count = alloc::<u32>(1);
+    let count = alloc::<usize>(1);
     unsafe { fd_write(1, iov, 0, count) }
 };
 "#,
         "f()",
         expect![[r#"
-            error[Runtime]: the `extern` item `fd_write` was declared with a signature this host does not provide for `wasi_snapshot_preview1.fd_write`; it provides `unsafe fn(u32, Ciovec.&raw, u32, u32.&raw) -> u16` where `Ciovec` is `struct(ordered) { buf: u8.&raw, buf_len: u32 }`
+            error[Runtime]: the `extern` item `fd_write` was declared with a signature this host does not provide for `wasi_snapshot_preview1.fd_write`; it provides `unsafe fn(u32, Ciovec.&raw, usize, usize.&raw) -> u16` where `Ciovec` is `struct(ordered) { buf: u8.&raw, buf_len: usize }`
         "#]],
     );
 }
@@ -634,10 +634,10 @@ fn wasi_fd_write_takes_standard_error_and_refuses_other_descriptors() {
         &format!(
             "{WASI_DECLS}{}",
             r#"
-static f = fn() -> u32 {
+static f = fn() -> usize {
     let text = alloc::<u8>(1);
     let iov = alloc::<Iovec>(1);
-    let count = alloc::<u32>(1);
+    let count = alloc::<usize>(1);
     unsafe {
         text.* = 10;
         iov.* = Iovec(struct { buf = text, buf_len = 1 });
@@ -722,16 +722,16 @@ static f = fn() -> () { unsafe { proc_exit(3) } };
 
 #[test]
 fn a_wasi_iovec_must_have_exactly_its_wasi_fields() {
-    // A field of the wrong type, a missing field and a wrong-width length
-    // are each refused, naming `fd_read`'s `Iovec`.
+    // A field of the wrong type, a missing field, a wrong-width length and
+    // `u32` sizes are each refused, naming `fd_read`'s `Iovec`.
     check_run(
         r#"
-type Iovec = struct(ordered) { buf: u16.&raw, buf_len: u32 };
+type Iovec = struct(ordered) { buf: u16.&raw, buf_len: usize };
 unsafe extern(struct { lib = "wasi_snapshot_preview1" }) static fd_read:
-    unsafe fn(u32, Iovec.&raw, u32, u32.&raw) -> u16;
+    unsafe fn(u32, Iovec.&raw, usize, usize.&raw) -> u16;
 static f = fn() -> u16 {
     match alloc_array::<Iovec>(1) {
-        ::Ok(iov) => match alloc_array::<u32>(1) {
+        ::Ok(iov) => match alloc_array::<usize>(1) {
             ::Ok(count) => unsafe { fd_read(0, iov, 0, count) },
             ::Err => panic("oom"),
         },
@@ -741,17 +741,17 @@ static f = fn() -> u16 {
 "#,
         "f()",
         expect![[r#"
-            error[Runtime]: the `extern` item `fd_read` was declared with a signature this host does not provide for `wasi_snapshot_preview1.fd_read`; it provides `unsafe fn(u32, Iovec.&raw, u32, u32.&raw) -> u16` where `Iovec` is `struct(ordered) { buf: u8.&raw, buf_len: u32 }`
+            error[Runtime]: the `extern` item `fd_read` was declared with a signature this host does not provide for `wasi_snapshot_preview1.fd_read`; it provides `unsafe fn(u32, Iovec.&raw, usize, usize.&raw) -> u16` where `Iovec` is `struct(ordered) { buf: u8.&raw, buf_len: usize }`
         "#]],
     );
     check_run(
         r#"
 type Iovec = struct(ordered) { buf: u8.&raw };
 unsafe extern(struct { lib = "wasi_snapshot_preview1" }) static fd_read:
-    unsafe fn(u32, Iovec.&raw, u32, u32.&raw) -> u16;
+    unsafe fn(u32, Iovec.&raw, usize, usize.&raw) -> u16;
 static f = fn() -> u16 {
     match alloc_array::<Iovec>(1) {
-        ::Ok(iov) => match alloc_array::<u32>(1) {
+        ::Ok(iov) => match alloc_array::<usize>(1) {
             ::Ok(count) => unsafe { fd_read(0, iov, 0, count) },
             ::Err => panic("oom"),
         },
@@ -761,12 +761,33 @@ static f = fn() -> u16 {
 "#,
         "f()",
         expect![[r#"
-            error[Runtime]: the `extern` item `fd_read` was declared with a signature this host does not provide for `wasi_snapshot_preview1.fd_read`; it provides `unsafe fn(u32, Iovec.&raw, u32, u32.&raw) -> u16` where `Iovec` is `struct(ordered) { buf: u8.&raw, buf_len: u32 }`
+            error[Runtime]: the `extern` item `fd_read` was declared with a signature this host does not provide for `wasi_snapshot_preview1.fd_read`; it provides `unsafe fn(u32, Iovec.&raw, usize, usize.&raw) -> u16` where `Iovec` is `struct(ordered) { buf: u8.&raw, buf_len: usize }`
         "#]],
     );
     check_run(
         r#"
 type Iovec = struct(ordered) { buf: u8.&raw, buf_len: u64 };
+unsafe extern(struct { lib = "wasi_snapshot_preview1" }) static fd_read:
+    unsafe fn(u32, Iovec.&raw, usize, usize.&raw) -> u16;
+static f = fn() -> u16 {
+    match alloc_array::<Iovec>(1) {
+        ::Ok(iov) => match alloc_array::<usize>(1) {
+            ::Ok(count) => unsafe { fd_read(0, iov, 0, count) },
+            ::Err => panic("oom"),
+        },
+        ::Err => panic("oom"),
+    }
+};
+"#,
+        "f()",
+        expect![[r#"
+            error[Runtime]: the `extern` item `fd_read` was declared with a signature this host does not provide for `wasi_snapshot_preview1.fd_read`; it provides `unsafe fn(u32, Iovec.&raw, usize, usize.&raw) -> u16` where `Iovec` is `struct(ordered) { buf: u8.&raw, buf_len: usize }`
+        "#]],
+    );
+    // The same width as `usize` on wasm32, but not WASI's `size`.
+    check_run(
+        r#"
+type Iovec = struct(ordered) { buf: u8.&raw, buf_len: u32 };
 unsafe extern(struct { lib = "wasi_snapshot_preview1" }) static fd_read:
     unsafe fn(u32, Iovec.&raw, u32, u32.&raw) -> u16;
 static f = fn() -> u16 {
@@ -781,7 +802,7 @@ static f = fn() -> u16 {
 "#,
         "f()",
         expect![[r#"
-            error[Runtime]: the `extern` item `fd_read` was declared with a signature this host does not provide for `wasi_snapshot_preview1.fd_read`; it provides `unsafe fn(u32, Iovec.&raw, u32, u32.&raw) -> u16` where `Iovec` is `struct(ordered) { buf: u8.&raw, buf_len: u32 }`
+            error[Runtime]: the `extern` item `fd_read` was declared with a signature this host does not provide for `wasi_snapshot_preview1.fd_read`; it provides `unsafe fn(u32, Iovec.&raw, usize, usize.&raw) -> u16` where `Iovec` is `struct(ordered) { buf: u8.&raw, buf_len: usize }`
         "#]],
     );
 }
@@ -792,18 +813,18 @@ fn a_wasi_iovec_must_be_ordered_in_wasi_order() {
     // the signature (T25): a plain record has none, and a reordered one
     // puts `buf_len` where WASI reads `buf`.
     for iovec in [
-        "struct { buf: u8.&raw, buf_len: u32 }",
-        "struct(ordered) { buf_len: u32, buf: u8.&raw }",
+        "struct { buf: u8.&raw, buf_len: usize }",
+        "struct(ordered) { buf_len: usize, buf: u8.&raw }",
     ] {
         check_run(
             &format!(
                 r#"
 type Iovec = {iovec};
 unsafe extern(struct {{ lib = "wasi_snapshot_preview1" }}) static fd_read:
-    unsafe fn(u32, Iovec.&raw, u32, u32.&raw) -> u16;
+    unsafe fn(u32, Iovec.&raw, usize, usize.&raw) -> u16;
 static f = fn() -> u16 {{
     match alloc_array::<Iovec>(1) {{
-        ::Ok(iov) => match alloc_array::<u32>(1) {{
+        ::Ok(iov) => match alloc_array::<usize>(1) {{
             ::Ok(count) => unsafe {{ fd_read(0, iov, 0, count) }},
             ::Err => panic("oom"),
         }},
@@ -814,7 +835,7 @@ static f = fn() -> u16 {{
             ),
             "f()",
             expect![[r#"
-                error[Runtime]: the `extern` item `fd_read` was declared with a signature this host does not provide for `wasi_snapshot_preview1.fd_read`; it provides `unsafe fn(u32, Iovec.&raw, u32, u32.&raw) -> u16` where `Iovec` is `struct(ordered) { buf: u8.&raw, buf_len: u32 }`
+                error[Runtime]: the `extern` item `fd_read` was declared with a signature this host does not provide for `wasi_snapshot_preview1.fd_read`; it provides `unsafe fn(u32, Iovec.&raw, usize, usize.&raw) -> u16` where `Iovec` is `struct(ordered) { buf: u8.&raw, buf_len: usize }`
             "#]],
         );
     }
