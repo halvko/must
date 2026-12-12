@@ -679,6 +679,7 @@ impl<'db> Mono<'db> {
                     | Builtin::OffsetOf
                     | Builtin::ReadLine
                     | Builtin::NextChar
+                    // TODO(#346): compile the four `str` builtins.
                     | Builtin::StrFromUtf8
                     | Builtin::StrFromUtf8Unchecked
                     | Builtin::StrLen
@@ -709,7 +710,8 @@ impl<'db> Mono<'db> {
                     call: origin,
                 };
                 let refuse = |err| extern_refusal(&name, &site.blame(self.db), err);
-                let signature = match layout::ForeignSignature::new(&sig.params, &sig.ret) {
+                let signature = match layout::ForeignSignature::new(self.db, &sig.params, &sig.ret)
+                {
                     Ok(signature) => signature,
                     Err(err) => return refuse(err),
                 };

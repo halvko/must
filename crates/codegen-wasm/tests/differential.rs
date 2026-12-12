@@ -616,10 +616,8 @@ static main = fn () -> usize {
 
 #[test]
 fn the_blesses_are_refused_by_name() {
-    // Turning bytes into a `str` needs bytes, and this backend lays a `u8`
-    // out in an 8-byte slot, not the byte a `str` is made of. Refused BY NAME
-    // through the same per-builtin path `read_line` and `next_char` take —
-    // never folded into a vaguer "strings are limited" excuse.
+    // TODO(#346): these should compile. Refused by name, as `read_line` and
+    // `next_char` are.
     for spelling in ["str_from_utf8", "str_from_utf8_unchecked"] {
         let message = harness::refusal(
             &format!(
@@ -1942,7 +1940,7 @@ static main = fn () -> usize {
 #[test]
 fn element_arithmetic_walks_an_array_both_ways() {
     // `add` and `offset` count elements, so the stride is the element's
-    // width: one slot for `usize`, three for the record.
+    // size: 4 bytes for `usize`, 12 for the record.
     check(
         r#"
 type P = struct { x: usize, y: usize, z: usize };
@@ -2236,5 +2234,180 @@ static go = fn() -> usize {
 };
 "#,
         "go()",
+    );
+}
+
+// --- memory in the target's byte layout (#307) ----------------------------
+
+#[test]
+fn wasi_fd_write_reads_ordered_iovecs_from_memory() {
+    // The host reads each iovec as WASI lays it out (a 4-byte `buf`, then a
+    // 4-byte `buf_len`) and stores the 4-byte count, so the module's frame
+    // has to hold them exactly there.
+    check_results(
+        r#"
+type Iovec = struct(ordered) { buf: u8.&raw, buf_len: usize };
+unsafe extern(struct { lib = "wasi_snapshot_preview1" }) static fd_write:
+    unsafe fn(u32, Iovec.&raw, usize, usize.&raw) -> u16;
+
+static go = fn() -> usize {
+    let mut text: [u8; 3] = [104, 105, 10];
+    let p = text.&raw.cast::<u8>();
+    let mut iov: [Iovec; 2] = [
+        Iovec(struct { buf = p, buf_len = 2 }),
+        Iovec(struct { buf = unsafe { add(p, 2) }, buf_len = 1 }),
+    ];
+    let mut count: [usize; 1] = [0];
+    let errno = unsafe { fd_write(1, iov.&raw.cast::<Iovec>(), 2, count.&raw.cast::<usize>()) };
+    if errno == 0 { count[0] } else { 1000 }
+};
+"#,
+        &[("go()", "3")],
+    );
+}
+
+#[test]
+fn narrow_signed_scalars_survive_memory() {
+    check_results(
+        r#"
+static go = fn(i: usize) -> i8 {
+    let mut bytes: [i8; 4] = [-1, -2, 127, -128];
+    let p = bytes.&raw.cast::<i8>();
+    unsafe { add(p, 1).* = -50; };
+    unsafe { add(p, i).* }
+};
+"#,
+        &[
+            ("go(0)", "-1"),
+            ("go(1)", "-50"),
+            ("go(2)", "127"),
+            ("go(3)", "-128"),
+        ],
+    );
+}
+
+/// A record of mixed widths, and an enum whose variants put different
+/// types in one payload column.
+const MIXED: &str = r#"
+type Mix = struct { a: u8, b: i64, c: i16, d: bool, e: char };
+type E = enum { A(u8), B(i64, i8), C(Mix), D };
+static mix = fn(m: Mix) -> [i64; 5] {
+    [m.a.into::<i64>(), m.b, m.c.into::<i64>(), if m.d { 1 } else { 0 }, if m.e == 'z' { 1 } else { 0 }]
+};
+static show = fn(e: E) -> [i64; 5] {
+    match e {
+        ::A(x) => [x.into::<i64>(), 0, 0, 0, 0],
+        ::B(w, n) => [w, n.into::<i64>(), 0, 0, 0],
+        ::C(m) => mix(m),
+        ::D => [42, 0, 0, 0, 0],
+    }
+};
+"#;
+
+/// [`check_results`] of a program that uses [`MIXED`].
+fn check_mixed(source: &str, cases: &[(&str, &str)]) {
+    check_results(&[MIXED, source].concat(), cases);
+}
+
+#[test]
+fn a_record_of_mixed_widths_survives_memory() {
+    check_mixed(
+        r#"
+static go = fn() -> [i64; 5] {
+    let mut m = Mix(struct { a = 200, b = -2, c = -300, d = true, e = 'z' });
+    let p = m.&raw;
+    unsafe { p.*.c = p.*.c - 1; };
+    mix(m)
+};
+"#,
+        &[("go()", "[200, -2, -301, 1, 1]")],
+    );
+}
+
+#[test]
+fn enum_payloads_are_written_through_borrows_in_memory() {
+    check_mixed(
+        r#"
+static bump = fn::<@a>(e: E.&mut::<@a>) -> () {
+    match e {
+        ::A(x) => { x.* = x.* + 5; },
+        ::B(w, n) => { w.* = w.* - 1; n.* = n.* + 100; },
+        ::C(m) => { m.*.c = m.*.c - 1; m.*.a = 255; },
+        ::D => {},
+    }
+};
+static go = fn(i: usize) -> [i64; 5] {
+    let mut es: [E; 4] = [
+        E::A(1),
+        E::B(1000, -128),
+        E::C(Mix(struct { a = 9, b = 3, c = -7, d = false, e = 'z' })),
+        E::D,
+    ];
+    bump(es[i].&mut);
+    show(es[i])
+};
+"#,
+        &[
+            ("go(0)", "[6, 0, 0, 0, 0]"),
+            ("go(1)", "[999, -28, 0, 0, 0]"),
+            ("go(2)", "[255, 3, -8, 0, 1]"),
+            ("go(3)", "[42, 0, 0, 0, 0]"),
+        ],
+    );
+}
+
+#[test]
+fn a_borrowed_static_enum_is_baked_as_a_load_reads_it() {
+    check_mixed(
+        r#"
+static T: [E; 4] = [
+    E::A(250),
+    E::B(-5, -3),
+    E::C(Mix(struct { a = 1, b = -2, c = -300, d = true, e = 'z' })),
+    E::D,
+];
+static go = fn(i: usize) -> [i64; 5] { let t = T.&; show(t.*[i]) };
+"#,
+        &[
+            ("go(0)", "[250, 0, 0, 0, 0]"),
+            ("go(1)", "[-5, -3, 0, 0, 0]"),
+            ("go(2)", "[1, -2, -300, 1, 1]"),
+            ("go(3)", "[42, 0, 0, 0, 0]"),
+        ],
+    );
+}
+
+#[test]
+fn an_ordered_struct_is_written_through_a_raw_pointer() {
+    check_results(
+        r#"
+type O = struct(ordered) { tag: u8, wide: u32, half: i16 };
+static go = fn() -> [i64; 3] {
+    let mut o = O(struct { tag = 200, wide = 4000000000, half = -2 });
+    let q = o.&raw;
+    unsafe { q.*.half = q.*.half - 1; q.*.wide = q.*.wide + 1; };
+    [o.tag.into::<i64>(), o.wide.into::<i64>(), o.half.into::<i64>()]
+};
+"#,
+        &[("go()", "[200, 4000000001, -3]")],
+    );
+}
+
+#[test]
+fn copy_moves_whole_records_of_mixed_widths() {
+    check_mixed(
+        r#"
+static go = fn(i: usize) -> [i64; 5] {
+    let mut ms: [Mix; 2] = [
+        Mix(struct { a = 1, b = 2, c = 3, d = true, e = 'z' }),
+        Mix(struct { a = 0, b = 0, c = 0, d = false, e = 'a' }),
+    ];
+    let p = ms.&raw.cast::<Mix>();
+    unsafe { copy(p, add(p, 1), 1); };
+    ms[1].c = -9;
+    mix(ms[i])
+};
+"#,
+        &[("go(0)", "[1, 2, 3, 1, 1]"), ("go(1)", "[1, 2, -9, 1, 1]")],
     );
 }
