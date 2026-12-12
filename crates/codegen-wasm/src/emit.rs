@@ -16,8 +16,9 @@
 //! lives in its function's frame on a shadow stack in linear memory, and a
 //! borrowed `static` in the module's static data. A borrow is the
 //! referent's byte address; a place through one (`r.*`, `r.*[i]`) is
-//! address arithmetic plus `i64.load`/`i64.store`. There is no runtime
-//! aliasing check: the static loan check is the fence (M14).
+//! address arithmetic plus loads and stores at each scalar's width, in the
+//! target's byte layout (`layout::memory`). There is no runtime aliasing
+//! check: the static loan check is the fence (M14).
 //!
 //! **Traps.** A trap writes its reason's index into the exported
 //! `trap_code` global and executes `unreachable`. The global survives the
@@ -33,9 +34,11 @@ use mir::{
     TerminatorKind, ValueExpr,
 };
 
+use std::sync::Arc;
+
 use rustc_hash::FxHashMap;
 
-use crate::layout::{self, EqSlot, ForeignSignature, ForeignSlot, SLOT_BYTES, Unsupported};
+use crate::layout::{self, EqSlot, ForeignSignature, ForeignSlot, MemLayout, Piece, Unsupported};
 use crate::mono::{CallTarget, InstanceKey, Mono, PointerOp, Refusal};
 use crate::wasm::{FuncBody, ValType};
 use crate::{StaticData, TrapKey, TrapKind, Traps};
@@ -157,6 +160,8 @@ struct Ctx<'db> {
     /// Where each borrowed local's frame slot is (the frame base local plus
     /// a byte offset); `None` for a local that lives in wasm locals.
     frame: Vec<Option<Addr>>,
+    /// How each borrowed local's value is laid out in its frame slot.
+    frame_memory: Vec<Option<Arc<MemLayout>>>,
     /// The `i64` local holding this call's frame base, which every
     /// `Return` pops back into the stack pointer.
     fp: Option<u32>,
@@ -260,6 +265,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
         let mut base = vec![0u32; count];
         let mut slots = vec![0u32; count];
         let mut frame = vec![None; count];
+        let mut frame_memory = vec![None; count];
         let mut frame_bytes: u32 = 0;
         let mut next = 0;
         for param in &mir.params {
@@ -310,24 +316,30 @@ impl<'a, 'db> Emitter<'a, 'db> {
         // Frame slots, in local order. A borrowed parameter arrives in wasm
         // locals like any other and is copied into its slot on entry.
         let fp = borrowed.contains(&true).then(|| body.local(ValType::I64));
+        // Each at its alignment; the frame's size keeps the stack pointer
+        // aligned for the next one.
+        let too_large = |id| {
+            Refusal::new(
+                "a function whose borrowed locals need more than 4GiB of frame",
+                &loc,
+                local_origin(mir, id, entry_expr),
+            )
+        };
         for (id, _) in mir.locals.iter() {
             if let (true, Some(fp)) = (borrowed[raw(id)], fp) {
-                frame[raw(id)] = Some(Addr {
-                    base: fp,
-                    offset: frame_bytes,
-                });
-                frame_bytes = slots[raw(id)]
-                    .checked_mul(SLOT_BYTES)
-                    .and_then(|bytes| frame_bytes.checked_add(bytes))
-                    .ok_or_else(|| {
-                        Refusal::new(
-                            "a function whose borrowed locals need more than 4GiB of frame",
-                            &loc,
-                            local_origin(mir, id, entry_expr),
-                        )
+                let memory =
+                    layout::memory(self.db(), &analysis.locals[raw(id)]).map_err(|err| {
+                        Refusal::from_layout(err, &loc, local_origin(mir, id, entry_expr))
                     })?;
+                let offset = (frame_bytes.checked_next_multiple_of(memory.align))
+                    .ok_or_else(|| too_large(id))?;
+                frame[raw(id)] = Some(Addr { base: fp, offset });
+                frame_bytes = (offset.checked_add(memory.size)).ok_or_else(|| too_large(id))?;
+                frame_memory[raw(id)] = Some(Arc::new(memory));
             }
         }
+        let frame_bytes = (frame_bytes.checked_next_multiple_of(layout::STACK_ALIGN))
+            .ok_or_else(|| too_large(mir.return_local()))?;
         let pc = body.local(ValType::I32);
 
         let mut ctx = Ctx {
@@ -338,6 +350,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
             base,
             slots,
             frame,
+            frame_memory,
             fp,
             body,
             pc,
@@ -440,9 +453,11 @@ impl<'a, 'db> Emitter<'a, 'db> {
         ctx.body.end();
         ctx.body.end();
         for param in &ctx.mir.params {
-            if let Some(addr) = ctx.frame[raw(param)] {
+            if let (Some(addr), Some(memory)) =
+                (ctx.frame[raw(param)], ctx.frame_memory[raw(param)].clone())
+            {
                 let base = ctx.base[raw(param)];
-                self.store_memory(ctx, addr, base, ctx.slots[raw(param)]);
+                self.store_memory(ctx, addr, base, &memory);
             }
         }
     }
@@ -479,7 +494,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
         for slot in (0..width).rev() {
             ctx.body.local_set(scratch + slot);
         }
-        self.store_place(ctx, dest, scratch, width, origin)
+        self.store_place(ctx, dest, scratch, &dest_ty, width, origin)
     }
 
     // --- value expressions -----------------------------------------------
@@ -700,13 +715,13 @@ impl<'a, 'db> Emitter<'a, 'db> {
             // place, which writes into that field change (#186).
             Operand::Const(Const::Item(item)) if self.is_mutable_static(item, &ty) => {
                 let offset = self.static_place(ctx, item, &ty, origin)?;
-                let width =
-                    layout::slots(self.db(), &ty).map_err(|err| self.refuse(ctx, err, origin))?;
+                let width = self.slots(ctx, &ty, origin)?;
+                let memory = self.memory(ctx, &ty, origin)?;
                 let base = ctx.claim_scratch(1);
                 ctx.body.i64_const(i64::from(offset));
                 ctx.body.local_set(base);
                 let out = ctx.claim_scratch(width);
-                self.load_memory(ctx, Addr { base, offset: 0 }, out, width);
+                self.load_memory(ctx, Addr { base, offset: 0 }, out, &memory);
                 Ok((Src::Locals(out), ty))
             }
             Operand::Const(konst) => {
@@ -743,8 +758,9 @@ impl<'a, 'db> Emitter<'a, 'db> {
             At::Locals(base) => Ok(base),
             At::Memory(addr) => {
                 let width = self.slots(ctx, ty, origin)?;
+                let memory = self.memory(ctx, ty, origin)?;
                 let out = ctx.claim_scratch(width);
-                self.load_memory(ctx, addr, out, width);
+                self.load_memory(ctx, addr, out, &memory);
                 Ok(out)
             }
         }
@@ -835,7 +851,12 @@ impl<'a, 'db> Emitter<'a, 'db> {
                         .map_err(|err| self.refuse(ctx, err, origin))?;
                     match &mut at {
                         At::Locals(base) => *base += read.offset(),
-                        At::Memory(addr) => addr.offset += read.offset() * SLOT_BYTES,
+                        At::Memory(addr) => {
+                            let offset = layout::memory_field(self.db(), &current, *index)
+                                .map_err(|err| self.refuse(ctx, err, origin))?;
+                            addr.offset = (addr.offset.checked_add(offset))
+                                .ok_or_else(|| self.too_far(ctx, origin))?;
+                        }
                     }
                     ty = read.ty().cloned();
                 }
@@ -852,7 +873,9 @@ impl<'a, 'db> Emitter<'a, 'db> {
                             origin,
                         )?),
                         At::Memory(addr) => {
-                            At::Memory(self.index_address(ctx, addr, index, width, len, origin)?)
+                            let stride = layout::stride(self.db(), &element_ty)
+                                .map_err(|err| self.refuse(ctx, err, origin))?;
+                            At::Memory(self.index_address(ctx, addr, index, stride, len, origin)?)
                         }
                     };
                     ty = Some(element_ty);
@@ -866,7 +889,10 @@ impl<'a, 'db> Emitter<'a, 'db> {
                             ctx.body.local_get(base);
                             ctx.body.local_set(held);
                         }
-                        At::Memory(addr) => self.load_memory(ctx, addr, held, 1),
+                        At::Memory(addr) => {
+                            let memory = self.memory(ctx, &current, origin)?;
+                            self.load_memory(ctx, addr, held, &memory);
+                        }
                     }
                     at = At::Memory(Addr {
                         base: held,
@@ -888,17 +914,19 @@ impl<'a, 'db> Emitter<'a, 'db> {
         ctx: &mut Ctx<'db>,
         addr: Addr,
         index: &Operand,
-        width: u32,
+        stride: u32,
         len: u32,
         origin: ExprId,
     ) -> Result<Addr, Refusal> {
-        let stride = width * SLOT_BYTES;
         let idx = match self.checked_index(ctx, index, len, origin)? {
             Checked::Trapped => return Ok(addr),
             Checked::InRange(value) => {
+                let offset = (value.checked_mul(stride))
+                    .and_then(|bytes| addr.offset.checked_add(bytes))
+                    .ok_or_else(|| self.too_far(ctx, origin))?;
                 return Ok(Addr {
                     base: addr.base,
-                    offset: addr.offset + value * stride,
+                    offset,
                 });
             }
             Checked::Runtime(idx) => idx,
@@ -989,24 +1017,105 @@ impl<'a, 'db> Emitter<'a, 'db> {
         ctx.body.end();
     }
 
-    /// Copy `width` slots from memory at `addr` into the locals at `out`.
-    fn load_memory(&mut self, ctx: &mut Ctx<'db>, addr: Addr, out: u32, width: u32) {
-        for slot in 0..width {
-            ctx.body.local_get(addr.base);
-            ctx.body.i32_wrap_i64();
-            ctx.body.i64_load(addr.offset + slot * SLOT_BYTES);
-            ctx.body.local_set(out + slot);
+    /// Load a value laid out as `memory` at `addr` into the locals at
+    /// `out`.
+    fn load_memory(&mut self, ctx: &mut Ctx<'db>, addr: Addr, out: u32, memory: &MemLayout) {
+        self.load_pieces(ctx, addr, &memory.pieces, out);
+    }
+
+    fn load_pieces(&mut self, ctx: &mut Ctx<'db>, addr: Addr, pieces: &[Piece], out: u32) {
+        let mut slot = out;
+        for piece in pieces {
+            match piece {
+                Piece::Scalar { offset, scalar } => {
+                    ctx.body.local_get(addr.base);
+                    ctx.body.i32_wrap_i64();
+                    ctx.body.i64_load_as(*scalar, addr.offset + offset);
+                    ctx.body.local_set(slot);
+                }
+                // The tag says which variant's elements the columns hold;
+                // the slots no variant element fills stay zero, as a
+                // variant value in locals has them.
+                Piece::Enum { offset, layout } => {
+                    let at = Addr {
+                        base: addr.base,
+                        offset: addr.offset + offset,
+                    };
+                    ctx.body.local_get(at.base);
+                    ctx.body.i32_wrap_i64();
+                    ctx.body.i64_load_as(layout.tag, at.offset);
+                    ctx.body.local_set(slot);
+                    for rest in 1..layout.slots {
+                        ctx.body.i64_const(0);
+                        ctx.body.local_set(slot + rest);
+                    }
+                    for (index, elements) in layout.variants.iter().enumerate() {
+                        if elements.is_empty() {
+                            continue;
+                        }
+                        self.if_tag(ctx, slot, index);
+                        for (start, pieces) in elements {
+                            self.load_pieces(ctx, at, pieces, slot + start);
+                        }
+                        ctx.depth -= 1;
+                        ctx.body.end();
+                    }
+                }
+            }
+            slot += piece.slots();
         }
     }
 
-    /// Copy `width` slots from the locals at `value` into memory at `addr`.
-    fn store_memory(&mut self, ctx: &mut Ctx<'db>, addr: Addr, value: u32, width: u32) {
-        for slot in 0..width {
-            ctx.body.local_get(addr.base);
-            ctx.body.i32_wrap_i64();
-            ctx.body.local_get(value + slot);
-            ctx.body.i64_store(addr.offset + slot * SLOT_BYTES);
+    /// Store the locals at `value`, a value laid out as `memory`, into
+    /// memory at `addr`. Padding is left as it was.
+    fn store_memory(&mut self, ctx: &mut Ctx<'db>, addr: Addr, value: u32, memory: &MemLayout) {
+        self.store_pieces(ctx, addr, &memory.pieces, value);
+    }
+
+    fn store_pieces(&mut self, ctx: &mut Ctx<'db>, addr: Addr, pieces: &[Piece], value: u32) {
+        let mut slot = value;
+        for piece in pieces {
+            match piece {
+                Piece::Scalar { offset, scalar } => {
+                    ctx.body.local_get(addr.base);
+                    ctx.body.i32_wrap_i64();
+                    ctx.body.local_get(slot);
+                    ctx.body.i64_store_as(*scalar, addr.offset + offset);
+                }
+                Piece::Enum { offset, layout } => {
+                    let at = Addr {
+                        base: addr.base,
+                        offset: addr.offset + offset,
+                    };
+                    ctx.body.local_get(at.base);
+                    ctx.body.i32_wrap_i64();
+                    ctx.body.local_get(slot);
+                    ctx.body.i64_store_as(layout.tag, at.offset);
+                    for (index, elements) in layout.variants.iter().enumerate() {
+                        if elements.is_empty() {
+                            continue;
+                        }
+                        self.if_tag(ctx, slot, index);
+                        for (start, pieces) in elements {
+                            self.store_pieces(ctx, at, pieces, slot + start);
+                        }
+                        ctx.depth -= 1;
+                        ctx.body.end();
+                    }
+                }
+            }
+            slot += piece.slots();
         }
+    }
+
+    /// Open an `if` taken when the tag in local `tag` is variant `index`;
+    /// the caller closes it and steps `depth` back.
+    fn if_tag(&mut self, ctx: &mut Ctx<'db>, tag: u32, index: usize) {
+        ctx.body.local_get(tag);
+        ctx.body.i64_const(index as i64);
+        ctx.body.i64_eq();
+        ctx.body.if_void();
+        ctx.depth += 1;
     }
 
     /// Read element `index` out of an array value, bounds-checked exactly
@@ -1045,17 +1154,20 @@ impl<'a, 'db> Emitter<'a, 'db> {
         }
     }
 
-    /// Copy `width` slots from scratch into a place.
+    /// Copy `width` slots, a value of type `ty`, from scratch into a
+    /// place.
     fn store_place(
         &mut self,
         ctx: &mut Ctx<'db>,
         place: &Place,
         value: u32,
+        ty: &Ty,
         width: u32,
         origin: ExprId,
     ) -> Result<(), Refusal> {
         if let Some(addr) = self.place_address(ctx, place, origin)? {
-            self.store_memory(ctx, addr, value, width);
+            let memory = self.memory(ctx, ty, origin)?;
+            self.store_memory(ctx, addr, value, &memory);
             return Ok(());
         }
         // A place in wasm locals: every step is a compile-time offset.
@@ -1195,7 +1307,10 @@ impl<'a, 'db> Emitter<'a, 'db> {
             return Ok(offset);
         }
         let slots = self.const_slots(ctx, &Const::Item(item.clone()), ty, origin)?;
-        Ok(self.data.place_static(item, &slots))
+        let memory = self.memory(ctx, ty, origin)?;
+        Ok(self
+            .data
+            .place_static(item, &layout::encode(&memory, &slots), memory.align))
     }
 
     /// Lay out an interpreter value — the bridge that makes const-baked
@@ -1951,9 +2066,11 @@ impl<'a, 'db> Emitter<'a, 'db> {
                 let ret = ctx.mir.return_local();
                 let width = ctx.slots[raw(ret)];
                 let mut base = ctx.base[raw(ret)];
-                if let Some(addr) = ctx.frame[raw(ret)] {
+                if let (Some(addr), Some(memory)) =
+                    (ctx.frame[raw(ret)], ctx.frame_memory[raw(ret)].clone())
+                {
                     base = ctx.claim_scratch(width);
-                    self.load_memory(ctx, addr, base, width);
+                    self.load_memory(ctx, addr, base, &memory);
                 }
                 for slot in 0..width {
                     ctx.body.local_get(base + slot);
@@ -2181,8 +2298,8 @@ impl<'a, 'db> Emitter<'a, 'db> {
         for slot in (0..width).rev() {
             ctx.body.local_set(base + slot);
         }
-        if let Some(addr) = frame_slot {
-            self.store_memory(ctx, addr, base, width);
+        if let (Some(addr), Some(memory)) = (frame_slot, ctx.frame_memory[raw(dest)].clone()) {
+            self.store_memory(ctx, addr, base, &memory);
         }
     }
 
@@ -2203,6 +2320,15 @@ impl<'a, 'db> Emitter<'a, 'db> {
 
     fn slots(&mut self, ctx: &Ctx<'db>, ty: &Ty, origin: ExprId) -> Result<u32, Refusal> {
         layout::slots(self.db(), ty).map_err(|err| Refusal::from_layout(err, &ctx.loc, origin))
+    }
+
+    fn memory(&mut self, ctx: &Ctx<'db>, ty: &Ty, origin: ExprId) -> Result<MemLayout, Refusal> {
+        layout::memory(self.db(), ty).map_err(|err| Refusal::from_layout(err, &ctx.loc, origin))
+    }
+
+    /// A place whose static offset from its base passes 4GiB.
+    fn too_far(&self, ctx: &Ctx<'db>, origin: ExprId) -> Refusal {
+        Refusal::new("a place more than 4GiB into its value", &ctx.loc, origin)
     }
 
     fn refuse(&self, ctx: &Ctx<'db>, err: Unsupported, origin: ExprId) -> Refusal {

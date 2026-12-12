@@ -10,14 +10,15 @@
 //! instance: it exports `main`, and the host supplies the effects.
 //!
 //! **What compilation means here.** Every reachable function is
-//! monomorphized (`mono.rs`), laid out into `i64` slots (`layout.rs`) and
+//! monomorphized (`mono.rs`), laid out into `i64` slots in locals and the
+//! target's byte layout in memory (`layout.rs`) and
 //! emitted as one wasm function (`emit.rs`). Trait dictionaries are
 //! resolved at compile time and disappear: a bound-directed call becomes a
 //! direct `call`. Nothing is dispatched dynamically anywhere.
 //!
 //! **Refusals, never silence.** Anything the backend cannot compile (the
-//! heap builtins, an address crossing an `extern` signature to anything
-//! but 64-bit integers or arrays of them, a callee it cannot pin down) is
+//! heap builtins, a record passed by value to an `export`, a callee it
+//! cannot pin down) is
 //! reported as a located "not supported by the wasm backend yet" diagnostic
 //! naming the construct. A program either compiles to something that
 //! behaves exactly like the interpreter (which the differential harness
@@ -156,14 +157,12 @@ impl StaticData {
         self.statics.get(item).copied()
     }
 
-    /// Place a static's value — its slots, 8 bytes apiece, 8-aligned —
-    /// and answer its address.
-    pub fn place_static(&mut self, item: &ItemLoc, slots: &[i64]) -> u32 {
-        let offset = self.data.len().next_multiple_of(8);
+    /// Place a static's value — its bytes in memory, at `align` — and
+    /// answer its address.
+    pub fn place_static(&mut self, item: &ItemLoc, bytes: &[u8], align: u32) -> u32 {
+        let offset = self.data.len().next_multiple_of(align as usize);
         self.data.resize(offset, 0);
-        for slot in slots {
-            self.data.extend_from_slice(&slot.to_le_bytes());
-        }
+        self.data.extend_from_slice(bytes);
         let offset = offset as u32;
         self.statics.insert(item.clone(), offset);
         offset
@@ -508,7 +507,7 @@ fn export_root(
     let hir::Ty::Fn(sig) = hir::ty::signature(db, item.to_id(db)) else {
         return Err(export_bug(db, item, "a type that is not a function's"));
     };
-    let signature = layout::ForeignSignature::new(&sig.params, &sig.ret).map_err(|err| {
+    let signature = layout::ForeignSignature::new(db, &sig.params, &sig.ret).map_err(|err| {
         CompileError::Unsupported(Refusal {
             what: format!(
                 "{} in the `export` item `{}`'s signature",
@@ -711,11 +710,16 @@ fn compile_program(
     module.set_body(str_eq, emit::str_eq_body());
 
     // One page holds 64KiB of static data; grow only if a program needs
-    // more. The shadow stack starts at the next 8-byte boundary past it,
+    // more. The shadow stack starts at the next `STACK_ALIGN` boundary past it,
     // and its prologues grow memory as frames need it.
     let pages = (data.data.len() as u32).div_ceil(65_536).max(1);
     if let Some(sp) = stack_pointer {
-        module.set_global_init(sp, data.data.len().next_multiple_of(8) as i64);
+        module.set_global_init(
+            sp,
+            data.data
+                .len()
+                .next_multiple_of(layout::STACK_ALIGN as usize) as i64,
+        );
     }
     module.memory(pages);
     if !data.data.is_empty() {

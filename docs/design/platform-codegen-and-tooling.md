@@ -61,9 +61,11 @@
   `static` is its baked value placed once in the static data, so every borrow of it is one
   address. A `static` holding a `shared mut` field (M18) is placed there too and read from
   that place, never baked into the code, since writes into the field change it. Wasm memory
-  has no read-only part, so this needs nothing else. A frame holds a value in its slot layout,
-  8 bytes per slot (not the natural-alignment, packed-field byte layout ruled in
-  halvko/must#16), so T25's addresses do not hold on this backend (#307).
+  has no read-only part, so this needs nothing else. Memory holds values in the target's
+  byte layout (halvko/must#16): each scalar at its natural width and alignment, an `ordered`
+  struct's fields at T25's offsets, a plain record's most aligned first, and an enum's
+  payload columns after its tag, each loaded and stored by the variant the tag names. Wasm
+  locals hold every value as `i64` slots.
   There is no runtime aliasing check: the backend compiles safe borrows only
   because every loan refusal plants a trap (`mir_checked`, M14), so a change that stops
   planting one revisits P06. A borrow in an `extern` signature, parameter or result, is the same
@@ -71,19 +73,14 @@
   signature: an address passed in is not kept past the call, and one returned is a live
   referent for the region its type names. A raw pointer is the same address, and `.&raw` makes
   a local live in its frame exactly as a borrow does; `add`/`offset` step by the pointee's size
-  in bytes (8 per slot), `copy` is `memory.copy` (skipped at length 0), `dangling()` is
+  in bytes, `copy` is `memory.copy` (skipped at length 0), `dangling()` is
   `0xFFFF_FFF8`, the last 8-aligned `usize`, and `==` compares addresses (M03 leaves the rest unspecified). Nothing the
-  interpreter detects as UB is checked. An address in a signature that crosses the boundary,
-  an `extern`'s or an `export`'s, raw or borrow, is refused unless it points to 64-bit integers
-  or arrays of them: the foreign side would read
-  narrower values' slots as bytes, and record fields in definition order rather than this
-  backend's name-sorted order (X14). A scalar in an `export` signature crosses at the
+  interpreter detects as UB is checked. A scalar in an `export` signature crosses at the
   target's width: an integer of 32 bits or fewer (`usize` and `isize` included), `bool`, `char`
   and an address as `i32`, and any other integer as `i64`, so a stock WASI engine accepts the
-  module. A `str`, record, array, enum or function value in an
-  `export` signature is refused: nothing foreign reads this backend's slots. An `extern`
-  signature carries by value what T25 lists (integers, `bool`, pointers, `ordered`
-  enums), at the same widths; this backend refuses an `ordered` enum (#307).
+  module, and an `ordered` enum as its tag. A `str`, record, array, other enum or function
+  value in an `export` signature is refused (#330). An `extern` signature carries by value
+  what T25 lists (integers, `bool`, pointers, `ordered` enums), at the same widths.
   An `export` whose value is an `extern` item is refused too (#327). Each `export` item
   (G33) is compiled with its signature at those widths and exported under its name; the
   module's own calls to it use the same signature. Without `-e`, a project with `export` items is
