@@ -2272,9 +2272,12 @@ empty struct: it says only that the value did not fit. The older
 compiler-provided results (`AllocResult`, `ReadLineResult`, `NextChar`,
 `Utf8Result`) are still enums of their own.
 
-Pointers are at least 16 bits wide and no upper bound is promised, so
-`u16` converts to `usize` with `into`, but `u32` to `usize` and every
-conversion out of `usize` or `isize` need `try_into`.
+`usize` and `isize` are as wide as a pointer on the target: 32 bits on
+wasm32, today's one target, also under `must run`. Literals, overflow and
+`try_into` stop there. `into` stays portable: pointers are at least 16 bits
+wide and no upper bound is promised, so `u16` converts to `usize` with
+`into`, but `u32` to `usize` and every conversion out of `usize` or `isize`
+need `try_into`.
 
 == Characters
 
@@ -2519,7 +2522,7 @@ the other side spells the name differently, a string after the provider says so:
 
 ```must
 unsafe extern(struct { lib = "wasi_snapshot_preview1" }) static fd_write:
-    unsafe fn(u32, Iovec.&raw, u32, u32.&raw) -> u16;
+    unsafe fn(u32, Iovec.&raw, usize, usize.&raw) -> u16;
 unsafe extern(struct { lib = "wasi:cli/stdin@0.2.0" }, "get-stdin") static get_stdin: fn() -> u32;
 ```
 
@@ -2609,8 +2612,8 @@ read is real and is not end of input.
 
 Each host function has exactly one signature: `must.read` is `unsafe
 fn(u8.&raw, usize) -> isize`, and the WASI functions take WASI's own types
-(`u32` descriptors and sizes, a `u16` errno, an iovec declared
-`struct(ordered) { buf: u8.&raw, buf_len: u32 }`, in that order).
+(`u32` descriptors, `usize` sizes, a `u16` errno, an iovec declared
+`struct(ordered) { buf: u8.&raw, buf_len: usize }`, in that order).
 A safe one, like `proc_exit`, may also be declared `unsafe fn`, which only
 makes its callers vouch. Declare one any other way — a buffer that is
 not a pointer to bytes, an `i64` count — and the call refuses, naming the

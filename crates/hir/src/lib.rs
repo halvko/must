@@ -72,8 +72,8 @@ pub use trap_sites::{
 };
 pub use ty::{
     ConstArgValue, DerefReceiver, DotOffer, DotReach, Fit, FnTy, GenericArg, IntKind, IntValue,
-    NamedTy, ReceiverShape, RecordTy, Region, RegionVar, ResolvedVariant, Safety, Scalar,
-    SelfPosition, Ty, annotation_text, deref_receiver, dispatches_on, dot_offer, dot_reach,
+    NamedTy, POINTER_BITS, ReceiverShape, RecordTy, Region, RegionVar, ResolvedVariant, Safety,
+    Scalar, SelfPosition, Ty, annotation_text, deref_receiver, dispatches_on, dot_offer, dot_reach,
     enum_variants, holds_shared_mut, is_shared_mut_field, member_self_position, member_self_ty,
     receiver_takes, render_variant, signature, substitute_args, type_underlying,
     type_underlying_for, value_fit, variant_payload_tys, variant_payloads_for, widens_to,
@@ -4714,18 +4714,12 @@ fn const_annotation_arg_error(
         Some(ast::Expr::Literal(lit)) => {
             let found = match lit.kind()? {
                 ast::LiteralKind::Int(token) => {
-                    let Ok(value) = token.text().replace('_', "").parse::<u128>() else {
-                        return Some(diag::INT_LITERAL_TOO_LARGE.to_owned());
-                    };
                     // An integer literal type-checks against ANY declared
                     // integer type (literal typing is inferred, never
                     // defaulted) — but must fit its range.
                     let expected = ty::lower_decl_ty(db, target.file, declared);
                     return match expected {
-                        Ty::Int(kind) => {
-                            let fits = IntValue::from_literal(kind, value, false).is_some();
-                            (!fits).then(|| format!("`{value}` does not fit in `{}`", kind.name()))
-                        }
+                        Ty::Int(kind) => int_literal_arg_error(&token, kind),
                         expected if expected.contains_error() => None,
                         expected => Some(format!(
                             "type mismatch: expected `{}`, found `{}`",
@@ -4775,6 +4769,16 @@ fn array_len_annotation_error(
     array_len_expr_error(db, file, len.expr(), binder)
 }
 
+/// Why the integer literal `token`, a const argument of type `kind`, does
+/// not fit it, or `None` when it does.
+fn int_literal_arg_error(token: &syntax::SyntaxToken, kind: IntKind) -> Option<String> {
+    let Ok(value) = token.text().replace('_', "").parse::<u128>() else {
+        return Some(diag::INT_LITERAL_TOO_LARGE.to_owned());
+    };
+    let fits = IntValue::from_literal(kind, value, false).is_some();
+    (!fits).then(|| format!("`{value}` does not fit in `{}`", kind.name()))
+}
+
 /// The expression-shaped core of [`array_len_annotation_error`] — shared
 /// with type declarations, where `[usize; N]` parses as an ARRAY_EXPR and
 /// the length is a plain child expression.
@@ -4788,10 +4792,7 @@ fn array_len_expr_error(
         Some(ast::Expr::Literal(lit)) => {
             let found = match lit.kind()? {
                 ast::LiteralKind::Int(token) => {
-                    if token.text().replace('_', "").parse::<u128>().is_err() {
-                        return Some(diag::INT_LITERAL_TOO_LARGE.to_owned());
-                    }
-                    return None;
+                    return int_literal_arg_error(&token, IntKind::Usize);
                 }
                 ast::LiteralKind::Str(_) => Ty::Str,
                 ast::LiteralKind::Bool(_) => Ty::Bool,

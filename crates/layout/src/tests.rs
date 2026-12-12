@@ -73,6 +73,31 @@ type Header = struct(ordered)::<T, const N: usize> {
     );
 }
 
+/// An `ordered` type has a layout on the build target or is refused where
+/// it is declared: on the field too large by itself, else on the struct.
+/// A type that holds a refused declaration is not refused again; a
+/// generic instance is refused on the field that wrote its arguments.
+#[test]
+fn an_ordered_struct_past_the_address_space_is_refused() {
+    check_diagnostics(
+        r#"
+type Field = struct(ordered) { a: [[u8; 65536]; 65536], b: u8 };
+type Sum = struct(ordered) { a: [[u8; 65536]; 32768], b: [[u8; 65536]; 32768] };
+type Holder = struct(ordered) { field: Field, sums: [Sum; 2] };
+type Edge = struct(ordered) { a: [[u8; 65535]; 65536], b: u8 };
+type Past64 = struct(ordered) { a: [[[u8; 4294967295]; 4294967295]; 2] };
+type Buf = struct(ordered)::<const N: usize> { data: [u8; N], tail: u8 };
+type Instance = struct(ordered) { buf: Buf::<4294967295> };
+"#,
+        expect![[r#"
+            35..55: `[[u8; 65536]; 65536]` does not fit the 32-bit target's address space
+            83..92: `Sum` does not fit the 32-bit target's address space
+            310..345: `[[u8; 4294967295]; 4294967295]` does not fit the 32-bit target's address space
+            462..479: `Buf::<4294967295>` does not fit the 32-bit target's address space
+        "#]],
+    );
+}
+
 #[test]
 fn a_field_without_a_fixed_layout_is_refused() {
     check_diagnostics(
