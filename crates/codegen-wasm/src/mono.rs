@@ -709,7 +709,8 @@ impl<'db> Mono<'db> {
                     call: origin,
                 };
                 let refuse = |err| extern_refusal(&name, &site.blame(self.db), err);
-                let signature = match layout::ForeignSignature::new(&sig.params, &sig.ret) {
+                let signature = match layout::ForeignSignature::new(self.db, &sig.params, &sig.ret)
+                {
                     Ok(signature) => signature,
                     Err(err) => return refuse(err),
                 };

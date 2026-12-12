@@ -160,6 +160,50 @@ pub fn interpret(db: &RootDatabase, entry: &hir::ItemLoc) -> (Run, Value) {
     (run, value)
 }
 
+/// WASI's `fd_write`, as the interpreter's host provides it: standard
+/// output (descriptor 1) goes to the capture buffer. It reads the
+/// module's iovecs in WASI's layout, so it is the check that the module
+/// lays them out as the target does (#307).
+fn wasi_fd_write(
+    caller: &mut wasmi::Caller<'_, Vec<u8>>,
+    fd: i32,
+    iovs: i32,
+    iovs_len: i32,
+    nwritten: i32,
+) -> i32 {
+    const ERRNO_BADF: i32 = 8;
+    if fd != 1 {
+        return ERRNO_BADF;
+    }
+    let memory = caller
+        .get_export("memory")
+        .and_then(wasmi::Extern::into_memory)
+        .expect("the module exports its memory");
+    let word = |caller: &wasmi::Caller<'_, Vec<u8>>, at: u32| {
+        let mut bytes = [0u8; 4];
+        memory
+            .read(caller, at as usize, &mut bytes)
+            .expect("an iovec inside memory");
+        u32::from_le_bytes(bytes)
+    };
+    let mut written = Vec::new();
+    for i in 0..iovs_len as u32 {
+        let at = iovs as u32 + 8 * i;
+        let (buf, len) = (word(caller, at), word(caller, at + 4));
+        let mut bytes = vec![0u8; len as usize];
+        memory
+            .read(&*caller, buf as usize, &mut bytes)
+            .expect("a buffer inside memory");
+        written.extend(bytes);
+    }
+    let total = written.len() as u32;
+    caller.data_mut().extend(written);
+    memory
+        .write(&mut *caller, nwritten as usize, &total.to_le_bytes())
+        .expect("`nwritten` inside memory");
+    0
+}
+
 /// Execute a compiled artifact on a real engine (`wasmi` — chosen for
 /// being a lightweight, dependency-light interpreter that VALIDATES what
 /// it loads, so a malformed module fails loudly here).
@@ -186,6 +230,18 @@ pub fn execute(db: &RootDatabase, artifact: &Artifact, entry_ty: &Value) -> Run 
             },
         )
         .expect("define the `print` import");
+    linker
+        .func_wrap(
+            "wasi_snapshot_preview1",
+            "fd_write",
+            |mut caller: wasmi::Caller<'_, Vec<u8>>,
+             fd: i32,
+             iovs: i32,
+             iovs_len: i32,
+             nwritten: i32|
+             -> i32 { wasi_fd_write(&mut caller, fd, iovs, iovs_len, nwritten) },
+        )
+        .expect("define the `fd_write` import");
     let instance = linker
         .instantiate_and_start(&mut store, &module)
         .expect("instantiate");
