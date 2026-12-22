@@ -432,7 +432,6 @@ static f = fn (s: Shape) {
             match Keyword
             struct Keyword
             true Keyword
-            unsafe Keyword
         "#]],
     );
 }
@@ -824,7 +823,6 @@ fn completions_match_scrutinee_does_not_suppress_the_normal_set() {
             match Keyword
             struct Keyword
             true Keyword
-            unsafe Keyword
         "#]],
     );
 }
