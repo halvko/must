@@ -86,7 +86,6 @@ static main = fn {
             match Keyword
             struct Keyword
             true Keyword
-            unsafe Keyword
         "#]],
     );
 }
@@ -203,18 +202,168 @@ static main = fn {
 #[test]
 fn completions_top_level_offers_exactly_the_item_keywords() {
     // Exactly the grammar's item heads — `completions::tests` guards this
-    // set against the parser in both directions.
+    // set against the parser in both directions — each followed by the
+    // shapes it can open, which `completions::tests` parses.
     check_completions(
         "$0",
         expect_test::expect![[r#"
             const Keyword
+            const NAME: Type = value; Snippet (an annotated constant)
+            const NAME = value; Snippet (a constant)
             export Keyword
+            export("…") static name = fn { … }; Snippet (an exported function)
             extern Keyword
+            extern(struct { lib = "…" }) static name: fn(…) -> …; Snippet (an extern function)
             static Keyword
+            static name = fn(…) -> … { … }; Snippet (a function)
+            static name = value; Snippet (a value)
+            static name: Type = value; Snippet (an annotated value)
+            static name = fn { … }; Snippet (a function without parameters)
             trait Keyword
+            trait Name = requires { … }; Snippet (a trait)
             type Keyword
-            unsafe Keyword
+            type Name = struct { … }; Snippet (a record type)
+            type Name = enum { … }; Snippet (an enum type)
+            type Name = struct::<T> { … }; Snippet (a generic record type)
             use Keyword
+            use file::name; Snippet (an import)
+            use file::{a, b}; Snippet (several imports)
+        "#]],
+    );
+}
+
+#[test]
+fn completions_bare_fn_at_item_position_writes_the_whole_static() {
+    // The function shapes filter on `fn` too, so a bare `fn` reaches them.
+    let (analysis, _file, pos) = fixture("fn$0");
+    let item = analysis
+        .completions(pos)
+        .into_iter()
+        .find(|c| c.label == "static name = fn(…) -> … { … };")
+        .expect("the function shape");
+    assert_eq!(item.filter_text, "static fn");
+    assert_eq!(item.kind, crate::CompletionItemKind::Snippet);
+    let crate::InsertText::Snippet { snippet, .. } = item.text_edit.insert else {
+        panic!("a shape is a snippet");
+    };
+    assert_eq!(
+        snippet,
+        r#"static ${1:name} = fn(${2:param}: ${3:Type}) -> ${4:()} {
+    $0
+};"#
+    );
+}
+
+#[test]
+fn completions_struct_and_enum_at_item_position_reach_the_type_shapes() {
+    let (analysis, _file, pos) = fixture("struct$0");
+    let item = analysis
+        .completions(pos)
+        .into_iter()
+        .find(|c| c.label == "type Name = struct { … };")
+        .expect("the record type shape");
+    assert_eq!(item.filter_text, "type struct");
+}
+
+#[test]
+fn completions_item_shapes_follow_their_keyword_most_likely_first() {
+    // Typing `st` keeps the bare keyword first, then its shapes in the
+    // order a `static` is most often written.
+    let (analysis, _file, pos) = fixture("st$0");
+    let statics: Vec<_> = analysis
+        .completions(pos)
+        .into_iter()
+        .filter(|c| c.filter_text.starts_with("static"))
+        .map(|c| c.label)
+        .collect();
+    assert_eq!(
+        statics,
+        [
+            "static",
+            "static name = fn(…) -> … { … };",
+            "static name = value;",
+            "static name: Type = value;",
+            "static name = fn { … };",
+        ]
+    );
+}
+
+#[test]
+fn completions_item_shapes_indent_from_the_items_line() {
+    // The body line and the closing `};` carry the item line's own indentation.
+    let crate::InsertText::Snippet { snippet, .. } =
+        completion_insert("  stat$0", "static name = fn { … };")
+    else {
+        panic!("a shape is a snippet");
+    };
+    assert_eq!(
+        snippet,
+        r#"static ${1:name} = fn {
+      $0
+  };"#
+    );
+}
+
+#[test]
+fn completions_item_shapes_keep_a_hard_tab_indentation() {
+    // A hard-tab line keeps its tab; only the added level is spaces. The
+    // expectation escapes its tabs, which a raw string would hide.
+    let crate::InsertText::Snippet { snippet, .. } =
+        completion_insert("\tstat$0", "static name = fn { … };")
+    else {
+        panic!("a shape is a snippet");
+    };
+    assert_eq!(snippet, "static ${1:name} = fn {\n\t    $0\n\t};");
+}
+
+#[test]
+fn completions_after_markers_no_shape_starts_with_offer_only_static() {
+    // `extern unsafe` is refused and no shape's rest can mend it, so only the
+    // bare keyword is offered. The same goes for a second marker.
+    for text in [
+        r#"extern(struct { lib = "c" }) unsafe $0"#,
+        r#"unsafe extern(struct { lib = "c" }) export $0"#,
+        r#"unsafe extern(struct { lib = "c" }) extern $0"#,
+    ] {
+        check_completions(
+            text,
+            expect_test::expect![[r#"
+                static Keyword
+            "#]],
+        );
+    }
+}
+
+#[test]
+fn completions_after_a_marker_offer_the_rest_of_its_shape() {
+    // Typed word by word, a marked item still shows its template: the
+    // marker already written is left out.
+    assert_eq!(
+        completion_insert(
+            "unsafe $0",
+            r#"extern(struct { lib = "…" }) static name: fn(…) -> …;"#
+        ),
+        crate::InsertText::Snippet {
+            snippet: r#"extern(struct { lib = "${1:lib}" }) static ${2:name}: fn(${3:Type}) -> ${4:()};$0"#
+                .to_owned(),
+            plain: r#"extern(struct { lib = "lib" }) static name: fn(Type) -> ();"#.to_owned(),
+        }
+    );
+    assert_eq!(
+        completion_insert(
+            r#"unsafe extern(struct { lib = "c" }) $0"#,
+            "static name: fn(…) -> …;"
+        ),
+        crate::InsertText::Snippet {
+            snippet: "static ${2:name}: fn(${3:Type}) -> ${4:()};$0".to_owned(),
+            plain: "static name: fn(Type) -> ();".to_owned(),
+        }
+    );
+    check_completions(
+        r#"unsafe export("run") $0"#,
+        expect_test::expect![[r#"
+            static Keyword
+            static name = fn { … }; Snippet (an exported function)
         "#]],
     );
 }
@@ -222,22 +371,28 @@ fn completions_top_level_offers_exactly_the_item_keywords() {
 #[test]
 fn completions_after_extern_offer_the_one_keyword_that_may_follow() {
     // `extern` is a marker on a `static`, not an item kind of its own, so
-    // there is exactly one thing that can come next.
-    check_completions(
-        "extern $0",
-        expect_test::expect![[r#"
-            static Keyword
-        "#]],
-    );
+    // there is exactly one thing that can come next. Its shape's rest would
+    // leave the marker without its list, so it is not offered.
+    for text in ["extern $0", "unsafe extern $0", "unsafe export $0"] {
+        check_completions(
+            text,
+            expect_test::expect![[r#"
+                static Keyword
+            "#]],
+        );
+    }
 }
 
 #[test]
-fn completions_after_the_vouch_marker_offer_extern() {
-    // After `unsafe` at item position, only `extern` is offered.
+fn completions_after_the_vouch_marker_offer_the_items_it_vouches_for() {
+    // After `unsafe` at item position, only `extern` and `export` are offered.
     check_completions(
         "unsafe $0",
         expect_test::expect![[r#"
+            export Keyword
+            export("…") static name = fn { … }; Snippet (an exported function)
             extern Keyword
+            extern(struct { lib = "…" }) static name: fn(…) -> …; Snippet (an extern function)
         "#]],
     );
 }
@@ -680,13 +835,26 @@ fn completions_after_a_braced_type_lead_with_its_clauses_on_the_same_line() {
             with Keyword
             only move Keyword
             const Keyword
+            const NAME: Type = value; Snippet (an annotated constant)
+            const NAME = value; Snippet (a constant)
             export Keyword
+            export("…") static name = fn { … }; Snippet (an exported function)
             extern Keyword
+            extern(struct { lib = "…" }) static name: fn(…) -> …; Snippet (an extern function)
             static Keyword
+            static name = fn(…) -> … { … }; Snippet (a function)
+            static name = value; Snippet (a value)
+            static name: Type = value; Snippet (an annotated value)
+            static name = fn { … }; Snippet (a function without parameters)
             trait Keyword
+            trait Name = requires { … }; Snippet (a trait)
             type Keyword
-            unsafe Keyword
+            type Name = struct { … }; Snippet (a record type)
+            type Name = enum { … }; Snippet (an enum type)
+            type Name = struct::<T> { … }; Snippet (a generic record type)
             use Keyword
+            use file::name; Snippet (an import)
+            use file::{a, b}; Snippet (several imports)
         "#]],
     );
     assert_eq!(
@@ -710,14 +878,27 @@ type Point = struct { x: usize }
 $0"#,
         expect_test::expect![[r#"
             const Keyword
+            const NAME: Type = value; Snippet (an annotated constant)
+            const NAME = value; Snippet (a constant)
             export Keyword
+            export("…") static name = fn { … }; Snippet (an exported function)
             extern Keyword
+            extern(struct { lib = "…" }) static name: fn(…) -> …; Snippet (an extern function)
             only move Keyword
             static Keyword
+            static name = fn(…) -> … { … }; Snippet (a function)
+            static name = value; Snippet (a value)
+            static name: Type = value; Snippet (an annotated value)
+            static name = fn { … }; Snippet (a function without parameters)
             trait Keyword
+            trait Name = requires { … }; Snippet (a trait)
             type Keyword
-            unsafe Keyword
+            type Name = struct { … }; Snippet (a record type)
+            type Name = enum { … }; Snippet (an enum type)
+            type Name = struct::<T> { … }; Snippet (a generic record type)
             use Keyword
+            use file::name; Snippet (an import)
+            use file::{a, b}; Snippet (several imports)
             with Keyword
         "#]],
     );
@@ -731,13 +912,26 @@ fn completions_after_a_with_group_offer_another() {
             with Keyword
             only move Keyword
             const Keyword
+            const NAME: Type = value; Snippet (an annotated constant)
+            const NAME = value; Snippet (a constant)
             export Keyword
+            export("…") static name = fn { … }; Snippet (an exported function)
             extern Keyword
+            extern(struct { lib = "…" }) static name: fn(…) -> …; Snippet (an extern function)
             static Keyword
+            static name = fn(…) -> … { … }; Snippet (a function)
+            static name = value; Snippet (a value)
+            static name: Type = value; Snippet (an annotated value)
+            static name = fn { … }; Snippet (a function without parameters)
             trait Keyword
+            trait Name = requires { … }; Snippet (a trait)
             type Keyword
-            unsafe Keyword
+            type Name = struct { … }; Snippet (a record type)
+            type Name = enum { … }; Snippet (an enum type)
+            type Name = struct::<T> { … }; Snippet (a generic record type)
             use Keyword
+            use file::name; Snippet (an import)
+            use file::{a, b}; Snippet (several imports)
         "#]],
     );
 }
@@ -749,13 +943,26 @@ fn completions_after_a_braced_trait_offer_with_but_not_only() {
         expect_test::expect![[r#"
             with Keyword
             const Keyword
+            const NAME: Type = value; Snippet (an annotated constant)
+            const NAME = value; Snippet (a constant)
             export Keyword
+            export("…") static name = fn { … }; Snippet (an exported function)
             extern Keyword
+            extern(struct { lib = "…" }) static name: fn(…) -> …; Snippet (an extern function)
             static Keyword
+            static name = fn(…) -> … { … }; Snippet (a function)
+            static name = value; Snippet (a value)
+            static name: Type = value; Snippet (an annotated value)
+            static name = fn { … }; Snippet (a function without parameters)
             trait Keyword
+            trait Name = requires { … }; Snippet (a trait)
             type Keyword
-            unsafe Keyword
+            type Name = struct { … }; Snippet (a record type)
+            type Name = enum { … }; Snippet (an enum type)
+            type Name = struct::<T> { … }; Snippet (a generic record type)
             use Keyword
+            use file::name; Snippet (an import)
+            use file::{a, b}; Snippet (several imports)
         "#]],
     );
 }
@@ -1010,13 +1217,26 @@ fn completions_after_a_ceiling_offer_with_but_no_second_ceiling() {
         expect_test::expect![[r#"
             with Keyword
             const Keyword
+            const NAME: Type = value; Snippet (an annotated constant)
+            const NAME = value; Snippet (a constant)
             export Keyword
+            export("…") static name = fn { … }; Snippet (an exported function)
             extern Keyword
+            extern(struct { lib = "…" }) static name: fn(…) -> …; Snippet (an extern function)
             static Keyword
+            static name = fn(…) -> … { … }; Snippet (a function)
+            static name = value; Snippet (a value)
+            static name: Type = value; Snippet (an annotated value)
+            static name = fn { … }; Snippet (a function without parameters)
             trait Keyword
+            trait Name = requires { … }; Snippet (a trait)
             type Keyword
-            unsafe Keyword
+            type Name = struct { … }; Snippet (a record type)
+            type Name = enum { … }; Snippet (an enum type)
+            type Name = struct::<T> { … }; Snippet (a generic record type)
             use Keyword
+            use file::name; Snippet (an import)
+            use file::{a, b}; Snippet (several imports)
         "#]],
     );
     check_no_completion(
@@ -1266,7 +1486,6 @@ static main = fn {
             match Keyword
             struct Keyword
             true Keyword
-            unsafe Keyword
         "#]],
     );
 }
