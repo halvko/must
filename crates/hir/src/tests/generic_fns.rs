@@ -638,12 +638,15 @@ fn fn_typed_const_param_is_rejected_at_the_declaration() {
 
 #[test]
 fn fn_typed_const_param_smuggled_in_a_record_is_rejected_too() {
+    // `{` is no type, so the binder breaks there; the leftover
+    // `g: fn() -> usize` reads as a param `g` bounded by a fn type, which is
+    // refused as a bound. The parse errors are the rejection.
     check_diagnostics(
         "static f = fn::<const N: { g: fn() -> usize }>() -> usize { 1 };",
         expect![[r#"
             25..26: expected a type
             27..28: expected `,` or `>`
-            30..43: only a trait name can be a bound
+            30..43: a fn type is not a bound: the fn bound is written `Fn(..) -> ..`
             44..45: expected `,` or `>`
         "#]],
     );

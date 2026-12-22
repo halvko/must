@@ -214,3 +214,54 @@ type Cell = struct::<T> { shared mut value: T, shared: bool };
         (identifier)
         (path_type
           (identifier))))))
+
+==================
+Fn bounds
+==================
+
+static f = fn::<F: Fn(usize) -> usize, G: unsafe Fn(u8) -> ()>(f: F, g: G) -> () { () };
+
+---
+
+(source_file
+  (static_item
+    (identifier)
+    (fn_literal
+      (generic_param_list
+        (type_param
+          (identifier)
+          (fn_bound
+            (identifier)
+            (param_list
+              (param
+                (path_type
+                  (identifier))))
+            (ret_type
+              (path_type
+                (identifier)))))
+        (type_param
+          (identifier)
+          (fn_bound
+            (identifier)
+            (param_list
+              (param
+                (path_type
+                  (identifier))))
+            (ret_type
+              (unit_type)))))
+      (param_list
+        (param
+          (bind_pat
+            (param_name))
+          (path_type
+            (identifier)))
+        (param
+          (bind_pat
+            (param_name))
+          (path_type
+            (identifier))))
+      (ret_type
+        (unit_type))
+      (block_expr
+        (expr_stmt
+          (unit_expr))))))

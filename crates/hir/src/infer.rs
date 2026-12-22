@@ -20,8 +20,9 @@ use crate::body::{
 };
 use crate::capability::MustConsume;
 use crate::constraint::{
-    self, Cause, Constraints, Join, RegionConstraint, RegionConstraintReason, Relation, Witness,
-    bound_cause, is_unresolved_number, resolve_args_fully, resolve_finished, resolve_fully,
+    self, Cause, Constraints, Join, PendingFnBound, RegionConstraint, RegionConstraintReason,
+    Relation, Witness, bound_cause, is_unresolved_number, resolve_args_fully, resolve_finished,
+    resolve_fully,
 };
 use crate::item_tree::RegionRef;
 use crate::item_tree::{
@@ -187,6 +188,32 @@ pub struct InferenceResult {
 }
 
 impl InferenceResult {
+    /// The item whose binder the callee mention `callee` instantiates: an
+    /// inherent or impl member, or an item named by a path, with or without
+    /// a turbofish. `site` is the call for a dot-call, else `callee`.
+    pub(crate) fn instantiated_item<'a>(
+        &'a self,
+        body: &Body,
+        resolutions: &'a ArenaMap<ExprId, Resolution>,
+        site: ExprId,
+        callee: ExprId,
+    ) -> Option<&'a ItemLoc> {
+        if let Some(member) = self.member_of_expr.get(site) {
+            return Some(member);
+        }
+        if let Some(value) = self.member_value_of_expr.get(callee) {
+            return Some(&value.member);
+        }
+        let path = match &body.exprs[callee] {
+            ExprData::GenericApp { base, .. } => *base,
+            _ => callee,
+        };
+        match resolutions.get(path) {
+            Some(Resolution::Item(item)) => Some(item),
+            _ => None,
+        }
+    }
+
     /// The BUILTIN, if any, that the call `call` reaches — one lookup for
     /// both ways a builtin is named. A name resolution answers directly
     /// (`copy(p, q, n)`); a dot-call has none at all (a builtin member
@@ -3846,6 +3873,14 @@ impl<'db> InferCtx<'db> {
         let diagnostics = self.constraints.solve(&mut self.table);
         self.result.diagnostics.extend(diagnostics);
         self.resolve_deferred_projections();
+        // A fn bound still pending here decides its instantiation, which may
+        // determine further receivers.
+        if !self.constraints.fn_bounds.is_empty() {
+            for pending in std::mem::take(&mut self.constraints.fn_bounds) {
+                self.settle_fn_bound(pending);
+            }
+            self.resolve_deferred_projections();
+        }
         let called = std::mem::take(&mut self.safe_calls);
         self.constraints.settle_safety(&mut self.table, called);
     }
@@ -5711,6 +5746,7 @@ impl<'db> InferCtx<'db> {
                 // nothing and its body is checked on its own. `Ty::Error` is
                 // infectious and silent there for the same reason.
                 let own_sig = Ty::fn_type(param_tys.clone(), ret.clone());
+                let cause = self.take_fn_bound_hint(expected).or(cause);
                 let reported = self.result.diagnostics.len();
                 let fn_ty = self.check(expr, own_sig.clone(), expected, cause);
                 // `check` poisons the unresolved numbers in what it was
@@ -6159,7 +6195,15 @@ impl<'db> InferCtx<'db> {
         args: &[ExprId],
         callee_ty: Ty,
     ) -> Ty {
-        match self.resolve_shallow(&callee_ty) {
+        let callee_ty = self.resolve_shallow(&callee_ty);
+        // A rigid parameter with a fn bound (#223) is called as its bound.
+        if let Ty::Param(param) = &callee_ty
+            && let Some(bound) =
+                crate::ty::param_fn_bound(self.db, param.item.to_id(self.db), param.index)
+        {
+            return self.call_of_value(expr, callee, args, bound);
+        }
+        match callee_ty {
             // The callee's type is still being inferred (an
             // in-group signature, e.g. mutual recursion, or a field whose
             // receiver is undetermined): calling it commits it to a
@@ -6217,6 +6261,7 @@ impl<'db> InferCtx<'db> {
                             found: args.len(),
                         });
                 }
+                self.blame_fn_bounds_on_args(args, &f.params);
                 for (i, &arg) in args.iter().enumerate() {
                     // The parameter type is an axiom: the cause is
                     // recorded when it binds a variable (blaming a
@@ -6226,6 +6271,7 @@ impl<'db> InferCtx<'db> {
                     let param = f.params.get(i).cloned().unwrap_or(Ty::Error);
                     self.infer_expr_with(arg, &param, Some(Cause::CallSite { call: expr, arg }));
                 }
+                self.settle_known_fn_bounds();
                 f.ret.clone()
             }
             Ty::Error => {
@@ -6757,10 +6803,12 @@ impl<'db> InferCtx<'db> {
         if let Some(first) = f.params.first() {
             self.check(receiver, receiver_ty.clone(), first, None);
         }
+        self.blame_fn_bounds_on_args(args, f.params.get(1..).unwrap_or_default());
         for (i, &arg) in args.iter().enumerate() {
             let param = f.params.get(i + 1).cloned().unwrap_or(Ty::Error);
             self.infer_expr_with(arg, &param, Some(Cause::CallSite { call: expr, arg }));
         }
+        self.settle_known_fn_bounds();
         f.ret.clone()
     }
 
@@ -7249,7 +7297,135 @@ impl<'db> InferCtx<'db> {
         // and are skipped — an owner's bounds are the type declaration's
         // business, checked where the receiver was built.
         self.push_bound_obligations(key, &site.path, &subst);
+        self.relate_fn_bounds(key, mention, &site.path, &subst, &FxHashMap::default());
         subst
+    }
+
+    /// Record each fn-bounded parameter's instantiation against its bound
+    /// (#223), to settle once the call's arguments are checked. Not unified
+    /// on the spot: an argument may be the caller's OWN fn-bounded parameter
+    /// (`apply_twice(g, 1)` inside `fn::<G: Fn(usize) -> usize>`), and a
+    /// rigid `G` never unifies with a fn type.
+    ///
+    /// `key` is blamed until an argument takes over (see
+    /// [`Self::blame_fn_bounds_on_args`]); `mention` is where the hint
+    /// naming the bound points.
+    fn relate_fn_bounds(
+        &mut self,
+        key: ExprId,
+        mention: ExprId,
+        binder: &SiteName,
+        subst: &FxHashMap<u32, Ty>,
+        const_subst: &FxHashMap<u32, ConstArgValue>,
+    ) {
+        let item = self.site_item(binder);
+        let has_fn_bound = crate::item_data(self.db, item.to_id(self.db))
+            .as_ref()
+            .is_some_and(|data| data.generics.iter().any(|param| param.fn_bound.is_some()));
+        if !has_fn_bound {
+            return;
+        }
+        let mut indices: Vec<u32> = subst.keys().copied().collect();
+        indices.sort_unstable();
+        for index in indices {
+            let Some(bound) = crate::ty::param_fn_bound(self.db, item.to_id(self.db), index) else {
+                continue;
+            };
+            let bound = instantiate_scheme(&bound, &item, subst, const_subst);
+            self.constraints.fn_bounds.push(PendingFnBound {
+                blame: key,
+                var: subst[&index].clone(),
+                bound,
+                cause: Cause::FnBound {
+                    site: key,
+                    callee: mention,
+                    param: index,
+                },
+            });
+        }
+    }
+
+    /// A fn literal checked against an instantiation that still waits on
+    /// its fn bound takes the bound as its signature now, so `fn (x) { x +
+    /// 1 }` passed for `F: Fn(usize) -> usize` learns `x: usize` before its
+    /// body runs.
+    ///
+    /// Returns the bound's [`Cause::FnBound`], for the literal's own check
+    /// to cite: a literal that disagrees with the bound is blamed there,
+    /// against the type the bound just gave its slot.
+    fn take_fn_bound_hint(&mut self, expected: &Ty) -> Option<Cause> {
+        let Ty::Infer(want) = self.resolve_shallow(expected) else {
+            return None;
+        };
+        let at = self.pending_fn_bound_of(want)?;
+        let pending = self.constraints.fn_bounds.remove(at);
+        self.check(
+            pending.blame,
+            pending.var,
+            &pending.bound,
+            Some(pending.cause),
+        );
+        Some(pending.cause)
+    }
+
+    /// The pending fn bound whose instantiation is the variable `want`.
+    fn pending_fn_bound_of(&mut self, want: TyVar) -> Option<usize> {
+        (0..self.constraints.fn_bounds.len()).find(|&at| {
+            let var = self.constraints.fn_bounds[at].var.clone();
+            matches!(self.resolve_shallow(&var), Ty::Infer(var) if self.table.find(var) == self.table.find(want))
+        })
+    }
+
+    /// Blame each pending fn bound on the argument passed for its parameter
+    /// (`call(narrow)` squiggles `narrow`, not `call`), when the parameter's
+    /// type is the bounded instantiation itself. Must run before the
+    /// arguments are checked: checking one binds the variable this matches
+    /// on. A bounded parameter nested in another type (`Option<F>`) keeps
+    /// the callee as the blame.
+    fn blame_fn_bounds_on_args(&mut self, args: &[ExprId], params: &[Ty]) {
+        if self.constraints.fn_bounds.is_empty() {
+            return;
+        }
+        for (&arg, param) in args.iter().zip(params) {
+            if let Ty::Infer(want) = self.resolve_shallow(param)
+                && let Some(at) = self.pending_fn_bound_of(want)
+            {
+                self.constraints.fn_bounds[at].blame = arg;
+            }
+        }
+    }
+
+    /// Settle the pending fn bounds whose instantiation is known.
+    fn settle_known_fn_bounds(&mut self) {
+        let mut at = 0;
+        while at < self.constraints.fn_bounds.len() {
+            let var = self.constraints.fn_bounds[at].var.clone();
+            if matches!(self.resolve_shallow(&var), Ty::Infer(_)) {
+                at += 1;
+            } else {
+                let pending = self.constraints.fn_bounds.remove(at);
+                self.settle_fn_bound(pending);
+            }
+        }
+    }
+
+    /// An instantiation that is itself a fn-bounded parameter satisfies
+    /// `bound` when the two bounds agree; anything else is checked as a
+    /// value of the bound's fn type.
+    fn settle_fn_bound(&mut self, pending: PendingFnBound) {
+        let PendingFnBound {
+            blame,
+            var,
+            bound,
+            cause,
+        } = pending;
+        let own = match self.resolve_shallow(&var) {
+            Ty::Param(param) => {
+                crate::ty::param_fn_bound(self.db, param.item.to_id(self.db), param.index)
+            }
+            _ => None,
+        };
+        self.check(blame, own.unwrap_or(var), &bound, Some(cause));
     }
 
     /// Mint one fresh EXISTENTIAL per member-own REGION binder, and relate
@@ -9021,6 +9197,7 @@ impl<'db> InferCtx<'db> {
         // would need a captured dictionary — reserved; the reservation is
         // the WHOLE story for such a mention (no cannot-infer noise on
         // params the reserved value was never going to determine).
+        self.relate_fn_bounds(expr, expr, &owner, &subst, &const_subst);
         let mut reserved_as_value = false;
         if !crate::traits::bound_slots(self.db, loc.file, generics).is_empty() {
             if self.direct_callees.contains(&expr) {
@@ -11412,6 +11589,7 @@ fn builtin_generics(builtin: Builtin) -> Option<&'static [GenericParamData]> {
                 // `alloc_array::<String>` is exactly as sound as
                 // `alloc_array::<usize>`.
                 forget: false,
+                fn_bound: None,
             }]
         });
     match builtin {

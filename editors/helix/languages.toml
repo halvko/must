@@ -81,4 +81,4 @@ args = { program = "{0}", stopOnEntry = true }
 
 [[grammar]]
 name = "must"
-source = { git = "https://github.com/halvko/must", rev = "69e2cba6188fc7327a2f73cf838befdd96f3456a", subpath = "editors/tree-sitter-must" }
+source = { git = "https://github.com/halvko/must", rev = "1a13227b8a351dd67b26f0ad707b77e7709cb1ea", subpath = "editors/tree-sitter-must" }

@@ -20,9 +20,9 @@ pub use rowan::{TextRange, TextSize};
 pub use syntax_kind::{KEYWORDS, SyntaxKind};
 pub use validation::{
     BoundHome, CAN_ONLY_ASSIGN_TO_A_VARIABLE, CAPABILITIES, Capability, EXTERN_FOREIGN_NAME_EMPTY,
-    EXTERN_FOREIGN_NAME_FORM, EXTERN_NEEDS_PROVIDER, EXTERN_PROVIDER_FORM, ImplHome, MemberContext,
-    capability_named, duplicate, impl_element_bare_head, impl_element_home, item_impl_home,
-    semantic_member_context, type_param_bound_home, with_group_home,
+    EXTERN_FOREIGN_NAME_FORM, EXTERN_NEEDS_PROVIDER, EXTERN_PROVIDER_FORM, FN_BOUND_NAME, ImplHome,
+    MemberContext, capability_named, duplicate, impl_element_bare_head, impl_element_home,
+    item_impl_home, semantic_member_context, type_param_bound_home, with_group_home,
 };
 
 /// The brace rule's wording. The grammar's recovery error and validation's
