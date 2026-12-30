@@ -522,46 +522,19 @@ fn compile_outcome(source: &str) -> Result<(), String> {
 }
 
 #[test]
-fn an_extern_item_whose_signature_has_no_wasm_shape_is_refused_by_name() {
-    // The `read` primitive itself, on this backend: the host would write
-    // bytes into memory this backend lays out in 8-byte slots. The refusal
-    // names the ITEM — which boundary is unavailable is the useful half.
-    let source = r#"
-unsafe extern(struct { lib = "must" }) static read: unsafe fn(u8.&raw, usize) -> i64;
-static main = fn () -> i64 {
-    let mut b: u8 = 0;
-    unsafe { read(b.&raw, 1) }
-};
-"#;
-    assert_eq!(
-        compile_outcome(source),
-        Err(
-            "an address of type `u8.&raw` (its pointee is not in the byte layout the foreign \
-             side reads: values take 8-byte slots and record fields are ordered by name) in \
-             the `extern` item `read`'s signature is not supported by the wasm backend yet"
-                .to_owned()
-        )
-    );
-}
-
-#[test]
-fn an_extern_address_is_judged_by_its_pointee() {
-    // A result is refused like a raw parameter, and so is a record pointee
-    // (its slots are name-sorted) even of 64-bit fields, and so is a 32-bit
-    // `usize` in its 8-byte slot; 64-bit integers and arrays of them cross.
+fn every_extern_address_crosses_whatever_it_points_to() {
+    // Memory is in the target's byte layout (#307), so an address means
+    // the same to the foreign side as to the module, whatever its
+    // pointee. What the foreign side may read there is T25's question.
     // (Borrows: `layout.rs`'s unit tests.)
-    let refused = [
-        (
-            r#"
+    for source in [
+        r#"
 unsafe extern(struct { lib = "must" }) static f: unsafe fn() -> u8.&raw;
 static main = fn () -> () {
     unsafe { f(); }
 };
 "#,
-            "`u8.&raw`",
-        ),
-        (
-            r#"
+        r#"
 type Vec = struct { len: u64, cap: u64 };
 unsafe extern(struct { lib = "must" }) static f: unsafe fn(Vec.&raw) -> ();
 static main = fn () -> () {
@@ -569,34 +542,16 @@ static main = fn () -> () {
     unsafe { f(v.&raw); }
 };
 "#,
-            "`Vec.&raw`",
-        ),
-        (
-            r#"
-unsafe extern(struct { lib = "must" }) static f: unsafe fn() -> usize.&raw;
-static main = fn () -> () {
-    unsafe { f(); }
-};
-"#,
-            "`usize.&raw`",
-        ),
-    ];
-    for (source, names) in refused {
-        let outcome = compile_outcome(source);
-        assert!(
-            matches!(&outcome, Err(message) if message.contains(names)
-                && message.contains("in the `extern` item `f`'s signature")),
-            "{source}\n{outcome:?}"
-        );
-    }
-    let crosses = r#"
-unsafe extern(struct { lib = "must" }) static f: unsafe fn([u64; 2].&raw) -> i64.&raw;
+        r#"
+unsafe extern(struct { lib = "must" }) static f: unsafe fn([u64; 2].&raw) -> usize.&raw;
 static main = fn () -> () {
     let mut a: [u64; 2] = [1, 2];
     unsafe { f(a.&raw); }
 };
-"#;
-    assert_eq!(compile_outcome(crosses), Ok(()), "{crosses}");
+"#,
+    ] {
+        assert_eq!(compile_outcome(source), Ok(()), "{source}");
+    }
 }
 
 #[test]
@@ -949,19 +904,11 @@ unsafe export("memory") static memory = fn () -> () {};
 }
 
 #[test]
-fn an_export_taking_an_address_the_host_would_read_in_another_layout_is_refused() {
+fn an_export_may_take_an_address() {
     let source = r#"
 unsafe export("sum") static sum = fn (buf: u8.&raw, n: u32) -> u32 { n };
 "#;
-    assert_eq!(
-        compile_exports(source).err(),
-        Some(
-            "an address of type `u8.&raw` (its pointee is not in the byte layout the foreign \
-             side reads: values take 8-byte slots and record fields are ordered by name) in the \
-             `export` item `sum`'s signature is not supported by the wasm backend yet"
-                .to_owned()
-        )
-    );
+    assert_eq!(compile_exports(source).err(), None);
 }
 
 #[test]

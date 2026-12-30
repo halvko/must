@@ -99,8 +99,8 @@
   optimizations already shipped. **X06 X10 X12**
 - **Tuples make field order observable** — MIR's order is name-sorted and definition order
   does not exist at that boundary. Fix it then. An `ordered` type's order already is
-  observable: its byte offsets come from the `layout` crate (T25, X19), which a backend must
-  use in place of MIR's order (halvko/must#307). **X14**
+  observable: its byte offsets come from the `layout` crate (T25, X19), which the wasm
+  backend uses in place of MIR's order. **X14**
 - **Diagnostic codes get a customer** — a way to suppress a lint, or a way to reword without
   breaking anyone matching output. Message text is load-bearing today. **X16**
 - **Someone will pay for lifetime-aware selection** — the four costs under Discarded are the
